@@ -71,15 +71,16 @@ type Walkthrough struct {
         Level     string // "low" | "medium" | "high"
         Rationale string
     }
-    Categories []struct {
+    Layers []struct {         // ordered, domain-named reading groups (CodeRabbit "layers")
+        Order                         int
         Key, Label, Icon, Description string
-        Patches []PatchRef // feature-domain grouping of hunks, not file-type buckets
+        Patches []PatchRef            // feature-domain grouping of hunks, not file-type buckets
     }
     Patches []struct {      // walkthrough unit = one hunk ("diff patch"), not a file
         FilePath                     string
         HunkIndex                    int    // index into the file's hunks
         StartLine, EndLine           int    // new-side range of the hunk
-        CategoryKey                  string
+        LayerKey                     string
         Summary                      string // one-liner for the grouped list
         Explanation                  string // short prose rendered above that hunk
     }
@@ -109,11 +110,17 @@ Dismissed findings: human dismissal keyed by fingerprint (path+lines+title hash)
 survives re-runs of unchanged code. Per-run timeout default 120s; cancel kills the
 process group.
 
-**Grouping semantics (v2, owner-directed)**: categories are feature/domain clusters
-chosen per diff (e.g. "Captions & Transcripts", "Video Analytics", "Auth hardening",
-"Roadmap tracking"), typically 2–6, NOT generic file-type buckets (no "ui/tests/docs").
-Every walkthrough unit below category level is a patch (file + hunk), so a file touched
-by two features appears in both groups at hunk granularity.
+**Grouping semantics (v3, owner-directed, mirrors CodeRabbit's rail)**: the walkthrough
+is organized as ordered **layers** — 3–6 domain-named groups (e.g. "Product shell and
+canonical sharing", "Recording, recovery, and finalization", "Media, analytics, and
+transcription"), plus a trailing "Additional changes" catch-all. Fixed rail entries
+rendered above the layers: **Overview** (risk verdict + stats) and **Security**
+(security-kind findings + touched auth/input/permission surfaces). Layer labels are
+domain phrases (≤ 7 words), never file-type buckets (no "ui/tests/docs"). Files-touched
+and per-severity finding counts per layer are COMPUTED from patches+findings by our
+code, never by the model. Every walkthrough unit below layer level is a patch
+(file + hunk), so a file touched by two features appears in both layers at hunk
+granularity.
 
 ## 6. Agent runner
 
@@ -135,6 +142,14 @@ Exact flag spellings verified against installed CLIs in implementation (tested).
 
 Prompt = strict-JSON preamble + schema + style files (global then repo) + unified
 diff + context (repo name, diff stats).
+
+**Layer prompt recipe**: two-stage analysis — stage A summarizes each patch
+(mechanical, chunkable); stage B reads all patch summaries, clusters them into 3–6
+layers, names them as domain phrases, orders by reading importance, assigns every
+patch exactly once, stragglers to "Additional changes". The prompt embeds a few-shot
+example of the target layer shape (real CodeRabbit output for the fixture diff).
+Validation enforces: every patch assigned exactly once, unknown patches rejected,
+counts recomputed server-side.
 
 ## 7. Analysis engine
 
