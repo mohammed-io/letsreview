@@ -54,13 +54,13 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			addr, _ := cmd.Flags().GetString("addr")
-			noOpen, _ := cmd.Flags().GetBool("no-open")
-			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], noOpen)
+			open, _ := cmd.Flags().GetBool("open")
+			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open)
 		},
 	}
 
 	rootCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
-	rootCmd.Flags().Bool("no-open", false, "don't open browser automatically")
+	rootCmd.Flags().Bool("open", false, "open browser automatically (opt-in; default is silent)")
 
 	mcpCmd := &cobra.Command{
 		Use:   "mcp",
@@ -86,7 +86,7 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	return rootCmd
 }
 
-func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, noOpen bool) error {
+func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool) error {
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve repo path: %w", err)
@@ -98,7 +98,7 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		if joinErr != nil {
 			return fmt.Errorf("listen on %s: %w; join existing server: %v", addr, err, joinErr)
 		}
-		printProject(stdout, addr, project, noOpen)
+		printProject(stdout, addr, project, open)
 		return heartbeatLoop(ctx, addr, project.ID)
 	}
 
@@ -115,7 +115,7 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	}
 
 	project := projectResponse{ID: projectID(absRepo), RepoPath: absRepo, Repo: filepath.Base(absRepo)}
-	printProject(stdout, listener.Addr().String(), project, noOpen)
+	printProject(stdout, listener.Addr().String(), project, open)
 
 	err = app.ServeWithShutdown(ctx, listener)
 	removePIDEntry(pidPath, os.Getpid())
@@ -182,11 +182,11 @@ func heartbeat(ctx context.Context, addr string, projectID string) error {
 	return nil
 }
 
-func printProject(stdout io.Writer, addr string, project projectResponse, noOpen bool) {
+func printProject(stdout io.Writer, addr string, project projectResponse, open bool) {
 	url := fmt.Sprintf("http://%s?project=%s", addr, project.ID)
 	fmt.Fprintf(stdout, "letsreview is running at %s\n", url)
 	fmt.Fprintf(stdout, "reviewing %s\n", project.RepoPath)
-	if !noOpen {
+	if open {
 		openBrowser(url)
 	}
 }

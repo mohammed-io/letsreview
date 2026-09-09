@@ -65,8 +65,9 @@ Available flags:
 -addr string
     Address to listen on. Default: 127.0.0.1:55492
 
--no-open
-    Don't open browser automatically.
+-open
+    Open the browser automatically. Opt-in; the default is silent
+    (the URL is printed to stdout).
 ```
 
 Examples:
@@ -74,7 +75,7 @@ Examples:
 ```sh
 ./letsreview ~/Projects/email-client
 ./letsreview -addr 127.0.0.1:6000 ~/Projects/email-client
-./letsreview -no-open .
+./letsreview -open .
 ```
 
 ## Multiple Repos

@@ -75,7 +75,7 @@ letsreview <repo>
 
 ```
 -addr string   listen address (default "127.0.0.1:55492")
--no-open       don't open browser automatically
+-open          open browser automatically (opt-in; default silent)
 ```
 
 A repo path is required. Running without arguments shows help.
