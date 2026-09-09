@@ -1,0 +1,1060 @@
+diff --git a/resume-cli-ruby/templates/academic.erb b/resume-cli-ruby/templates/academic.erb
+index dc3b4d5..65dc606 100644
+--- a/resume-cli-ruby/templates/academic.erb
++++ b/resume-cli-ruby/templates/academic.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/blueprint.erb b/resume-cli-ruby/templates/blueprint.erb
+index 926db9b..e272005 100644
+--- a/resume-cli-ruby/templates/blueprint.erb
++++ b/resume-cli-ruby/templates/blueprint.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/brutalist.erb b/resume-cli-ruby/templates/brutalist.erb
+index 20bc35a..3fcb490 100644
+--- a/resume-cli-ruby/templates/brutalist.erb
++++ b/resume-cli-ruby/templates/brutalist.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/cards.erb b/resume-cli-ruby/templates/cards.erb
+index 8d94902..55739d5 100644
+--- a/resume-cli-ruby/templates/cards.erb
++++ b/resume-cli-ruby/templates/cards.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/classic.erb b/resume-cli-ruby/templates/classic.erb
+index 3136193..570cf7f 100644
+--- a/resume-cli-ruby/templates/classic.erb
++++ b/resume-cli-ruby/templates/classic.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/copper.erb b/resume-cli-ruby/templates/copper.erb
+index 0d7501c..d19788b 100644
+--- a/resume-cli-ruby/templates/copper.erb
++++ b/resume-cli-ruby/templates/copper.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/deco.erb b/resume-cli-ruby/templates/deco.erb
+index d65b34a..bb6ab86 100644
+--- a/resume-cli-ruby/templates/deco.erb
++++ b/resume-cli-ruby/templates/deco.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/editorial.erb b/resume-cli-ruby/templates/editorial.erb
+index cb21338..5a503be 100644
+--- a/resume-cli-ruby/templates/editorial.erb
++++ b/resume-cli-ruby/templates/editorial.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/leafish.erb b/resume-cli-ruby/templates/leafish.erb
+index 87d9504..a89f299 100644
+--- a/resume-cli-ruby/templates/leafish.erb
++++ b/resume-cli-ruby/templates/leafish.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/minimal.erb b/resume-cli-ruby/templates/minimal.erb
+index a77cac1..7a6b831 100644
+--- a/resume-cli-ruby/templates/minimal.erb
++++ b/resume-cli-ruby/templates/minimal.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/modern.erb b/resume-cli-ruby/templates/modern.erb
+index b5f920f..86c560a 100644
+--- a/resume-cli-ruby/templates/modern.erb
++++ b/resume-cli-ruby/templates/modern.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/newspaper.erb b/resume-cli-ruby/templates/newspaper.erb
+index 881950f..df30c1a 100644
+--- a/resume-cli-ruby/templates/newspaper.erb
++++ b/resume-cli-ruby/templates/newspaper.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/notion.erb b/resume-cli-ruby/templates/notion.erb
+index acb652c..fe82a37 100644
+--- a/resume-cli-ruby/templates/notion.erb
++++ b/resume-cli-ruby/templates/notion.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/swiss.erb b/resume-cli-ruby/templates/swiss.erb
+index 3a2f10c..b28c149 100644
+--- a/resume-cli-ruby/templates/swiss.erb
++++ b/resume-cli-ruby/templates/swiss.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/technical.erb b/resume-cli-ruby/templates/technical.erb
+index e7b2348..074a510 100644
+--- a/resume-cli-ruby/templates/technical.erb
++++ b/resume-cli-ruby/templates/technical.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/terminal.erb b/resume-cli-ruby/templates/terminal.erb
+index bd74e96..59539e3 100644
+--- a/resume-cli-ruby/templates/terminal.erb
++++ b/resume-cli-ruby/templates/terminal.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-cli-ruby/templates/timeline.erb b/resume-cli-ruby/templates/timeline.erb
+index 3195cdd..729107d 100644
+--- a/resume-cli-ruby/templates/timeline.erb
++++ b/resume-cli-ruby/templates/timeline.erb
+@@ -1,5 +1,5 @@
+ <!DOCTYPE html>
+-<html lang="<%= @metadata.dig('page', 'locale') || 'en-US' %>">
++<html lang="<%= @metadata.dig('page', 'locale') || 'en' %>">
+ <head>
+   <meta charset="UTF-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+diff --git a/resume-output.html b/resume-output.html
+deleted file mode 100644
+index e298175..0000000
+--- a/resume-output.html
++++ /dev/null
+@@ -1,867 +0,0 @@
+-<!DOCTYPE html>
+-<html lang="en-US">
+-<head>
+-  <meta charset="UTF-8">
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-  <title>Mohammed A. Ibrahim - Senior Software Engineer</title>
+-  <link rel="preconnect" href="https://fonts.googleapis.com">
+-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@400;600;700&display=swap" rel="stylesheet">
+-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+-  <style>
+-    * {
+-      box-sizing: border-box;
+-      margin: 0;
+-      padding: 0;
+-    }
+-
+-    body {
+-      background: transparent;
+-      font-family: IBM Plex Serif;
+-      -webkit-print-color-adjust: exact;
+-      print-color-adjust: exact;
+-    }
+-
+-    .page {
+-      width: 210mm;
+-      min-height: 297mm;
+-      margin: 0 auto;
+-      background: rgba(255, 255, 255, 1);
+-      color: rgba(15, 15, 15, 1);
+-      font-size: 9pt;
+-      line-height: 1.35;
+-    }
+-
+-    /* ===== PAGE HEADER ===== */
+-    .page-header {
+-      background: rgba(0, 146, 184, 0.08);
+-    }
+-
+-    /* ===== HEADER ===== */
+-    .header {
+-      padding: 20pt 30pt 4pt 30pt;
+-    }
+-
+-    .name {
+-      font-size: 22pt;
+-      font-weight: 700;
+-      color: rgba(15, 15, 15, 1);
+-      margin-bottom: 1pt;
+-      letter-spacing: -0.2pt;
+-    }
+-
+-    .headline {
+-      font-size: 10.5pt;
+-      font-weight: 400;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.75;
+-      margin-bottom: 6pt;
+-    }
+-
+-    /* ===== SUMMARY ===== */
+-    .summary-section {
+-      padding: 0 30pt 10pt 30pt;
+-    }
+-
+-    .summary-content {
+-      font-size: 9pt;
+-      line-height: 1.4;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.85;
+-      text-align: justify;
+-    }
+-
+-    .summary-content p {
+-      margin: 0;
+-    }
+-
+-    /* ===== CONTACT BAR ===== */
+-    .contact-bar {
+-      background: rgba(0, 146, 184, 0.06);
+-      height: 32pt;
+-      padding: 0 30pt;
+-      display: flex;
+-      justify-content: flex-start;
+-      align-items: center;
+-      gap: 16pt;
+-      flex-wrap: wrap;
+-    }
+-
+-    .contact-item {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      display: flex;
+-      align-items: center;
+-      gap: 4pt;
+-    }
+-
+-    a {
+-      color: rgba(15, 15, 15, 1);
+-    }
+-
+-    .contact-icon {
+-      font-size: 8pt;
+-      color: rgba(0, 146, 184, 1);
+-      opacity: 0.85;
+-    }
+-
+-    /* ===== LAYOUT ===== */
+-    .content {
+-      display: flex;
+-      padding: 12pt 30pt 16pt 30pt;
+-      gap: 18pt;
+-    }
+-
+-    .main {
+-      flex: 1;
+-      min-width: 0;
+-    }
+-
+-    .sidebar {
+-      width: 32.73%;
+-      flex-shrink: 0;
+-    }
+-
+-    /* ===== SECTIONS ===== */
+-    .section {
+-      margin-bottom: 10pt;
+-    }
+-
+-    /* ===== EXPERIENCE ITEMS ===== */
+-    .exp-item {
+-      margin-bottom: 8pt;
+-      break-inside: avoid;
+-      page-break-inside: avoid;
+-    }
+-
+-    .section:last-child {
+-      margin-bottom: 0;
+-    }
+-
+-    .section-title {
+-      font-size: 11pt;
+-      font-weight: 600;
+-      color: rgba(0, 146, 184, 1);
+-      margin-bottom: 4pt;
+-      padding-bottom: 2pt;
+-      border-bottom: 0.8pt solid rgba(0, 146, 184, 1);
+-    }
+-
+-    /* ===== EXPERIENCE ITEMS ===== */
+-    .exp-item {
+-      margin-bottom: 8pt;
+-    }
+-
+-    .exp-item:last-child {
+-      margin-bottom: 0;
+-    }
+-
+-    .exp-company-line {
+-      display: flex;
+-      justify-content: space-between;
+-      align-items: baseline;
+-    }
+-
+-    .exp-company {
+-      font-size: 10pt;
+-      font-weight: 700;
+-      color: rgba(15, 15, 15, 1);
+-    }
+-
+-    .exp-location {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.6;
+-    }
+-
+-    .exp-position-line {
+-      display: flex;
+-      justify-content: space-between;
+-      align-items: baseline;
+-      margin-bottom: 1pt;
+-    }
+-
+-    .exp-position {
+-      font-size: 9pt;
+-      font-weight: 600;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.85;
+-    }
+-
+-    .exp-period {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.65;
+-    }
+-
+-    .exp-tech {
+-      font-size: 8pt;
+-      font-style: italic;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.6;
+-      margin-bottom: 2pt;
+-    }
+-
+-    .exp-tech strong {
+-      font-weight: 600;
+-      font-style: normal;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.85;
+-    }
+-
+-    .exp-description {
+-      font-size: 8.5pt;
+-      line-height: 1.3;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.85;
+-    }
+-
+-    .exp-description ul {
+-      list-style: none;
+-      padding-left: 0;
+-      margin: 0;
+-    }
+-
+-    .exp-description li {
+-      margin: 1pt 0;
+-      padding-left: 10pt;
+-      position: relative;
+-    }
+-
+-    .exp-description li::before {
+-      content: "•";
+-      position: absolute;
+-      left: 0;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.5;
+-      font-size: 8pt;
+-    }
+-
+-    .exp-description p {
+-      margin: 2pt 0;
+-    }
+-
+-    /* ===== SIDEBAR SECTIONS ===== */
+-    .sidebar .section-title {
+-      font-size: 10.5pt;
+-    }
+-
+-    /* ===== GENERIC SIDEBAR ITEMS ===== */
+-    .items-grid {
+-      display: block;
+-    }
+-
+-    .items-grid.columns-1 {
+-      display: block;
+-    }
+-
+-    .items-grid.columns-2 {
+-      display: grid;
+-      grid-template-columns: 1fr 1fr;
+-      gap: 4pt 8pt;
+-    }
+-
+-    .items-grid.columns-3 {
+-      display: grid;
+-      grid-template-columns: 1fr 1fr 1fr;
+-      gap: 4pt 6pt;
+-    }
+-
+-    .items-grid.columns-4 {
+-      display: grid;
+-      grid-template-columns: 1fr 1fr 1fr 1fr;
+-      gap: 4pt 6pt;
+-    }
+-
+-    .item-generic {
+-      margin-bottom: 4pt;
+-    }
+-
+-    .item-generic:last-child {
+-      margin-bottom: 0;
+-    }
+-
+-    .item-generic .item-title {
+-      font-size: 9pt;
+-      font-weight: 700;
+-      color: rgba(15, 15, 15, 1);
+-      margin-bottom: 0pt;
+-    }
+-
+-    .item-generic .item-title a {
+-      color: rgba(15, 15, 15, 1);
+-    }
+-
+-    .item-generic .item-subtitle {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.7;
+-      line-height: 1.3;
+-    }
+-
+-    .item-generic .item-desc {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.75;
+-      line-height: 1.3;
+-      margin-top: 1pt;
+-    }
+-
+-    .item-generic .item-period {
+-      font-size: 8.5pt;
+-      color: rgba(15, 15, 15, 1);
+-      opacity: 0.65;
+-      margin-top: 1pt;
+-    }
+-
+-    /* ===== CUSTOM CSS ===== */
+-    code {
+-  font-size: smaller;
+-  color: green;
+-}
+-
+-h5 {
+-  font-size: 11px;
+-  font-weight: 400;
+-  color: #1f1f1f;
+-}
+-
+-.page-header {
+-  padding-top: 24px !important;
+-}
+-  </style>
+-</head>
+-<body>
+-  <div class="page">
+-    <!-- Page Header -->
+-    <div class="page-header">
+-      <header class="header">
+-        <h1 class="name">Mohammed A. Ibrahim</h1>
+-        <p class="headline">Senior Software Engineer</p>
+-      </header>
+-
+-      
+-      <section class="summary-section">
+-        <div class="summary-content"><p>A senior software engineer leveraging AI to ship faster without compromising quality. 8+ years across backend, frontend, database, and infrastructure. Scaled platforms to 400K+ users, cut latency 10x, reduced cloud costs 52%. Build internal developer platforms and integrate AI tooling to multiply team output.</p></div>
+-      </section>
+-      
+-      <!-- Contact Bar -->
+-      <div class="contact-bar">
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fas fa-envelope"></i>
+-          <a href="mailto:mohd@hey.com">mohd@hey.com</a>
+-        </span>
+-      
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fas fa-phone"></i>
+-          <a href="tel:+971588431449">+971588431449</a>
+-        </span>
+-      
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fas fa-location-dot"></i>
+-          Dubai
+-        </span>
+-      
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fas fa-globe"></i>
+-          <a href="https://mohd.dev">mohd.dev</a>
+-        </span>
+-      
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fab fa-github"></i>
+-          <a href="https://github.com/mohammed-io">mohammed-io</a>
+-        </span>
+-      
+-        <span class="contact-item">
+-          <i class="contact-icon fab fa-linkedin"></i>
+-          <a href="https://www.linkedin.com/in/mohd-ai/">mohd-ai</a>
+-        </span>
+-      
+-      </div>
+-    </div>
+-
+-    <!-- Content -->
+-    <div class="content">
+-      <!-- Main Column -->
+-      <main class="main">
+-        
+-          <section class="section">
+-            <h2 class="section-title">Experience</h2>
+-            
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">Lufthansa Innovation Hub</span>
+-                      
+-                        <span class="exp-location">Germany (Remote)</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position">Senior Software Engineer</span>
+-                    
+-                      <span class="exp-period">Feb 2022 - Present</span>
+-                    
+-                  </div>
+-
+-                  
+-                    <div class="exp-description"><h5><em>Tech: Ruby on Rails, Postgres, React, React Native, </em><strong><em>PL/pgSQL, AWS, Terraform, Docker.</em></strong></h5><p>Led: Uptrip.</p><p>Worked on: Lufthansa StudentPass, Lufthansa FlightPass, M&amp;M FlightPass, Cloopio.</p><p><strong>Scope:</strong> Technical ownership for Uptrip's consumer platform—scaled from MVP to 400K+ users while establishing engineering practices adopted across the organization.</p><ul><li><p><strong>Performance &amp; Reliability:</strong> Led initiative that increased throughput 13x (50→650 req/s), reduced latency by 10x (1000+ms→&lt;100ms), and cut AWS costs by 52% through database optimization, caching strategy, and infrastructure rightsizing.</p></li><li><p><strong>Developer Productivity:</strong> Designed and built internal CLI tooling for feature scaffolding reducing human error to 0. Improved DX by reducing deployment time from 18 minutes to 8. Introduced auto-bot for automated deployment for feature branches. Established development workflow patterns used by multiple teams. Built Ticket Sandbox to cover 100% of use cases.</p></li><li><p><strong>Design &amp; Architecture:</strong> Designed multiple strategies to prevent fraud. Initiated the Ticket Validation Unified API that allows us to integrate new APIs within days instead of months and maintaining compatiblity accross all of them. Implemented lazy data seeding with <em>hybrid fan-out</em> strategy.</p></li><li><p><strong>Technical Leadership:</strong> Mentored 3-5 engineers, ran design reviews for cross-team initiatives, and drove architecture decisions for platform expansion.</p></li></ul><p></p></div>
+-                  
+-                </article>
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">Learnlife</span>
+-                      
+-                        <span class="exp-location">Spain (Remote)</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position">Full Stack Engineer</span>
+-                    
+-                      <span class="exp-period">May 2021 - Dec 2021</span>
+-                    
+-                  </div>
+-
+-                  
+-                    <div class="exp-description"><h5><em>Tech: React, TypeScript, Ruby, AnyCable, Redis, Postgres.</em></h5><p>Owned real-time messaging architecture across backend and frontend, delivering system-wide feature while improving team technical capabilities.</p><ul><li><p><strong>Real-Time Architecture:</strong> Designed and implemented messaging and notifications system using AnyCable/Redis, handling WebSocket connections with fallback strategies.</p></li><li><p><strong>Developer Experience:</strong> Diagnosed and fixed performance issues in frontend tooling (Vite, Tailwind JIT HMR), improving iteration speed for entire team.</p></li><li><p><strong>Knowledge Sharing:</strong> Ran React fundamentals—and other lunch&amp;learn—that improved team debugging and performance optimization skills; applied to production issues post-session and prevented future performance pitfalls.</p></li></ul><p></p></div>
+-                  
+-                </article>
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">VeeLoop LTD</span>
+-                      
+-                        <span class="exp-location">UK (Remote)</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position">Full Stack Engineer</span>
+-                    
+-                      <span class="exp-period">May 2020 - May 2021</span>
+-                    
+-                  </div>
+-
+-                  
+-                    <div class="exp-description"><h5><em>Tech: Python, Django, Tailwind, Flutter, Postgres, Flutter.</em></h5><p><strong>Scope:</strong> Led end-to-end delivery of vHelp mobile app—from product definition through architecture, development, and launch.</p><ul><li><p><strong>Product Delivery:</strong> Spearheaded cross-functional execution across product, design, and engineering to ship vHelp mobile app on time.</p></li><li><p><strong>Database Performance:</strong> Improved query performance up to 20x through indexing strategy and query refactoring—established performance review practices for data layer.</p></li><li><p><strong>Engineering Practices:</strong> Introduced code review standards and processes that improved release stability and accelerated junior engineer output.</p></li></ul><p></p></div>
+-                  
+-                </article>
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">Early Career</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position"></span>
+-                    
+-                      <span class="exp-period">2018 - 2020</span>
+-                    
+-                  </div>
+-
+-                  
+-                    <div class="exp-description"><p><strong>Ship to Kurdistan</strong> – Full Stack Engineer | May 2019 – Apr 2020</p><ul><li><p>Delivered MVP in &lt;2 weeks, enabling rapid market validation.</p></li><li><p>Achieved 20x performance improvement with query optimization. Cutting response times from 500ms to 90ms through end-to-end optimization and proper caching.</p></li><li><p>Architected MySQL schema for long-term scalability.</p></li></ul><p><strong>Lezzoo (YC W19)</strong> – Full Stack Engineer | Nov 2018 – Jan 2019</p><ul><li><p>Reduced query times from 25s to 120ms through database optimization.</p></li><li><p>Led DevOps transition, establishing CI/CD foundations for scaling.</p></li></ul><p></p></div>
+-                  
+-                </article>
+-              
+-            
+-          </section>
+-        
+-          <section class="section">
+-            <h2 class="section-title">Certifications</h2>
+-            
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">Oracle</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position">Oracle Cloud Infrastructure Foundations Certified Associate</span>
+-                    
+-                  </div>
+-
+-                  
+-                </article>
+-              
+-                <article class="exp-item">
+-                  
+-                    <div class="exp-company-line">
+-                      <span class="exp-company">Zero To Mastery Academy</span>
+-                      
+-                    </div>
+-                  
+-                  
+-                  <div class="exp-position-line">
+-                    <span class="exp-position">AI for Ethical Hacking and Cybersecurity Bootcamp</span>
+-                    
+-                  </div>
+-
+-                  
+-                    <div class="exp-description">8.5 hours · 7 hands-on projects · 67+ lessons. Built: Malicious Bash Command Detector (Python/ML), LLM Reconnaissance Agent (LangChain/OpenAI), AI Agent Attacker, Advanced AI Agent for offensive/defensive tasks. Covered: AI-augmented pentesting, prompt injection/jailbreak attacks, MITRE ATLAS, Kali Linux lab setup, OpenAI API integration for security workflows.</div>
+-                  
+-                </article>
+-              
+-            
+-          </section>
+-        
+-      </main>
+-
+-      <!-- Sidebar -->
+-      <aside class="sidebar">
+-        
+-          <section class="section">
+-            <h2 class="section-title">Skills</h2>
+-            
+-              <div class="items-grid columns-1">
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        AI Tooling
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Claude Code, Agentic AI, Context Engineering, Automation</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        AI-Augmented Security
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">AI-assisted penetration testing, Kali Linux, Python security tooling, LangChain, OpenAI API, prompt injection & jailbreak analysis (offensive + defensive), MITRE ATLAS, threat reconnaissance, ML for anomaly detection, shell exploitation, LLM red teaming, secure prompt engineering, model hardening, output guardrails</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Backend
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Ruby on Rails, Python, Golang, ExpressJS, REST, GraphQL, Laravel.</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Frontend
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">React, Vue, TypeScript, Tailwind, Stimulus</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Databases
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">PostgreSQL, MySQL, Redis, MongoDB</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Cloud & Infrastructure
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">AWS (ECS, EC2, RDS), Terraform, CI/CD, Docker, Kamal</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Technical Leadership
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Architecture design, performance tuning, mentorship, design reviews, developer platforms</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-              </div>
+-            
+-          </section>
+-        
+-          <section class="section">
+-            <h2 class="section-title">Projects</h2>
+-            
+-              <div class="items-grid columns-1">
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        <a href="https://i18ny.com">i18ny</a>
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-                      <div class="item-desc"><p>Built a Lokalise alternative as one-time purchase SaaS—designed for small businesses needing translation management without recurring costs.</p></div>
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        <a href="https://github.com/mohammed-io/factory_bakery">Factory Bakery</a>
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-                      <div class="item-desc"><p>Published Rails gem for generating random test data—accelerates test suite onboarding and developer productivity. Used by teams to reduce test data setup overhead.</p></div>
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        <a href="https://github.com/mohammed-io/config-sync">config-sync</a>
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-                      <div class="item-desc"><p>A CLI to sync your configuration files (i.e. <code>~/.claude/CLAUDE.md</code>, <code>~/.agents/skills/</code>, ...etc) across machines using git.</p></div>
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Go-links + Search Engine
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-                      <div class="item-desc"><p>Like <a target="_blank" rel="noopener noreferrer nofollow" href="https://www.golinks.io/">https://www.golinks.io/</a>  but with a searchbar instead of a browser extension (It works on phone too!). It wraps the common search engines and shows suggestions in the browser address bar for search results and go-links!</p></div>
+-                    
+-
+-                    
+-                  </article>
+-                
+-              </div>
+-            
+-          </section>
+-        
+-          <section class="section">
+-            <h2 class="section-title">Education</h2>
+-            
+-              <div class="items-grid columns-1">
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        University of Warwick
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Master of Science</div>
+-                    
+-
+-                    
+-
+-                    
+-                      <div class="item-period">2025 - 2027</div>
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        University of Salahaddin
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">BSc. Computer Science & Engineering</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-              </div>
+-            
+-          </section>
+-        
+-          <section class="section">
+-            <h2 class="section-title">Languages</h2>
+-            
+-              <div class="items-grid columns-4">
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        English
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Fluent</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Arabic
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Native</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Kurdish
+-                      
+-                    </div>
+-
+-                    
+-                      <div class="item-subtitle">Fluent</div>
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-              </div>
+-            
+-          </section>
+-        
+-          <section class="section">
+-            <h2 class="section-title">Interests</h2>
+-            
+-              <div class="items-grid columns-2">
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Martial Arts
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-                  <article class="item-generic">
+-                    <div class="item-title">
+-                      
+-                        Men's Style
+-                      
+-                    </div>
+-
+-                    
+-
+-                    
+-
+-                    
+-                  </article>
+-                
+-              </div>
+-            
+-          </section>
+-        
+-      </aside>
+-    </div>
+-  </div>
+-</body>
+-</html>
