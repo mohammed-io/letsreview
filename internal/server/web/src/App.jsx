@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { isMock } from "./api.js";
-import { layerStats, loadMockState, securitySummary } from "./state.js";
+import { layerStats, loadMockState, securitySummary, sessionStats } from "./state.js";
 
 const SEVERITIES = ["critical", "warning", "nit", "info"];
 
@@ -57,24 +57,31 @@ function severityChips(counts) {
 function LayersRail({ walkthrough, activeLayer, onSelectLayer, session }) {
   const stats = useMemo(() => layerStats(walkthrough), [walkthrough]);
   const security = useMemo(() => securitySummary(walkthrough), [walkthrough]);
-  const stats_ = state_stats(walkthrough);
-  const totalFiles = stats_.files;
+  const totals = sessionStats();
 
   return (
     <div id="layers-rail">
-      <button className={`rail-entry${activeLayer === "overview" ? " active" : ""}`} title="Whole diff">
+      <button
+        className={`rail-entry${activeLayer === "overview" ? " active" : ""}`}
+        title="Whole diff"
+        onClick={() => onSelectLayer("overview")}
+      >
         <span className="rail-icon">📊</span>
         <span className="rail-main">
           <span className="rail-label">Overview</span>
           <span className="rail-chips">
-            <span className="rail-chip">+{walkthrough ? totalFiles.additions : 0}</span>
-            <span className="rail-chip">−{walkthrough ? totalFiles.deletions : 0}</span>
-            <span className="rail-chip">{totalFiles.files} files</span>
+            <span className="rail-chip">+{totals.additions}</span>
+            <span className="rail-chip">−{totals.deletions}</span>
+            <span className="rail-chip">{totals.files} files touched</span>
             {walkthrough?.truncated ? <span className="rail-chip">truncated ⚠</span> : null}
           </span>
         </span>
       </button>
-      <button className={`rail-entry${activeLayer === "security" ? " active" : ""}`} title="Security findings and touched permission surfaces">
+      <button
+        className={`rail-entry${activeLayer === "security" ? " active" : ""}`}
+        title="Security findings and touched permission surfaces"
+        onClick={() => onSelectLayer("security")}
+      >
         <span className="rail-icon">🛡</span>
         <span className="rail-main">
           <span className="rail-label">Security</span>
@@ -98,7 +105,7 @@ function LayersRail({ walkthrough, activeLayer, onSelectLayer, session }) {
             <span className="rail-main">
               <span className="rail-label">{layer.label}</span>
               <span className="rail-chips">
-                <span className="rail-chip">{layerStat.files} files</span>
+                <span className="rail-chip">{layerStat.files} files touched</span>
                 {severityChips(layerStat.counts)}
               </span>
             </span>
@@ -109,13 +116,60 @@ function LayersRail({ walkthrough, activeLayer, onSelectLayer, session }) {
   );
 }
 
-function state_stats(walkthrough) {
-  const files = walkthrough?.patches ? new Set(walkthrough.patches.map((p) => p.filePath)) : new Set();
-  return { files: files.size, additions: window.MOCK_SESSION?.stats?.additions ?? 0, deletions: window.MOCK_SESSION?.stats?.deletions ?? 0 };
+function OverviewPanel({ walkthrough }) {
+  const totals = sessionStats();
+  const counts = { critical: 0, warning: 0, nit: 0, info: 0 };
+  for (const f of walkthrough?.findings || []) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  return (
+    <div id="overview-panel">
+      <h3>Overview</h3>
+      <div className="overview-risk">{riskBadge(walkthrough?.risk)}</div>
+      <p className="overview-rationale">{walkthrough?.risk?.rationale || "No risk verdict yet."}</p>
+      <ul className="overview-stats">
+        <li>+{totals.additions} additions</li>
+        <li>−{totals.deletions} deletions</li>
+        <li>{totals.files} files touched</li>
+        <li>{(walkthrough?.patches || []).length} patches</li>
+      </ul>
+      <h4>Findings by severity</h4>
+      <div className="rail-chips">
+        {SEVERITIES.map((sev) => (
+          <span key={sev} className="rail-chip"><span className={`sev-dot sev-${sev}`} />{counts[sev] || 0} {sev}</span>
+        ))}
+      </div>
+    </div>
+  );
 }
 
-function PatchList({ walkthrough, activeLayer }) {
-  const patches = (walkthrough?.patches || []).filter((p) => activeLayer === "overview" || p.layerKey === activeLayer);
+function securityPatches(walkthrough) {
+  const secFindings = (walkthrough?.findings || []).filter((f) => f.kind === "security");
+  return (walkthrough?.patches || []).filter((p) =>
+    secFindings.some((f) => f.filePath === p.filePath && p.endLine >= f.startLine && p.startLine <= Math.max(f.endLine, f.startLine))
+  );
+}
+
+function SecurityPanel({ walkthrough }) {
+  const patches = securityPatches(walkthrough);
+  const secFindings = (walkthrough?.findings || []).filter((f) => f.kind === "security");
+  if (patches.length === 0) {
+    return (
+      <ul id="patch-list">
+        {secFindings.map((f) => (
+          <li key={f.id} className="patch-row">
+            <span className="patch-path">{f.filePath}</span>
+            <span className="patch-range">L{f.startLine}–{f.endLine}</span>
+            <span className="patch-summary">{f.title}</span>
+          </li>
+        ))}
+        {secFindings.length === 0 ? <li className="patch-empty">No security findings.</li> : null}
+      </ul>
+    );
+  }
+  return <PatchList walkthrough={walkthrough} activeLayer="overview" patches={patches} />;
+}
+
+function PatchList({ walkthrough, activeLayer, patches }) {
+  const list = patches || (walkthrough?.patches || []).filter((p) => activeLayer === "overview" || p.layerKey === activeLayer);
   if (activeLayer === "security") {
     const sec = new Set((walkthrough?.findings || []).filter((f) => f.kind === "security").map((f) => f.filePath));
     return (
@@ -133,7 +187,7 @@ function PatchList({ walkthrough, activeLayer }) {
   }
   return (
     <ul id="patch-list">
-      {patches.map((p) => (
+      {list.map((p) => (
         <li key={`${p.filePath}#${p.hunkIndex}`} className="patch-row" title={p.explanation || p.summary}>
           <span className="patch-path">{p.filePath}</span>
           <span className="patch-range">L{p.startLine}–{p.endLine}</span>
@@ -183,7 +237,7 @@ export default function App() {
         <div className="split">
           <aside id="file-panel" aria-label="Layers">
             <LayersRail walkthrough={walkthrough} activeLayer={activeLayer} onSelectLayer={setActiveLayer} session={session} />
-            <PatchList walkthrough={walkthrough} activeLayer={activeLayer} />
+            {activeLayer === "overview" ? <OverviewPanel walkthrough={walkthrough} /> : activeLayer === "security" ? <SecurityPanel walkthrough={walkthrough} /> : <PatchList walkthrough={walkthrough} activeLayer={activeLayer} />}
           </aside>
           <section className="diff-area">
             <div className="diff-placeholder">

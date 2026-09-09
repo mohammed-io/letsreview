@@ -15,6 +15,16 @@ export async function loadMockState() {
   };
 }
 
+// Session diff stats (mock mode reads window.MOCK_SESSION.stats).
+export function sessionStats() {
+  const stats = window.MOCK_SESSION?.stats || {};
+  return {
+    files: stats.files ?? 0,
+    additions: stats.additions ?? 0,
+    deletions: stats.deletions ?? 0,
+  };
+}
+
 // Per-layer computed stats: files touched, patch count, per-severity findings.
 // A finding belongs to the layer of the patch whose new-side range contains
 // its start line (nearest preceding patch of the same file as fallback).
@@ -29,7 +39,6 @@ export function layerStats(walkthrough) {
       counts: { critical: 0, warning: 0, nit: 0, info: 0 },
     });
   }
-  const patchById = new Map((walkthrough?.patches || []).map((p) => [`${p.filePath}#${p.hunkIndex}`, p]));
   for (const finding of walkthrough?.findings || []) {
     let best = null;
     for (const p of walkthrough?.patches || []) {
@@ -42,8 +51,6 @@ export function layerStats(walkthrough) {
     const entry = layerKey ? stats.get(layerKey) : null;
     if (entry) entry.counts[finding.severity] = (entry.counts[finding.severity] || 0) + 1;
   }
-  // silence unused warning for patchById consumers later (state.js is the single home of these helpers)
-  void patchById;
   return stats;
 }
 

@@ -349,6 +349,59 @@ button { font: inherit; cursor: pointer; }
 
 .patch-empty { padding: 12px; color: var(--muted); font-size: 12.5px; }
 
+/* Overview panel */
+#overview-panel {
+  flex: 0 0 auto;
+  max-height: 55%;
+  overflow-y: auto;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+
+#overview-panel h3 {
+  margin: 0 0 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+}
+
+#overview-panel h4 {
+  margin: 12px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.overview-risk { margin-bottom: 6px; }
+
+.overview-rationale {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.overview-stats {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-stats li {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #0d1117;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 /* Diff placeholder */
 .diff-area {
   flex: 1;
