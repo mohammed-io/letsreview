@@ -1,4 +1,8 @@
 const state = {
+  projects: [],
+  activeProject: null,
+  walkthrough: null,
+  activeCategory: "all",
   projectID: new URLSearchParams(window.location.search).get("project"),
   sessions: [],
   activeSession: null,
@@ -18,6 +22,10 @@ const state = {
   motionCount: "",
   focusZone: "diff",
 };
+
+const MOCK = new URLSearchParams(window.location.search).has("mock");
+
+const collapsedCategories = new Set();
 
 const els = {
   repo: document.querySelector("#repo-label"),
@@ -56,6 +64,15 @@ const els = {
   showShortcuts: document.querySelector("#show-shortcuts"),
   shortcutsModal: document.querySelector("#shortcuts-modal"),
   closeShortcuts: document.querySelector("#close-shortcuts"),
+  projectTabs: document.querySelector("#project-tabs"),
+  riskBadge: document.querySelector("#risk-badge"),
+  riskRationale: document.querySelector("#risk-rationale"),
+  modelChip: document.querySelector("#model-chip"),
+  generatedAt: document.querySelector("#generated-at"),
+  analyzeBtn: document.querySelector("#analyze-btn"),
+  analysisPill: document.querySelector("#analysis-pill"),
+  categoryChips: document.querySelector("#category-chips"),
+  fileList: document.querySelector("#file-list"),
 };
 
 {
@@ -526,6 +543,10 @@ function renderAll() {
   renderInlineReview();
   renderReviewPanel();
   renderFocusZone();
+  renderTabs();
+  renderWalkthroughHeader();
+  renderCategoryChips();
+  renderFileList();
   renderDiff();
 }
 
@@ -649,6 +670,158 @@ function focusComment(comment, options = {}) {
   if (options.focusInput) els.feedback.focus();
 }
 
+
+/* ---------- Project rail, walkthrough header, category chips, grouped file list ---------- */
+
+function riskBadgeMeta(level) {
+  return {
+    high: ["🔴", "High", "risk-high"],
+    medium: ["🟡", "Medium", "risk-medium"],
+    low: ["🟢", "Low", "risk-low"],
+  }[level] || null;
+}
+
+function timeAgo(iso) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function analysisPillText() {
+  const status = state.activeProject?.walkthrough?.status || "";
+  if (state.walkthrough?.truncated && !["running", "scheduled", "failed"].includes(status)) return "truncated ⚠";
+  return { running: "analyzing…", scheduled: "scheduled", failed: "failed — retry" }[status] || "";
+}
+
+function renderTabs() {
+  els.projectTabs.replaceChildren(...state.projects.map((project) => {
+    const tab = document.createElement("button");
+    tab.className = `project-tab${project.id === state.activeProject?.id ? " active" : ""}`;
+    tab.title = project.repoPath || project.repo;
+    const stats = project.id === state.activeProject?.id ? state.liveData?.stats : null;
+    const badge = project.dirty
+      ? `<span class="tab-dirty">${stats ? `+${stats.additions || 0}−${stats.deletions || 0}` : "●"}</span>`
+      : "";
+    tab.innerHTML = `<span class="tab-repo">${escapeHtml(project.repo)}</span>${badge}`;
+    tab.addEventListener("click", () => selectProject(project.id));
+    return tab;
+  }));
+}
+
+function renderWalkthroughHeader() {
+  const walkthrough = state.walkthrough;
+  const risk = walkthrough?.risk ? riskBadgeMeta(walkthrough.risk.level) : null;
+  els.riskBadge.textContent = risk ? `${risk[0]} ${risk[1]}` : "";
+  els.riskBadge.className = `risk-badge ${risk ? risk[2] : ""}`.trim();
+  els.riskRationale.textContent = walkthrough?.risk?.rationale || "";
+  els.riskRationale.title = walkthrough?.risk?.rationale || "";
+  els.modelChip.textContent = walkthrough ? `${walkthrough.backend} · ${walkthrough.model}` : "";
+  els.generatedAt.textContent = walkthrough?.generatedAt ? `generated ${timeAgo(walkthrough.generatedAt)}` : "";
+  const pill = analysisPillText();
+  els.analysisPill.textContent = pill;
+  els.analysisPill.className = `analysis-pill ${state.activeProject?.walkthrough?.status || ""}`.trim();
+}
+
+function renderCategoryChips() {
+  const categories = state.walkthrough?.categories || [];
+  const chips = [{ key: "all", label: "All", icon: "✳", files: [] }, ...categories];
+  els.categoryChips.replaceChildren(...chips.map((category) => {
+    const count = category.key === "all"
+      ? allFiles().length
+      : allFiles().filter((file) => fileMatchesCategory(file, category.key)).length;
+    const chip = document.createElement("button");
+    chip.className = `category-chip${state.activeCategory === category.key ? " active" : ""}`;
+    chip.innerHTML = `<span class="chip-icon">${category.icon}</span>${escapeHtml(category.label)}<span class="chip-count">${count}</span>`;
+    chip.addEventListener("click", () => {
+      state.activeCategory = category.key;
+      renderCategoryChips();
+      renderFileList();
+    });
+    return chip;
+  }));
+}
+
+function fileMatchesCategory(file, categoryKey) {
+  return (state.walkthrough?.files || []).some((entry) => entry.path === file.path && entry.categoryKey === categoryKey);
+}
+
+function renderFileList() {
+  const files = allFiles();
+  const meta = new Map((state.walkthrough?.files || []).map((entry) => [entry.path, entry]));
+  const nodes = [];
+
+  if (!state.walkthrough) {
+    files.forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
+  } else {
+    const visible = state.walkthrough.categories.filter((category) => state.activeCategory === "all" || state.activeCategory === category.key);
+    for (const category of visible) {
+      const categoryFiles = files.filter((file) => fileMatchesCategory(file, category.key));
+      nodes.push(categoryHeaderNode(category, categoryFiles.length));
+      if (collapsedCategories.has(category.key)) continue;
+      categoryFiles.forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
+    }
+    if (state.activeCategory === "all") {
+      files
+        .filter((file) => !state.walkthrough.categories.some((category) => fileMatchesCategory(file, category.key)))
+        .forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
+    }
+  }
+
+  els.fileList.replaceChildren(...nodes);
+}
+
+function categoryHeaderNode(category, count) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.className = "file-category-header";
+  const collapsed = collapsedCategories.has(category.key);
+  button.innerHTML = `
+    <span class="chip-icon">${category.icon}</span>
+    <strong>${escapeHtml(category.label)}</strong>
+    <span class="chip-count">${count}</span>
+    <span class="collapse-caret">${collapsed ? "▸" : "▾"}</span>
+  `;
+  button.addEventListener("click", () => {
+    if (collapsedCategories.has(category.key)) collapsedCategories.delete(category.key);
+    else collapsedCategories.add(category.key);
+    renderFileList();
+  });
+  item.appendChild(button);
+  return item;
+}
+
+function fileRowNode(file, entry) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  const icon = file.status === "added" ? "A" : file.status === "deleted" ? "D" : file.status === "renamed" ? "R" : "M";
+  button.className = `file-row${state.activeFile?.path === file.path ? " active" : ""}${isFileViewed(file) ? " viewed" : ""}`;
+  button.title = entry?.summary || file.path;
+  button.innerHTML = `
+    <span class="file-status">${isFileViewed(file) ? "✓" : icon}</span>
+    <span class="file-path">${escapeHtml(file.path)}</span>
+    <span class="file-stats"><em class="add">+${file.additions}</em><em class="del">−${file.deletions}</em></span>
+  `;
+  button.addEventListener("click", () => setActiveFile(file));
+  item.appendChild(button);
+  return item;
+}
+
+function selectProject(id) {
+  if (!MOCK) return; // project switching over real endpoints lands in Task 2.3
+  if (state.activeProject?.id === id) return;
+  state.activeProject = state.projects.find((project) => project.id === id) || null;
+  if (state.activeProject) state.projectID = state.activeProject.id;
+  state.selected = { start: 0, end: 0 };
+  state.activeCategory = "all";
+  const stored = readStoredState();
+  state.activeFile = allFiles().find((file) => file.path === stored.activeFilePath) || allFiles()[0] || null;
+  scrollY = state.activeFile ? stored.scrollByFile?.[state.activeFile.path] || 0 : 0;
+  renderAll();
+}
 
 async function saveFeedback() {
   const range = selectedLineRange();
@@ -906,6 +1079,13 @@ els.showShortcuts.addEventListener("click", () => {
   els.shortcutsModal.classList.add("visible");
 });
 
+els.analyzeBtn.addEventListener("click", () => {
+  if (!MOCK) return; // real analyze route lands in Task 4.2
+  els.analysisPill.textContent = "analyzing…";
+  els.analysisPill.className = "analysis-pill running";
+  setTimeout(renderWalkthroughHeader, 1200);
+});
+
 els.closeShortcuts.addEventListener("click", () => {
   els.shortcutsModal.classList.remove("visible");
 });
@@ -1064,7 +1244,7 @@ function registerReviewKeyboardNavigation() {
     n: () => moveFile(1),
     p: () => moveFile(-1),
     v: () => toggleViewedActiveFile(),
-    f: () => els.files.querySelector("button")?.focus(),
+    f: () => els.fileList.querySelector("button")?.focus(),
     escape: () => {
       state.motionCount = "";
       els.shortcutsModal.classList.remove("visible");
@@ -1111,16 +1291,31 @@ function registerReviewKeyboardNavigation() {
 registerReviewKeyboardNavigation();
 
 window.addEventListener("resize", resizeCanvas);
-refreshSessions();
-fetchLiveDiff();
-state.pollInterval = setInterval(async () => {
-  await Promise.all([fetchLiveDiff(), refreshSessions()]);
-}, 2000);
-resizeCanvas();
+
+async function boot() {
+  if (MOCK) {
+    state.projects = window.MOCK_PROJECTS || [];
+    state.activeProject = state.projects[0] || null;
+    if (state.activeProject) state.projectID = state.activeProject.id;
+    state.walkthrough = await fetch("fixtures/walkthrough.json").then((response) => response.json());
+    state.liveData = window.MOCK_SESSION || null;
+    state.activeFile = state.liveData?.files[0] || null;
+  } else {
+    refreshSessions();
+    fetchLiveDiff();
+    state.pollInterval = setInterval(async () => {
+      await Promise.all([fetchLiveDiff(), refreshSessions()]);
+    }, 2000);
+  }
+  renderAll();
+  resizeCanvas();
+}
+
+boot();
 
 {
   const sessionID = new URLSearchParams(window.location.search).get("session");
-  if (sessionID) {
+  if (sessionID && !MOCK) {
     const check = async () => {
       await refreshSessions();
       const found = state.sessions.find((s) => s.id === sessionID);
