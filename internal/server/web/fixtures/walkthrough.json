@@ -1,0 +1,25 @@
+{
+  "diffHash": "mock-hash-0001",
+  "backend": "opencode",
+  "model": "zai/glm-5.3-flash",
+  "risk": { "level": "medium", "rationale": "New auth token path lacks a revocation check; remaining changes are additive UI and tests." },
+  "categories": [
+    { "key": "user-facing", "label": "User-facing", "icon": "✨", "description": "Visible behavior in the review UI", "files": ["internal/server/web/app.js", "internal/server/server.go"] },
+    { "key": "tests", "label": "Tests", "icon": "🧪", "description": "Coverage for the new flow", "files": ["internal/server/server_test.go"] },
+    { "key": "config", "label": "Configuration", "icon": "⚙️", "description": "Environment and defaults", "files": [".letsreview/config.toml"] }
+  ],
+  "files": [
+    { "path": "internal/server/web/app.js", "categoryKey": "user-facing", "summary": "Adds focus heartbeat to the live poll", "explanation": "The poll now appends ?focused=1 only while the window is focused, visible, and this project's tab is selected. This is what gates server-side re-analysis." },
+    { "path": "internal/server/server.go", "categoryKey": "user-facing", "summary": "New walkthrough + findings endpoints", "explanation": "Four routes added around the existing project scope: walkthrough read, findings dismiss, analyze force, and the projects listing that powers the tab strip." },
+    { "path": "internal/server/server_test.go", "categoryKey": "tests", "summary": "Handler tests for new endpoints", "explanation": "Table tests cover the walkthrough read (current + by hash), dismissal fingerprinting, and the analyze 409-when-running path." },
+    { "path": ".letsreview/config.toml", "categoryKey": "config", "summary": "Project-level agent defaults", "explanation": "Overrides the personal default model for this repo only; style.md still layers on top." }
+  ],
+  "findings": [
+    { "id": "fnd-1", "filePath": "internal/server/server.go", "startLine": 412, "endLine": 419, "severity": "critical", "kind": "bug", "title": "Token not checked against revocation list", "body": "Problem: the bearer token is validated for signature only. Why: revoked tokens stay valid until expiry, so a leaked token cannot be killed. Suggested fix: check the revocation set inside ValidateToken before the signature check returns.", "suggestion": "if revoked.Has(tok.ID) { return ErrRevoked }" },
+    { "id": "fnd-2", "filePath": "internal/server/web/app.js", "startLine": 136, "endLine": 137, "severity": "warning", "kind": "perf", "title": "Full diff refetch on every focus change", "body": "Problem: focus flips trigger an immediate refetch. Why: rapid tab switching hammers /live. Suggested fix: debounce the focus-driven refetch by one poll tick.", "suggestion": "" },
+    { "id": "fnd-3", "filePath": "internal/server/server_test.go", "startLine": 88, "endLine": 90, "severity": "nit", "kind": "style", "title": "Test name doesn't state the behavior", "body": "Problem: TestHandler2 verifies dismissal fingerprint stability. Why: the name hides the invariant a reader cares about. Suggested fix: rename to TestDismissFingerprintStableAcrossRuns.", "suggestion": "" }
+  ],
+  "generatedAt": "2025-09-09T12:00:00Z",
+  "durationMs": 8400,
+  "truncated": false
+}
