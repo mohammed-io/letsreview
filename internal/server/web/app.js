@@ -21,6 +21,9 @@ const state = {
   explanationPollInterval: null,
   motionCount: "",
   focusZone: "diff",
+  dismissed: new Set(),
+  expandedFindings: new Set(),
+  cursorRow: null,
 };
 
 const MOCK = new URLSearchParams(window.location.search).has("mock");
@@ -169,6 +172,7 @@ function resizeCanvas() {
   els.canvas.width = Math.max(1, Math.floor(rect.width * scale));
   els.canvas.height = Math.max(1, Math.floor(rect.height * scale));
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  cssVarCache.clear();
   renderDiff();
 }
 
@@ -192,16 +196,12 @@ function renderDiff() {
   ctx.font = "13px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.textBaseline = "middle";
 
-  const first = Math.max(0, Math.floor(scrollY / rowHeight));
-  const visible = Math.ceil(rect.height / rowHeight) + 2;
-  const rows = state.flatLines.slice(first, first + visible);
-  rows.forEach((line, offset) => {
-    const index = first + offset + 1;
-    const y = (index - 1) * rowHeight - scrollY;
-    drawRow(line, index, y, rect.width);
-    drawCommentMarker(index, y, rect.width);
-    drawExplanationBlock(index, y, rect.width);
-  });
+  layoutRows(rect.width);
+  for (let i = rowAt(scrollY); i < canvasRows.length; i++) {
+    const y = rowOffsets[i] - scrollY;
+    if (y > rect.height) break;
+    drawCanvasRow(canvasRows[i], i, y, rect.width);
+  }
 
   ctx.fillStyle = canvasTheme.border;
   ctx.fillRect(gutterWidth - 1, 0, 1, rect.height);
@@ -320,34 +320,10 @@ function setActiveFile(file) {
   state.activeFile = file;
   state.selected = { start: 0, end: 0 };
   state.inlineReviewOpen = false;
+  state.cursorRow = null;
   scrollY = readStoredState().scrollByFile?.[file.path] || 0;
   writeStoredState({ activeFilePath: file.path });
   renderAll();
-}
-
-function drawCommentMarker(row, y, width) {
-  const group = markerGroups().find((item) => item.rowStart === row);
-  if (!group) return;
-
-  const label = String(group.count);
-  ctx.save();
-  ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-  const markerWidth = Math.max(30, ctx.measureText(label).width + 18);
-  const markerHeight = 20;
-  const x = 8;
-  const markerY = y + Math.floor((rowHeight - markerHeight) / 2);
-  ctx.fillStyle = "#1f6feb";
-  roundRect(x, markerY, markerWidth, markerHeight, 10);
-  ctx.fill();
-  ctx.strokeStyle = "#79c0ff";
-  ctx.lineWidth = 1;
-  roundRect(x + 0.5, markerY + 0.5, markerWidth - 1, markerHeight - 1, 10);
-  ctx.stroke();
-  ctx.fillStyle = "#ffffff";
-  ctx.textAlign = "center";
-  ctx.fillText(label, x + markerWidth / 2, y + rowHeight / 2);
-  ctx.restore();
-  commentMarkers.push({ ...group, x, y: markerY, width: markerWidth, height: markerHeight });
 }
 
 function drawExplanationBlock(row, y, width) {
@@ -428,6 +404,474 @@ function roundRect(x, y, width, height, radius) {
 
 const canvasBottomPadding = 20;
 
+/* ---------- Canvas row model: one virtualized flat row list ---------- */
+
+const findingRowHeight = 26;
+const dismissedRowHeight = 22;
+const fileHeaderHeight = 28;
+const cardLineHeight = 17;
+const cardPadding = 10;
+const CARD_SANS = "12.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
+const CARD_SANS_BOLD = "600 12.5px ui-sans-serif, system-ui, -apple-system, sans-serif";
+const CARD_MONO = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+
+let canvasRows = [];
+const rowOffsets = [];
+let canvasRowsHeight = 0;
+const flatToRow = new Map();
+let findingActionRects = [];
+const cssVarCache = new Map();
+
+function cssVar(name, fallback) {
+  if (!cssVarCache.has(name)) {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    cssVarCache.set(name, value || fallback || "#8b949e");
+  }
+  return cssVarCache.get(name);
+}
+
+const severityVar = {
+  critical: "--sev-critical",
+  warning: "--sev-warning",
+  nit: "--sev-nit",
+  info: "--sev-info",
+};
+
+function severityColor(severity) {
+  return cssVar(severityVar[severity] || "--sev-info");
+}
+
+function lineNumberOf(line) {
+  return line.newNumber || line.oldNumber || 0;
+}
+
+// Pure builder for the flat display row list: file-header, walkthrough
+// explanation card, then per hunk (hunk-header + diff-line rows) with finding
+// rows spliced after their start line and comment pins after commented ranges.
+// `dismissed`/`expanded` are Sets of finding ids. Comments come from the
+// active session (the plan's 4-arg signature has no slot for them).
+function buildRows(files, walkthrough, dismissed, expanded) {
+  const rows = [];
+  const fileMeta = new Map((walkthrough?.files || []).map((entry) => [entry.path, entry]));
+  const findingsByPath = new Map();
+  for (const finding of walkthrough?.findings || []) {
+    if (!findingsByPath.has(finding.filePath)) findingsByPath.set(finding.filePath, []);
+    findingsByPath.get(finding.filePath).push(finding);
+  }
+
+  for (const file of files) {
+    if (!file) continue;
+    rows.push({ type: "file-header", height: fileHeaderHeight, data: { file } });
+
+    const meta = fileMeta.get(file.path);
+    if (meta) {
+      rows.push({ type: "explanation-card", height: null, data: { summary: meta.summary || "", explanation: meta.explanation || "" } });
+    }
+
+    const findingsByStart = new Map();
+    for (const finding of findingsByPath.get(file.path) || []) {
+      if (!findingsByStart.has(finding.startLine)) findingsByStart.set(finding.startLine, []);
+      findingsByStart.get(finding.startLine).push(finding);
+    }
+
+    const pinAfter = new Map();
+    for (const comment of commentsForActiveFile()) {
+      const end = Math.max(comment.startLine, comment.endLine);
+      if (!pinAfter.has(end)) pinAfter.set(end, []);
+      pinAfter.get(end).push(comment);
+    }
+
+    let flatIndex = 0;
+    for (const hunk of file.hunks) {
+      flatIndex += 1; // hunk header occupies a flatLines slot (not a diff-line row)
+      rows.push({ type: "hunk-header", height: rowHeight, data: { header: hunk.header } });
+      for (const line of hunk.lines) {
+        flatIndex += 1;
+        rows.push({ type: "diff-line", height: rowHeight, data: { line, flatIndex } });
+        const number = lineNumberOf(line);
+        for (const finding of findingsByStart.get(number) || []) {
+          if (dismissed.has(finding.id)) {
+            rows.push({ type: "finding-collapsed", height: dismissedRowHeight, data: { finding, dismissed: true } });
+          } else if (expanded.has(finding.id)) {
+            rows.push({ type: "finding-expanded", height: null, data: { finding, dismissed: false } });
+          } else {
+            rows.push({ type: "finding-collapsed", height: findingRowHeight, data: { finding, dismissed: false } });
+          }
+        }
+        for (const comment of pinAfter.get(number) || []) {
+          rows.push({ type: "comment-pin", height: rowHeight, data: { comment } });
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function wrapLinesFor(text, maxWidth, font) {
+  ctx.font = font;
+  return wrapText(text, maxWidth);
+}
+
+// Measures variable-height rows (cards, expanded findings) and assigns the
+// cumulative offset of every row.
+function layoutRows(width) {
+  rowOffsets.length = 0;
+  flatToRow.clear();
+  findingActionRects = [];
+  let offset = 0;
+  for (let i = 0; i < canvasRows.length; i++) {
+    const row = canvasRows[i];
+    if (row.height === null) row.height = measureRow(row, width);
+    rowOffsets[i] = offset;
+    if (row.type === "diff-line") flatToRow.set(row.data.flatIndex, i);
+    offset += row.height;
+  }
+  canvasRowsHeight = offset + canvasBottomPadding * rowHeight;
+}
+
+function measureRow(row, width) {
+  const innerWidth = Math.max(120, width - gutterWidth - cardPadding * 2 - 12);
+  if (row.type === "explanation-card") {
+    const summaryLines = row.data.summary ? wrapLinesFor(row.data.summary, innerWidth, CARD_SANS_BOLD) : [];
+    const explanationLines = row.data.explanation ? wrapLinesFor(row.data.explanation, innerWidth, CARD_SANS) : [];
+    row.data._layout = { innerWidth, summaryLines, explanationLines };
+    if (!summaryLines.length && !explanationLines.length) return rowHeight;
+    return cardPadding * 2 + summaryLines.length * cardLineHeight + explanationLines.length * cardLineHeight + (summaryLines.length && explanationLines.length ? 3 : 0) + 2;
+  }
+  if (row.type === "finding-expanded") {
+    const finding = row.data.finding;
+    const titleLines = wrapLinesFor(finding.title, innerWidth, CARD_SANS_BOLD);
+    const bodyLines = wrapLinesFor(finding.body, innerWidth, CARD_SANS);
+    const suggestionLines = finding.suggestion ? wrapLinesFor(finding.suggestion, innerWidth - 24, CARD_MONO) : [];
+    row.data._layout = { innerWidth, titleLines, bodyLines, suggestionLines };
+    let height = cardPadding + titleLines.length * 18 + 4 + bodyLines.length * cardLineHeight;
+    if (suggestionLines.length) height += 8 + 14 + suggestionLines.length * 15 + 12;
+    height += 26 + cardPadding;
+    return height;
+  }
+  return rowHeight;
+}
+
+// Display row index under a viewport y coordinate.
+function rowAt(y) {
+  if (!canvasRows.length) return 0;
+  let lo = 0;
+  let hi = canvasRows.length - 1;
+  let ans = canvasRows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (rowOffsets[mid] + canvasRows[mid].height <= y) lo = mid + 1;
+    else { ans = mid; hi = mid - 1; }
+  }
+  return ans;
+}
+
+function rowTopForFlatIndex(flatIndex) {
+  const idx = flatToRow.get(flatIndex);
+  return idx == null ? null : rowOffsets[idx];
+}
+
+function firstDiffLineRowIndex() {
+  for (let i = 0; i < canvasRows.length; i++) if (canvasRows[i].type === "diff-line") return i;
+  return canvasRows.length ? 0 : null;
+}
+
+function nearestDiffLineRowIndex(fromIndex) {
+  if (!canvasRows.length) return null;
+  const start = Math.max(0, Math.min(canvasRows.length - 1, fromIndex));
+  for (let i = start; i < canvasRows.length; i++) if (canvasRows[i].type === "diff-line") return i;
+  for (let i = start - 1; i >= 0; i--) if (canvasRows[i].type === "diff-line") return i;
+  return firstDiffLineRowIndex();
+}
+
+// j/k cursor semantics: the cursor stops on every row type, but the selection
+// only moves when the cursor lands on a diff-line row.
+function syncCursorRow() {
+  if (!canvasRows.length) { state.cursorRow = null; return; }
+  if (state.cursorRow == null || state.cursorRow >= canvasRows.length) {
+    state.cursorRow = firstDiffLineRowIndex();
+    return;
+  }
+  if (canvasRows[state.cursorRow].type === "diff-line") {
+    const target = flatToRow.get(state.selected.end || state.selected.start);
+    if (target != null) state.cursorRow = target;
+  }
+}
+
+function scrollCursorIntoView(rowIndex) {
+  const row = canvasRows[rowIndex];
+  if (!row) return;
+  const rect = els.canvas.getBoundingClientRect();
+  const top = rowOffsets[rowIndex];
+  if (top < scrollY) scrollY = top;
+  if (top + row.height > scrollY + rect.height) scrollY = top + row.height - rect.height;
+  scrollY = Math.max(0, scrollY);
+}
+
+function moveCursor(delta) {
+  if (!canvasRows.length) return;
+  const count = takeMotionCount();
+  const target = Math.max(0, Math.min(canvasRows.length - 1, (state.cursorRow ?? 0) + delta * count));
+  state.cursorRow = target;
+  const row = canvasRows[target];
+  if (row.type === "diff-line") {
+    state.selected = { start: row.data.flatIndex, end: row.data.flatIndex };
+    state.inlineReviewOpen = false;
+  }
+  scrollCursorIntoView(target);
+  if (state.activeFile) {
+    writeStoredState({ scrollByFile: { ...(readStoredState().scrollByFile || {}), [state.activeFile.path]: scrollY } });
+  }
+  renderAll();
+}
+
+function toggleFindingExpanded(findingId) {
+  if (state.expandedFindings.has(findingId)) state.expandedFindings.delete(findingId);
+  else state.expandedFindings.add(findingId);
+  renderAll();
+}
+
+function toggleFindingDismissed(findingId) {
+  if (state.dismissed.has(findingId)) state.dismissed.delete(findingId);
+  else state.dismissed.add(findingId);
+  renderAll();
+}
+
+function findingActionFromEvent(viewX, viewY) {
+  return findingActionRects.find((btn) => viewX >= btn.x && viewX <= btn.x + btn.width && viewY >= btn.y && viewY <= btn.y + btn.height) || null;
+}
+
+function drawCanvasRow(row, index, y, width) {
+  switch (row.type) {
+    case "file-header":
+      drawFileHeader(row, y, width);
+      break;
+    case "explanation-card":
+      drawExplanationCard(row, y, width);
+      break;
+    case "hunk-header":
+      drawHunkHeader(row.data.header, y, width);
+      break;
+    case "diff-line":
+      drawRow(row.data.line, row.data.flatIndex, y, width);
+      drawExplanationBlock(row.data.flatIndex, y, width);
+      break;
+    case "finding-collapsed":
+      drawFindingCollapsed(row, y, width);
+      break;
+    case "finding-expanded":
+      drawFindingExpanded(row, y, width);
+      break;
+    case "comment-pin":
+      drawCommentPin(row, y, width);
+      break;
+  }
+  if (row.type !== "diff-line" && state.cursorRow === index) {
+    ctx.strokeStyle = canvasTheme.selectedBorder;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(1.5, y + 0.5, width - 3, row.height - 1);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawFileHeader(row, y, width) {
+  const file = row.data.file;
+  ctx.fillStyle = canvasTheme.gutter;
+  ctx.fillRect(0, y, width, row.height);
+  ctx.fillStyle = canvasTheme.border;
+  ctx.fillRect(0, y + row.height - 1, width, 1);
+  const icon = file.status === "added" ? "A" : file.status === "deleted" ? "D" : file.status === "renamed" ? "R" : "M";
+  ctx.font = CARD_MONO;
+  ctx.fillStyle = canvasTheme.muted;
+  ctx.fillText(icon, 10, y + row.height / 2);
+  ctx.font = CARD_SANS_BOLD;
+  ctx.fillStyle = canvasTheme.text;
+  ctx.fillText(truncateToWidth(file.path, width - 130, CARD_SANS_BOLD), 28, y + row.height / 2);
+  ctx.font = CARD_MONO;
+  ctx.textAlign = "right";
+  ctx.fillStyle = canvasTheme.addText;
+  ctx.fillText(`+${file.additions}`, width - 56, y + row.height / 2);
+  ctx.fillStyle = canvasTheme.delText;
+  ctx.fillText(`−${file.deletions}`, width - 12, y + row.height / 2);
+  ctx.textAlign = "left";
+}
+
+function drawExplanationCard(row, y, width) {
+  const panelX = gutterWidth;
+  const panelW = width - gutterWidth - 14;
+  ctx.fillStyle = cssVar("--panel", "#161b22");
+  roundRect(panelX, y + 2, panelW, row.height - 4, 8);
+  ctx.fill();
+  ctx.strokeStyle = canvasTheme.border;
+  ctx.lineWidth = 1;
+  roundRect(panelX + 0.5, y + 2.5, panelW - 1, row.height - 5, 8);
+  ctx.stroke();
+  const layout = row.data._layout;
+  if (!layout) return;
+  const tx = panelX + cardPadding;
+  const textWidth = layout.innerWidth;
+  let ty = y + cardPadding + 7;
+  ctx.font = CARD_SANS_BOLD;
+  ctx.fillStyle = canvasTheme.text;
+  for (const line of layout.summaryLines) {
+    ctx.fillText(line, tx, ty);
+    ty += cardLineHeight;
+  }
+  ctx.font = CARD_SANS;
+  ctx.fillStyle = canvasTheme.muted;
+  for (const line of layout.explanationLines) {
+    ctx.fillText(line, tx, ty + (layout.summaryLines.length ? 3 : 0));
+    ty += cardLineHeight;
+  }
+}
+
+function drawHunkHeader(text, y, width) {
+  ctx.fillStyle = canvasTheme.hunkBg;
+  ctx.fillRect(0, y, width, rowHeight);
+  ctx.fillStyle = canvasTheme.hunkText;
+  ctx.fillText(text, gutterWidth + codePadding, y + rowHeight / 2);
+}
+
+function drawFindingCollapsed(row, y, width) {
+  const { finding, dismissed } = row.data;
+  const color = severityColor(finding.severity);
+  ctx.fillStyle = dismissed ? canvasTheme.gutter : cssVar("--panel", "#161b22");
+  ctx.fillRect(0, y, width, row.height);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = dismissed ? 0.4 : 1;
+  ctx.fillRect(0, y, 3, row.height);
+  ctx.beginPath();
+  ctx.arc(gutterWidth + 10, y + row.height / 2, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  const chipText = finding.kind.toUpperCase();
+  ctx.font = CARD_MONO;
+  const chipWidth = ctx.measureText(chipText).width + 16;
+  ctx.font = dismissed ? CARD_SANS : CARD_SANS_BOLD;
+  ctx.fillStyle = dismissed ? canvasTheme.muted : canvasTheme.text;
+  const title = truncateToWidth(finding.title, width - gutterWidth - 44 - chipWidth, dismissed ? CARD_SANS : CARD_SANS_BOLD);
+  const titleX = gutterWidth + 22;
+  ctx.fillText(title, titleX, y + row.height / 2);
+  if (dismissed) {
+    const titleWidth = ctx.measureText(title).width;
+    ctx.strokeStyle = canvasTheme.muted;
+    ctx.beginPath();
+    ctx.moveTo(titleX, y + row.height / 2 + 0.5);
+    ctx.lineTo(titleX + titleWidth, y + row.height / 2 + 0.5);
+    ctx.stroke();
+    ctx.font = CARD_MONO;
+    ctx.fillStyle = canvasTheme.muted;
+    ctx.fillText("click to restore", titleX + titleWidth + 12, y + row.height / 2);
+  }
+  const chipX = width - chipWidth - 12;
+  ctx.globalAlpha = dismissed ? 0.35 : 0.16;
+  ctx.fillStyle = color;
+  roundRect(chipX, y + (row.height - 16) / 2, chipWidth, 16, 8);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.font = CARD_MONO;
+  ctx.fillStyle = color;
+  ctx.fillText(chipText, chipX + 8, y + row.height / 2);
+}
+
+function drawFindingExpanded(row, y, width) {
+  const finding = row.data.finding;
+  const layout = row.data._layout;
+  if (!layout) return;
+  const color = severityColor(finding.severity);
+  const panelX = gutterWidth;
+  const panelW = width - gutterWidth - 14;
+  ctx.fillStyle = cssVar("--panel", "#161b22");
+  roundRect(panelX, y + 2, panelW, row.height - 4, 8);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 1;
+  roundRect(panelX + 0.5, y + 2.5, panelW - 1, row.height - 5, 8);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = color;
+  ctx.fillRect(panelX, y + 2, 3, row.height - 4);
+  const tx = panelX + cardPadding + 8;
+  let ty = y + 2 + cardPadding + 9;
+  ctx.font = CARD_SANS_BOLD;
+  ctx.fillStyle = canvasTheme.text;
+  for (const line of layout.titleLines) {
+    ctx.fillText(line, tx, ty);
+    ty += 18;
+  }
+  ty += 2;
+  ctx.font = CARD_SANS;
+  ctx.fillStyle = canvasTheme.text;
+  for (const line of layout.bodyLines) {
+    ctx.fillText(line, tx, ty);
+    ty += cardLineHeight;
+  }
+  if (layout.suggestionLines.length) {
+    const blockH = 14 + layout.suggestionLines.length * 15 + 10;
+    const bx = panelX + cardPadding + 4;
+    const bw = panelW - cardPadding * 2 - 12;
+    ctx.fillStyle = "#0d1117";
+    roundRect(bx, ty + 4, bw, blockH, 6);
+    ctx.fill();
+    ctx.strokeStyle = canvasTheme.border;
+    ctx.lineWidth = 1;
+    roundRect(bx + 0.5, ty + 4.5, bw - 1, blockH - 1, 6);
+    ctx.stroke();
+    ctx.font = CARD_MONO;
+    ctx.fillStyle = canvasTheme.string;
+    let sy = ty + 4 + 15;
+    for (const line of layout.suggestionLines) {
+      ctx.fillText(line, bx + 10, sy);
+      sy += 15;
+    }
+    ty += 4 + blockH + 4;
+  }
+  drawActionButton("Copy suggestion", tx - 4, ty + 6, finding.suggestion, { findingId: finding.id, action: "copy" });
+  drawActionButton("Dismiss", tx + 128, ty + 6, null, { findingId: finding.id, action: "dismiss" });
+}
+
+function drawActionButton(label, x, y, payloadText, payload) {
+  ctx.font = CARD_SANS_BOLD;
+  const w = ctx.measureText(label).width + 20;
+  const h = 20;
+  ctx.fillStyle = "#21262d";
+  roundRect(x, y, w, h, 5);
+  ctx.fill();
+  ctx.strokeStyle = canvasTheme.border;
+  ctx.lineWidth = 1;
+  roundRect(x + 0.5, y + 0.5, w - 1, h - 1, 5);
+  ctx.stroke();
+  ctx.fillStyle = canvasTheme.text;
+  ctx.fillText(label, x + 10, y + h / 2 + 1);
+  findingActionRects.push({ x, y, width: w, height: h, payloadText, ...payload });
+}
+
+function drawCommentPin(row, y, width) {
+  const comment = row.data.comment;
+  ctx.fillStyle = "rgba(31, 111, 235, 0.14)";
+  ctx.fillRect(0, y, width, row.height);
+  ctx.fillStyle = "#1f6feb";
+  ctx.fillRect(0, y, 3, row.height);
+  ctx.font = CARD_SANS;
+  ctx.fillStyle = "#79c0ff";
+  const range = comment.startLine === comment.endLine ? `${comment.startLine}` : `${comment.startLine}‑${comment.endLine}`;
+  ctx.fillText(`💬 L${range}`, gutterWidth + 8, y + row.height / 2);
+  ctx.fillStyle = canvasTheme.text;
+  const firstLine = String(comment.body || "").split("\n")[0];
+  ctx.fillText(truncateToWidth(firstLine, width - gutterWidth - 110, CARD_SANS), gutterWidth + 78, y + row.height / 2);
+}
+
+function truncateToWidth(text, maxWidth, font) {
+  ctx.font = font;
+  const value = String(text);
+  if (ctx.measureText(value).width <= maxWidth) return value;
+  let truncated = value;
+  while (truncated.length > 1 && ctx.measureText(`${truncated}…`).width > maxWidth) truncated = truncated.slice(0, -1);
+  return `${truncated}…`;
+}
+
 function drawRow(line, index, y, width) {
   if (line.kind === "padding") {
     ctx.fillStyle = canvasTheme.bg;
@@ -471,17 +915,13 @@ function drawHighlightedText(text, x, y, kind) {
   }, x);
 }
 
-function rowFromEvent(event) {
-  const rect = els.canvas.getBoundingClientRect();
-  return clampToCodeLines(Math.floor((event.clientY - rect.top + scrollY) / rowHeight) + 1);
-}
-
 function selectSession(session) {
   state.activeSession = session;
   const stored = readStoredState();
   state.activeFile = session.files.find((file) => file.path === stored.activeFilePath) || session.files[0] || null;
   state.selected = { start: 0, end: 0 };
   state.inlineReviewOpen = false;
+  state.cursorRow = null;
   writeStoredState({ activeSessionID: session.id, activeFilePath: state.activeFile?.path || "" });
   scrollY = state.activeFile ? stored.scrollByFile?.[state.activeFile.path] || 0 : 0;
   renderAll();
@@ -532,6 +972,15 @@ function renderAll() {
     ? [...codeLines, ...Array.from({ length: canvasBottomPadding }, () => ({ kind: "padding" }))]
     : [];
   state.codeLineCount = codeLines.length;
+  canvasRows = buildRows(state.activeFile ? [state.activeFile] : [], state.walkthrough, state.dismissed, state.expandedFindings);
+  syncCursorRow();
+  window.__lr = {
+    state,
+    rows: canvasRows,
+    get scrollY() { return scrollY; },
+    actions: () => findingActionRects,
+    rerender: () => renderAll(),
+  };
   els.activeFile.textContent = state.activeFile ? state.activeFile.path : "No file selected";
   els.viewedFile.checked = Boolean(state.activeFile && isFileViewed(state.activeFile));
   els.viewedFile.disabled = !state.activeFile;
@@ -560,8 +1009,14 @@ function renderInlineReview() {
   const start = Math.min(state.selected.start, state.selected.end);
   const end = Math.max(state.selected.start, state.selected.end);
   const stage = els.canvas.getBoundingClientRect();
-  const selTop = (start - 1) * rowHeight - scrollY;
-  const selBottom = end * rowHeight - scrollY;
+  const firstTop = rowTopForFlatIndex(start);
+  const lastTop = rowTopForFlatIndex(end);
+  if (firstTop == null || lastTop == null) {
+    els.inlineReview.classList.remove("visible");
+    return;
+  }
+  const selTop = firstTop - scrollY;
+  const selBottom = lastTop + rowHeight - scrollY;
   const anchorY = selBottom + 6;
   if (selBottom < 0 || selTop > stage.height) {
     els.inlineReview.classList.remove("visible");
@@ -580,8 +1035,11 @@ function clampInlineReview() {
   const start = Math.min(state.selected.start, state.selected.end);
   const end = Math.max(state.selected.start, state.selected.end);
   const stage = els.canvas.getBoundingClientRect();
-  const selTop = (start - 1) * rowHeight - scrollY;
-  const selBottom = end * rowHeight - scrollY;
+  const firstTop = rowTopForFlatIndex(start);
+  const lastTop = rowTopForFlatIndex(end);
+  if (firstTop == null || lastTop == null) return;
+  const selTop = firstTop - scrollY;
+  const selBottom = lastTop + rowHeight - scrollY;
   const anchorY = selBottom + 6;
   if (selBottom < 0 || selTop > stage.height) {
     els.inlineReview.classList.remove("visible");
@@ -663,7 +1121,8 @@ function focusComment(comment, options = {}) {
   const rows = rowsForLineRange(comment.startLine, comment.endLine);
   if (rows) {
     state.selected = { start: rows.start, end: rows.end };
-    scrollY = Math.max(0, (rows.start - 4) * rowHeight);
+    const anchorTop = rowTopForFlatIndex(rows.start) ?? (rows.start - 1) * rowHeight;
+    scrollY = Math.max(0, anchorTop - 4 * rowHeight);
     state.inlineReviewOpen = true;
   }
   renderAll();
@@ -968,7 +1427,7 @@ els.viewedFile.addEventListener("change", () => {
 });
 
 function scrollDiffBy(deltaY) {
-  const max = Math.max(0, state.flatLines.length * rowHeight - els.canvas.getBoundingClientRect().height);
+  const max = Math.max(0, canvasRowsHeight - els.canvas.getBoundingClientRect().height);
   scrollY = Math.round(Math.max(0, Math.min(max, scrollY + deltaY)));
   if (state.activeFile) {
     writeStoredState({ scrollByFile: { ...(readStoredState().scrollByFile || {}), [state.activeFile.path]: scrollY } });
@@ -1002,37 +1461,71 @@ els.canvas.addEventListener("mousedown", (event) => {
   state.inlineReviewOpen = false;
   state.pendingReviewOpen = true;
   const rect = els.canvas.getBoundingClientRect();
+  const viewX = event.clientX - rect.left;
+  const viewY = event.clientY - rect.top;
   const marker = commentMarkers.find((item) => (
-    event.clientX - rect.left >= item.x
-    && event.clientX - rect.left <= item.x + item.width
-    && event.clientY - rect.top >= item.y
-    && event.clientY - rect.top <= item.y + item.height
+    viewX >= item.x
+    && viewX <= item.x + item.width
+    && viewY >= item.y
+    && viewY <= item.y + item.height
   ));
   if (marker) {
-    if (marker.explanation) {
-      const exp = explanationsForActiveFile().find((e) => e.startLine === marker.start);
-      if (exp) {
-        els.explanation.textContent = exp.body;
-        state.selected = { start: marker.rowStart, end: marker.rowEnd };
-      }
-    } else {
+    const exp = explanationsForActiveFile().find((e) => e.startLine === marker.start);
+    if (exp) {
+      els.explanation.textContent = exp.body;
       state.selected = { start: marker.rowStart, end: marker.rowEnd };
-      els.inlineReview.classList.remove("visible");
     }
     renderAll();
     return;
   }
 
-  const row = rowFromEvent(event);
-  state.selected = { start: row, end: row };
+  const actionButton = findingActionFromEvent(viewX, viewY);
+  if (actionButton) {
+    state.pendingReviewOpen = false;
+    if (actionButton.action === "copy") {
+      if (actionButton.payloadText && navigator.clipboard) void navigator.clipboard.writeText(actionButton.payloadText);
+    } else {
+      toggleFindingDismissed(actionButton.findingId);
+    }
+    return;
+  }
+
+  const rowIndex = rowAt(viewY);
+  const row = canvasRows[rowIndex];
+  if (row && (row.type === "finding-collapsed" || row.type === "finding-expanded")) {
+    state.pendingReviewOpen = false;
+    state.cursorRow = rowIndex;
+    if (row.data.dismissed) toggleFindingDismissed(row.data.finding.id);
+    else toggleFindingExpanded(row.data.finding.id);
+    return;
+  }
+  if (row && row.type === "comment-pin") {
+    const comment = row.data.comment;
+    const range = rowsForLineRange(Math.min(comment.startLine, comment.endLine), Math.max(comment.startLine, comment.endLine));
+    if (range) {
+      state.selected = { start: range.start, end: range.end };
+      renderAll();
+      els.inlineReview.classList.remove("visible");
+    }
+    return;
+  }
+
+  const targetRow = nearestDiffLineRowIndex(rowIndex);
+  state.cursorRow = targetRow;
+  const flatIndex = targetRow != null && canvasRows[targetRow].type === "diff-line" ? canvasRows[targetRow].data.flatIndex : clampToCodeLines(1);
+  state.selected = { start: flatIndex, end: flatIndex };
   renderAll();
   els.inlineReview.classList.remove("visible");
 });
 
 els.canvas.addEventListener("mousemove", (event) => {
   if (event.buttons !== 1 || !state.selected.start) return;
-  state.selected.end = rowFromEvent(event);
-  renderAll();
+  const rect = els.canvas.getBoundingClientRect();
+  const target = nearestDiffLineRowIndex(rowAt(event.clientY - rect.top));
+  if (target != null && canvasRows[target].type === "diff-line") {
+    state.selected.end = canvasRows[target].data.flatIndex;
+    renderAll();
+  }
 });
 
 els.canvas.addEventListener("mouseup", () => {
@@ -1162,22 +1655,6 @@ function clampToCodeLines(line) {
   return Math.max(1, Math.min(max, line));
 }
 
-function moveSelectedLine(delta) {
-  if (!state.flatLines.length) return;
-  const current = state.selected.end || state.selected.start || Math.max(1, Math.floor(scrollY / rowHeight) + 1);
-  const target = clampToCodeLines(current + delta);
-  state.selected = { start: target, end: target };
-  const rect = els.canvas.getBoundingClientRect();
-  const rowTop = (target - 1) * rowHeight;
-  if (rowTop < scrollY) scrollY = rowTop;
-  if (rowTop + rowHeight > scrollY + rect.height) scrollY = rowTop + rowHeight - rect.height;
-  if (state.activeFile) {
-    writeStoredState({ scrollByFile: { ...(readStoredState().scrollByFile || {}), [state.activeFile.path]: scrollY } });
-  }
-  state.inlineReviewOpen = false;
-  renderAll();
-}
-
 function takeMotionCount() {
   const count = Math.max(1, Number.parseInt(state.motionCount || "1", 10));
   state.motionCount = "";
@@ -1212,7 +1689,7 @@ function registerReviewKeyboardNavigation() {
   const zoneMotion = (delta) => {
     const count = takeMotionCount();
     if (state.focusZone === "queue") moveComment(delta * count);
-    else moveSelectedLine(delta * count);
+    else moveCursor(delta * count);
   };
 
   const zoneExtend = (delta) => {
@@ -1222,7 +1699,7 @@ function registerReviewKeyboardNavigation() {
     const target = clampToCodeLines(current + delta * count);
     state.selected = { start: state.selected.start || target, end: target };
     const rect = els.canvas.getBoundingClientRect();
-    const rowTop = (target - 1) * rowHeight;
+    const rowTop = rowTopForFlatIndex(target) ?? (target - 1) * rowHeight;
     if (rowTop < scrollY) scrollY = rowTop;
     if (rowTop + rowHeight > scrollY + rect.height) scrollY = rowTop + rowHeight - rect.height;
     state.inlineReviewOpen = false;
@@ -1231,6 +1708,12 @@ function registerReviewKeyboardNavigation() {
 
   const actions = {
     "?": () => els.shortcutsModal.classList.add("visible"),
+    enter: () => {
+      const row = canvasRows[state.cursorRow];
+      if (row && (row.type === "finding-collapsed" || row.type === "finding-expanded")) {
+        toggleFindingExpanded(row.data.finding.id);
+      }
+    },
     tab: () => toggleFocusZone(),
     " ": () => openInlineReviewForSelection({ focusInput: state.focusZone === "diff" }),
     arrowdown: () => isShiftPressed() ? zoneExtend(1) : zoneMotion(1),
