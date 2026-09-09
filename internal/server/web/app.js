@@ -972,7 +972,9 @@ function renderAll() {
     ? [...codeLines, ...Array.from({ length: canvasBottomPadding }, () => ({ kind: "padding" }))]
     : [];
   state.codeLineCount = codeLines.length;
-  canvasRows = buildRows(state.activeFile ? [state.activeFile] : [], state.walkthrough, state.dismissed, state.expandedFindings);
+  // Viewed-file guard (old flatLines semantics): a viewed file renders no diff
+  // rows at all — only the "Viewed" overlay label in renderDiff.
+  canvasRows = buildRows(state.activeFile && !isFileViewed(state.activeFile) ? [state.activeFile] : [], state.walkthrough, state.dismissed, state.expandedFindings);
   syncCursorRow();
   window.__lr = {
     state,
