@@ -220,19 +220,22 @@ Deleted once new UI stops using them: legacy un-scoped routes (`/api/live`,
 
 ## 11. UI design
 
-DOM chrome + single canvas diff column (existing rule: no DOM per diff line).
+**React SPA** (owner-directed, supersedes canvas): vite + React in
+`internal/server/web/src/`. Development runs `vite dev` (HMR) proxying `/api` and
+`/fixtures` to the Go server; production embeds `dist/` via `go:embed` — one Go
+binary, no runtime node deps. Diff rows are DOM (React components); add a lightweight
+custom virtualization hook only if the 146-file fixture diff demonstrably stutters.
 
-Layout: left vertical project tabs (repo name + dirty badge, active = focus source,
-`+` add modal) · walkthrough header (risk badge + rationale, backend·model chip,
-generated-at + update flash, `⟳ Analyze`, status pill incl. `truncated ⚠`) ·
-category chips (counts, filter) · **grouped patch list** (category → patch rows:
-`path:lineRange` + summary, not whole-file rows) · canvas diff.
-
-Canvas row model — one virtualized flat row list; row types: `file-header |
-explanation-card | hunk-header | diff-line | finding-collapsed | finding-expanded |
-comment-pin`. **explanation-card renders once per PATCH (before that hunk), not per
-file** — a file in two feature groups shows two cards at their hunks. Expand/collapse
-= splice rows + redraw.
+Layout (React components): left vertical project tabs (repo name + dirty badge,
+active = focus source, `+` add modal) · walkthrough header (risk badge + rationale,
+backend·model chip, generated-at + update flash, `⟳ Analyze`, status pill incl.
+`truncated ⚠`) · **layers rail** mirroring CodeRabbit: fixed entries Overview (risk +
+stats) and Security (security-kind findings count), then ordered layer rows — number
+chip, domain label, meta chips `N files touched` + per-severity count chips (colored
+dot + count, computed client-side from patches+findings) — trailing "Additional
+changes" catch-all; clicking a layer filters the diff to its patches · diff column:
+per-patch explanation cards above each hunk, findings with severity dots + kind chips,
+expandable problem→why→fix, dismiss/restore, comment pins for human feedback.
 
 Two lanes, never conflated: agent findings (severity dot 🔴🟠🔵⚪ + kind chip,
 expandable problem→why→fix, copy suggestion, dismiss) vs human feedback (blue family
@@ -253,7 +256,7 @@ canvas+DOM via CSS custom properties.
 
 | # | Phase | Lane | Ships |
 |---|---|---|---|
-| 1 | **UI revamp with mock walkthrough** — schema fixtures (`mock-walkthrough.json` + mock diffs), new shell (vertical tabs, header, chips, grouped file list), canvas row types; `?mock=1` renders fixtures with zero backend | GLM 5.3-flash | Visible CodeRabbit look, judgeable |
+| 1 | **UI revamp with mock walkthrough** — schema fixtures + generator survive; rendering migrated to React SPA (vite, HMR dev, embedded dist); layers rail, patch cards, findings, keybindings ported to React | GLM 5.3-flash | Visible CodeRabbit look, judgeable |
 | 2 | HTTP surface — new endpoints serving fixture-backed walkthrough from store; UI switches to real endpoints (mock mode stays) | Go implementer | Real API, mock data |
 | 3 | Agent runner + config — `internal/agent`, `.letsreview/` resolution, TOML, style files, prompt builder, parser/validator | Go implementer | Real analysis, wired to UI |
 | 4 | Analysis engine — state machine, debounce, focus gating, cache, events, re-analyze | Go implementer | Live auto-analysis |

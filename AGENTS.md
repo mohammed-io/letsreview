@@ -11,7 +11,8 @@ You are working on `letsreview`: Go CLI + local web UI + MCP server for human-in
 - Never overwrite user changes. Check `git status --short` before edits.
 - Prefer small pure funcs, table tests, observable behavior tests.
 - Use `gofmt` on Go changes.
-- Use canvas UI carefully: no DOM row renderer for diff lines unless perf reason changes.
+- Web UI is a React SPA: vite dev server with HMR in development (proxies /api and /fixtures to the Go server), `dist/` embedded in the Go binary via go:embed when built.
+- Verify UI with chrome-devtools MCP only. NEVER write Playwright scripts.
 - Do not store secrets. Do not send code to network APIs by default.
 - Default localhost bind: `127.0.0.1:55492`.
 - Keep multi-project flow: new CLI process should join existing server via `/api/projects`.
