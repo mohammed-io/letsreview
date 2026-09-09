@@ -32,7 +32,7 @@ Rebuild letsreview into a CodeRabbit-style AI diff review view:
 | Topic | Decision |
 |---|---|
 | Feedback flow | C — embedded agent does automatic analysis; MCP stays sole human-feedback path |
-| Agent output | D — full walkthrough + per-file explanations + inline findings w/ severity + bug detection + session risk verdict, strict detail |
+| Agent output | D — full walkthrough + **per-patch (hunk) explanations grouped by feature domain** (not file-type buckets) + inline findings w/ severity + bug detection + session risk verdict, strict detail |
 | Runner | One-shot subprocess behind Go interface; auto-detect order opencode → pi → codex |
 | Config | `~/.letsreview/` global + `<repo>/.letsreview/`; flags > env > repo > global > auto-detect; TOML via `BurntSushi/toml` (approved dep) |
 | Style files | `style.md` global + repo, concatenated into every analysis prompt |
@@ -73,12 +73,15 @@ type Walkthrough struct {
     }
     Categories []struct {
         Key, Label, Icon, Description string
-        Files []string
+        Patches []PatchRef // feature-domain grouping of hunks, not file-type buckets
     }
-    Files []struct {
-        Path, CategoryKey string
-        Summary     string // one-liner for file list
-        Explanation string // short prose above the diff
+    Patches []struct {      // walkthrough unit = one hunk ("diff patch"), not a file
+        FilePath                     string
+        HunkIndex                    int    // index into the file's hunks
+        StartLine, EndLine           int    // new-side range of the hunk
+        CategoryKey                  string
+        Summary                      string // one-liner for the grouped list
+        Explanation                  string // short prose rendered above that hunk
     }
     Findings []struct {
         ID       string
@@ -105,6 +108,12 @@ categories+risk from a cheap final merge pass; `Truncated` set if any file skipp
 Dismissed findings: human dismissal keyed by fingerprint (path+lines+title hash),
 survives re-runs of unchanged code. Per-run timeout default 120s; cancel kills the
 process group.
+
+**Grouping semantics (v2, owner-directed)**: categories are feature/domain clusters
+chosen per diff (e.g. "Captions & Transcripts", "Video Analytics", "Auth hardening",
+"Roadmap tracking"), typically 2–6, NOT generic file-type buckets (no "ui/tests/docs").
+Every walkthrough unit below category level is a patch (file + hunk), so a file touched
+by two features appears in both groups at hunk granularity.
 
 ## 6. Agent runner
 
@@ -201,12 +210,14 @@ DOM chrome + single canvas diff column (existing rule: no DOM per diff line).
 Layout: left vertical project tabs (repo name + dirty badge, active = focus source,
 `+` add modal) · walkthrough header (risk badge + rationale, backend·model chip,
 generated-at + update flash, `⟳ Analyze`, status pill incl. `truncated ⚠`) ·
-category chips (counts, filter) · grouped file list (per category, summary lines) ·
-canvas diff.
+category chips (counts, filter) · **grouped patch list** (category → patch rows:
+`path:lineRange` + summary, not whole-file rows) · canvas diff.
 
 Canvas row model — one virtualized flat row list; row types: `file-header |
 explanation-card | hunk-header | diff-line | finding-collapsed | finding-expanded |
-comment-pin`. Expand/collapse = splice rows + redraw.
+comment-pin`. **explanation-card renders once per PATCH (before that hunk), not per
+file** — a file in two feature groups shows two cards at their hunks. Expand/collapse
+= splice rows + redraw.
 
 Two lanes, never conflated: agent findings (severity dot 🔴🟠🔵⚪ + kind chip,
 expandable problem→why→fix, copy suggestion, dismiss) vs human feedback (blue family
