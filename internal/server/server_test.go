@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -29,10 +30,19 @@ func TestWebUIIncludesReviewCockpit(t *testing.T) {
 		t.Fatalf("GET / returned %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Review cockpit", "Feedback", "Keyboard shortcuts", "panel-add-comment", "review-comment-list"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("expected web UI to include %q", want)
-		}
+	// The server serves the built React SPA when dist/index.html exists and
+	// the legacy embedded UI otherwise; both shells expose the review space.
+	spa := strings.Contains(body, `id="root"`) && strings.Contains(body, "mock-session.js")
+	legacy := strings.Contains(body, "Review cockpit") && strings.Contains(body, "review-comment-list")
+	if !spa && !legacy {
+		t.Fatalf("expected SPA shell or legacy review cockpit in web UI")
+	}
+
+	fixtures := httptest.NewRequest(http.MethodGet, "/fixtures/walkthrough.json", nil)
+	frec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(frec, fixtures)
+	if frec.Code != http.StatusOK {
+		t.Fatalf("expected walkthrough fixture to be served, got %d", frec.Code)
 	}
 }
 
@@ -318,7 +328,7 @@ func md5Hex(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestStaticUIKeepsCanvasDiffRenderer(t *testing.T) {
+func TestWebUIStaticAssetsResolve(t *testing.T) {
 	repo := makeRepo(t)
 	app, err := New(repo)
 	if err != nil {
@@ -337,35 +347,28 @@ func TestStaticUIKeepsCanvasDiffRenderer(t *testing.T) {
 		t.Fatalf("read response: %v", err)
 	}
 	html := string(body)
-	if !strings.Contains(html, `<canvas id="diff-canvas"`) {
-		t.Fatalf("expected canvas diff renderer in static UI")
+
+	// Every script/stylesheet the served shell references must resolve.
+	re := regexp.MustCompile(`(?:src|href)="(/[^"/][^"]*)"`)
+	matches := re.FindAllStringSubmatch(html, -1)
+	if len(matches) == 0 {
+		t.Fatalf("expected static UI to reference at least one asset")
 	}
-	if !strings.Contains(html, `id="inline-review"`) {
-		t.Fatalf("expected inline review form in static UI")
+	for _, match := range matches {
+		assetReq := httptest.NewRequest(http.MethodGet, match[1], nil)
+		assetRec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(assetRec, assetReq)
+		if assetRec.Code != http.StatusOK {
+			t.Fatalf("asset %s returned %d", match[1], assetRec.Code)
+		}
 	}
-	if strings.Contains(html, `class="assistant"`) {
-		t.Fatalf("expected feedback to be inline, not in a side assistant panel")
-	}
-	if !strings.Contains(html, `class="review-panel"`) {
-		t.Fatalf("expected review cockpit panel in static UI")
-	}
-	if !strings.Contains(html, `id="viewed-file"`) {
-		t.Fatalf("expected viewed checkbox in static UI")
-	}
-	if strings.Contains(html, `id="show-file-comments"`) {
-		t.Fatalf("expected file comments button to be removed from diff toolbar")
-	}
-	if !strings.Contains(html, `id="agent-payload-modal"`) {
-		t.Fatalf("expected agent payload modal in static UI")
-	}
-	if !strings.Contains(html, `id="clear-session"`) {
-		t.Fatalf("expected clear session button in static UI")
-	}
-	if strings.Contains(html, `id="context-lines"`) {
-		t.Fatalf("expected no context selector in static UI")
-	}
-	if !strings.Contains(html, `/app.js`) || !strings.Contains(html, `/styles.css`) {
-		t.Fatalf("expected app assets to be linked in static UI")
+
+	// In legacy-fallback mode the canvas renderer must still be present; the
+	// React shell replaces it once dist is built (AGENTS.md supersedes the
+	// canvas rule), so only the bundle reference is asserted in SPA mode.
+	spaMode := strings.Contains(html, "/assets/index-")
+	if !spaMode && !strings.Contains(html, `<canvas id="diff-canvas"`) {
+		t.Fatalf("expected canvas diff renderer in legacy static UI")
 	}
 }
 

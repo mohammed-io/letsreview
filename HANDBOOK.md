@@ -30,6 +30,35 @@ During sandboxed/local dev, use writable Go cache if needed:
 GOCACHE=/private/tmp/letsreview-gocache go build -o letsreview .
 ```
 
+## Web UI development (React SPA)
+
+The web UI is a vite + React SPA under `internal/server/web/`. The legacy
+vanilla UI (`web/legacy/`) is kept only until the React parity task lands.
+
+Production build (two steps — the Go binary embeds `web/dist`):
+
+```sh
+cd internal/server/web && npm install && npm run build && cd ../..
+go build -o letsreview .
+```
+
+Until `dist/index.html` exists, the server falls back to the embedded legacy
+UI. Re-run `npm run build` + `go build` whenever the SPA changes.
+
+Development (two terminals, HMR):
+
+```sh
+# terminal 1 — Go API + fixtures on :55492
+./letsreview /path/to/git/repo
+
+# terminal 2 — vite dev server on :5173, proxying /api and /fixtures to :55492
+cd internal/server/web && npm run dev
+```
+
+Open `http://localhost:5173/?mock=1` for the mock walkthrough (fixtures served
+from `web/fixtures/`, also proxied). Mock fixtures are regenerated with
+`GOCACHE=/private/tmp/letsreview-gocache go run ./scripts/genmock`.
+
 ## Start UI
 
 ```sh

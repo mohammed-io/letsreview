@@ -13,17 +13,29 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 )
 
-//go:embed web/*
+// all: is required so the committed dist/.gitkeep placeholder keeps the
+// web/dist directory embeddable before the first `npm run build`.
+//
+//go:embed all:web
 var webFS embed.FS
+
+// distFS holds the built React SPA (web/dist). The directory is committed with
+// a .gitkeep placeholder so the embed pattern always matches; `npm run build`
+// fills it and the next `go build` embeds the real bundle.
+//
+//go:embed all:web/dist
+var distFS embed.FS
 
 type Server struct {
 	defaultProjectID string
@@ -33,8 +45,8 @@ type Server struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	Projects map[string]*Project
+	mu               sync.RWMutex
+	Projects         map[string]*Project
 	events           map[string][]ReviewEvent
 	waiters          map[string][]eventWaiter
 	nextEventSeq     int64
@@ -410,7 +422,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/explanations", s.listExplanations)
 	s.mux.HandleFunc("GET /api/sessions/{id}/explanation-requests", s.listExplanationRequests)
 
-	s.mux.Handle("/", http.FileServer(http.FS(s.static)))
+	// Mock fixtures stay served from the embedded web tree (also proxied by
+	// the vite dev server); the SPA is served from the embedded dist build.
+	s.mux.Handle("GET /fixtures/", http.StripPrefix("/fixtures", http.FileServer(http.FS(mustSub(webFS, "web/fixtures")))))
+	s.mux.Handle("/", s.spaHandler())
 }
 
 func WebStaticFS() (fs.FS, error) {
@@ -423,6 +438,55 @@ func webStaticFS() (fs.FS, error) {
 		return os.DirFS(root), nil
 	}
 	return fs.Sub(webFS, "web")
+}
+
+func mustSub(fsys embed.FS, dir string) fs.FS {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		panic(fmt.Sprintf("embed subtree %q unavailable: %v", dir, err))
+	}
+	return sub
+}
+
+// spaHandler serves the built React SPA from the embedded dist bundle with
+// index.html fallback for client-side routes. Until `npm run build` has
+// produced a dist/index.html it falls back to the legacy embedded UI so the
+// binary always boots.
+func (s *Server) spaHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// WEB_UI_ROOT keeps its legacy meaning: serve this static root verbatim.
+		if os.Getenv("WEB_UI_ROOT") != "" {
+			static, err := webStaticFS()
+			if err == nil {
+				http.FileServer(http.FS(static)).ServeHTTP(w, r)
+				return
+			}
+		}
+		if _, err := fs.Stat(distFS, "web/dist/index.html"); err != nil {
+			http.FileServer(http.FS(s.static)).ServeHTTP(w, r)
+			return
+		}
+		dist := mustSub(distFS, "web/dist")
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "" || name == "." {
+			name = "index.html"
+		}
+		if _, err := fs.Stat(dist, name); err == nil {
+			http.FileServer(http.FS(dist)).ServeHTTP(w, r)
+			return
+		}
+		if strings.Contains(name, ".") {
+			http.NotFound(w, r)
+			return
+		}
+		index, err := fs.ReadFile(dist, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(index)
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
