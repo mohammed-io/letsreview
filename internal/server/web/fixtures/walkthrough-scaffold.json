@@ -3,34 +3,51 @@
   "backend": "opencode",
   "model": "zai/glm-5.3-flash",
   "truncated": false,
-  "categories": [
+  "layers": [
     {
-      "key": "ui",
-      "label": "User-facing",
-      "icon": "✨",
-      "description": "Components and screens the user interacts with",
+      "order": 1,
+      "key": "shell",
       "files": [
-        "app/components/analytics/VideoAnalytics.tsx",
-        "app/components/captions/CaptionImportExport.tsx",
-        "app/components/captions/CaptionTracks.tsx",
-        "app/components/captions/TranscriptEditor.tsx",
-        "app/components/captions/TranscriptPanel.tsx",
-        "app/components/captions/TranscriptionOptIn.tsx",
-        "app/components/captions/publish.ts",
-        "app/components/comments/Comments.tsx",
-        "app/components/comments/Reactions.tsx",
-        "app/components/editor/runtime.ts",
-        "app/components/finalize/FinalizeFailure.tsx",
-        "app/components/finalize/FinalizeProgress.tsx",
         "app/components/library/FolderTree.tsx",
         "app/components/library/LibraryToolbar.tsx",
         "app/components/library/VideoGrid.tsx",
         "app/components/notifications/NotificationPreferences.tsx",
-        "app/components/player/Controls.tsx",
-        "app/components/player/Player.tsx",
-        "app/components/player/player-api.ts",
-        "app/components/player/test-hooks.ts",
-        "app/components/player/use-share-payload.ts",
+        "app/components/sharing/ShareDialog.tsx",
+        "app/components/shell/AppShell.tsx",
+        "app/components/shell/RouteFrame.tsx",
+        "app/components/shell/route-layout.ts",
+        "app/components/ui/Button.tsx",
+        "app/components/ui/Feedback.tsx",
+        "app/components/ui/InlineTitle.tsx",
+        "app/components/video/VideoDetails.tsx",
+        "app/initial-data.ts",
+        "app/routes/_index.tsx",
+        "app/routes/embed.$token.tsx",
+        "app/routes/exports.$jobId.tsx",
+        "app/routes/import.tsx",
+        "app/routes/library.tsx",
+        "app/routes/login.tsx",
+        "app/routes/share.$token.tsx",
+        "app/routes/video.$videoId.edit.tsx",
+        "app/routes/video.$videoId.tsx",
+        "app/routes/workspace.$id.tsx",
+        "app/theme/ThemeControl.tsx",
+        "src/server/access/authorize-video.ts",
+        "src/server/auth/session.ts",
+        "src/server/library/videos.ts",
+        "src/server/media/authorize.ts",
+        "src/server/routes/imports.ts",
+        "src/server/routes/library.ts",
+        "src/server/routes/share-links.ts",
+        "src/server/ssr/initial-data.ts"
+      ]
+    },
+    {
+      "order": 2,
+      "key": "recording",
+      "files": [
+        "app/components/finalize/FinalizeFailure.tsx",
+        "app/components/finalize/FinalizeProgress.tsx",
         "app/components/recorder/ControlBar.tsx",
         "app/components/recorder/DialogShell.tsx",
         "app/components/recorder/DurabilityStatus.tsx",
@@ -42,22 +59,68 @@
         "app/components/recovery/RecoveryActions.tsx",
         "app/components/recovery/RecoveryDetails.tsx",
         "app/components/recovery/RecoveryList.tsx",
-        "app/components/sharing/ShareDialog.tsx",
-        "app/components/shell/AppShell.tsx",
-        "app/components/shell/RouteFrame.tsx",
-        "app/components/shell/route-layout.ts",
-        "app/components/ui/Button.tsx",
-        "app/components/ui/Feedback.tsx",
-        "app/components/ui/InlineTitle.tsx",
-        "app/components/video/VideoDetails.tsx"
+        "app/finalize/finalize-client.ts",
+        "app/recorder/recorder-api.ts",
+        "app/recorder/test-hooks.ts",
+        "app/recovery/browser-deps.ts",
+        "app/recovery/test-hooks.ts",
+        "src/finalize/finalizer.ts",
+        "src/finalize/mux-mediabunny.ts",
+        "src/finalize/output-writer.ts",
+        "src/finalize/thumbnail.ts",
+        "src/recorder/backends/webcodecs-backend.ts",
+        "src/recorder/capture.ts",
+        "src/recorder/persistence/browser-opfs.ts",
+        "src/recorder/recorder-project.ts",
+        "src/server/revisions/service.ts",
+        "src/server/routes/recording-projects.ts",
+        "src/server/routes/recording-segments.ts",
+        "src/server/routes/revisions.ts"
       ]
     },
     {
-      "key": "tests",
-      "label": "Tests",
-      "icon": "🧪",
-      "description": "Unit, integration, and end-to-end coverage",
+      "order": 3,
+      "key": "media",
       "files": [
+        "app/components/analytics/VideoAnalytics.tsx",
+        "app/components/captions/CaptionImportExport.tsx",
+        "app/components/captions/CaptionTracks.tsx",
+        "app/components/captions/TranscriptEditor.tsx",
+        "app/components/captions/TranscriptPanel.tsx",
+        "app/components/captions/TranscriptionOptIn.tsx",
+        "app/components/captions/publish.ts",
+        "app/components/comments/Comments.tsx",
+        "app/components/comments/Reactions.tsx",
+        "app/components/editor/runtime.ts",
+        "app/components/player/Controls.tsx",
+        "app/components/player/Player.tsx",
+        "app/components/player/player-api.ts",
+        "app/components/player/test-hooks.ts",
+        "app/components/player/use-share-payload.ts",
+        "src/editor/render-port.ts",
+        "src/editor/render/render-worker.ts",
+        "src/editor/render/renderer.ts",
+        "src/player/view-events.ts",
+        "src/server/analytics/ingest.ts",
+        "src/server/editor/activate.ts",
+        "src/server/routes/captions.ts",
+        "src/server/routes/comments.ts",
+        "src/server/routes/editor.ts",
+        "src/server/routes/video-metadata.ts",
+        "src/server/storage/objects.ts",
+        "src/server/storage/s3.ts",
+        "src/transcription/chunks.ts",
+        "src/transcription/model.ts"
+      ]
+    },
+    {
+      "order": 4,
+      "key": "validation",
+      "files": [
+        "docs/operations/r2-cors.md",
+        "docs/security/threat-model.md",
+        "docs/superpowers/specs/2026-08-20-ooom-ui-ux-design.md",
+        "docs/verification/phase7-editing-redaction.md",
         "e2e/analytics.spec.ts",
         "e2e/caption-helpers.ts",
         "e2e/captions.spec.ts",
@@ -77,6 +140,7 @@
         "e2e/secure-sharing.spec.ts",
         "e2e/trash-comments.spec.ts",
         "e2e/visual-regression.spec.ts",
+        "ops/r2-cors.json",
         "tests/access-policy.test.ts",
         "tests/analytics-ingest.test.ts",
         "tests/captions-api.test.ts",
@@ -100,1119 +164,5590 @@
         "tests/transcription/chunks.test.ts",
         "tests/transcription/transcriber.test.ts",
         "tests/ui/route-layout.test.ts",
-        "tests/view-events.test.ts"
-      ]
-    },
-    {
-      "key": "docs",
-      "label": "Docs",
-      "icon": "📝",
-      "description": "Documentation and working notes",
-      "files": [
-        "agent-work/20260820170013_ooom_ui_ux_system.md",
-        "docs/operations/r2-cors.md",
-        "docs/security/threat-model.md",
-        "docs/superpowers/specs/2026-08-20-ooom-ui-ux-design.md",
-        "docs/verification/phase7-editing-redaction.md"
-      ]
-    },
-    {
-      "key": "config",
-      "label": "Configuration",
-      "icon": "⚙️",
-      "description": "Build, deploy, and tool configuration",
-      "files": [
+        "tests/view-events.test.ts",
         "wrangler.jsonc"
       ]
     },
     {
-      "key": "core",
-      "label": "Core logic",
-      "icon": "🧬",
-      "description": "Server routes, pipelines, and domain logic",
+      "order": 5,
+      "key": "additional",
       "files": [
-        "app/finalize/finalize-client.ts",
-        "app/initial-data.ts",
-        "app/recorder/recorder-api.ts",
-        "app/recorder/test-hooks.ts",
-        "app/recovery/browser-deps.ts",
-        "app/recovery/test-hooks.ts",
-        "app/routes/_index.tsx",
-        "app/routes/embed.$token.tsx",
-        "app/routes/exports.$jobId.tsx",
+        "agent-work/20260820170013_ooom_ui_ux_system.md",
         "app/routes/finalize.$projectId.tsx",
-        "app/routes/import.tsx",
-        "app/routes/library.tsx",
-        "app/routes/login.tsx",
         "app/routes/recover.$projectId.tsx",
-        "app/routes/share.$token.tsx",
-        "app/routes/video.$videoId.edit.tsx",
-        "app/routes/video.$videoId.tsx",
-        "app/routes/workspace.$id.tsx",
-        "app/theme/ThemeControl.tsx",
-        "ops/r2-cors.json",
-        "src/editor/render-port.ts",
-        "src/editor/render/render-worker.ts",
-        "src/editor/render/renderer.ts",
-        "src/finalize/finalizer.ts",
-        "src/finalize/mux-mediabunny.ts",
-        "src/finalize/output-writer.ts",
-        "src/finalize/thumbnail.ts",
         "src/index.ts",
-        "src/player/view-events.ts",
-        "src/recorder/backends/webcodecs-backend.ts",
-        "src/recorder/capture.ts",
-        "src/recorder/persistence/browser-opfs.ts",
-        "src/recorder/recorder-project.ts",
-        "src/server/access/authorize-video.ts",
-        "src/server/analytics/ingest.ts",
-        "src/server/auth/session.ts",
-        "src/server/editor/activate.ts",
         "src/server/http-errors.ts",
-        "src/server/library/videos.ts",
-        "src/server/media/authorize.ts",
-        "src/server/revisions/service.ts",
-        "src/server/routes/captions.ts",
-        "src/server/routes/comments.ts",
-        "src/server/routes/editor.ts",
-        "src/server/routes/imports.ts",
-        "src/server/routes/library.ts",
-        "src/server/routes/recording-projects.ts",
-        "src/server/routes/recording-segments.ts",
-        "src/server/routes/revisions.ts",
-        "src/server/routes/share-links.ts",
-        "src/server/routes/video-metadata.ts",
-        "src/server/security/rate-limit.ts",
-        "src/server/ssr/initial-data.ts",
-        "src/server/storage/objects.ts",
-        "src/server/storage/s3.ts",
-        "src/transcription/chunks.ts",
-        "src/transcription/model.ts"
+        "src/server/security/rate-limit.ts"
       ]
     }
   ],
-  "files": [
+  "patches": [
     {
-      "path": "agent-work/20260820170013_ooom_ui_ux_system.md",
-      "categoryKey": "docs",
-      "summary": "modified · +3/−3",
+      "filePath": "agent-work/20260820170013_ooom_ui_ux_system.md",
+      "hunkIndex": 0,
+      "startLine": 25,
+      "endLine": 33,
       "additions": 3,
-      "deletions": 3
+      "deletions": 3,
+      "summary": "Hunk 1 · +3/−3",
+      "layerGuess": "additional"
     },
     {
-      "path": "app/components/analytics/VideoAnalytics.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +47/−26",
-      "additions": 47,
-      "deletions": 26
-    },
-    {
-      "path": "app/components/captions/CaptionImportExport.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +17/−15",
-      "additions": 17,
-      "deletions": 15
-    },
-    {
-      "path": "app/components/captions/CaptionTracks.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +69/−33",
-      "additions": 69,
-      "deletions": 33
-    },
-    {
-      "path": "app/components/captions/TranscriptEditor.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +5/−3",
-      "additions": 5,
-      "deletions": 3
-    },
-    {
-      "path": "app/components/captions/TranscriptPanel.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +5/−3",
-      "additions": 5,
-      "deletions": 3
-    },
-    {
-      "path": "app/components/captions/TranscriptionOptIn.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +38/−27",
-      "additions": 38,
-      "deletions": 27
-    },
-    {
-      "path": "app/components/captions/publish.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +2/−1",
+      "filePath": "app/components/analytics/VideoAnalytics.tsx",
+      "hunkIndex": 0,
+      "startLine": 31,
+      "endLine": 38,
       "additions": 2,
-      "deletions": 1
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "media"
     },
     {
-      "path": "app/components/comments/Comments.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +141/−83",
-      "additions": 141,
-      "deletions": 83
+      "filePath": "app/components/analytics/VideoAnalytics.tsx",
+      "hunkIndex": 1,
+      "startLine": 82,
+      "endLine": 143,
+      "additions": 45,
+      "deletions": 26,
+      "summary": "Hunk 2 · +45/−26",
+      "layerGuess": "media"
     },
     {
-      "path": "app/components/comments/Reactions.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +5/−4",
-      "additions": 5,
-      "deletions": 4
+      "filePath": "app/components/captions/CaptionImportExport.tsx",
+      "hunkIndex": 0,
+      "startLine": 107,
+      "endLine": 136,
+      "additions": 11,
+      "deletions": 9,
+      "summary": "Hunk 1 · +11/−9",
+      "layerGuess": "media"
     },
     {
-      "path": "app/components/editor/runtime.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +40/−20",
-      "additions": 40,
-      "deletions": 20
-    },
-    {
-      "path": "app/components/finalize/FinalizeFailure.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +25/−30",
-      "additions": 25,
-      "deletions": 30
-    },
-    {
-      "path": "app/components/finalize/FinalizeProgress.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +65/−17",
-      "additions": 65,
-      "deletions": 17
-    },
-    {
-      "path": "app/components/library/FolderTree.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +1/−1",
+      "filePath": "app/components/captions/CaptionImportExport.tsx",
+      "hunkIndex": 1,
+      "startLine": 143,
+      "endLine": 149,
       "additions": 1,
-      "deletions": 1
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "media"
     },
     {
-      "path": "app/components/library/LibraryToolbar.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +3/−3",
+      "filePath": "app/components/captions/CaptionImportExport.tsx",
+      "hunkIndex": 2,
+      "startLine": 151,
+      "endLine": 168,
       "additions": 3,
-      "deletions": 3
+      "deletions": 3,
+      "summary": "Hunk 3 · +3/−3",
+      "layerGuess": "media"
     },
     {
-      "path": "app/components/library/VideoGrid.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +121/−45",
-      "additions": 121,
-      "deletions": 45
-    },
-    {
-      "path": "app/components/notifications/NotificationPreferences.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +4/−3",
-      "additions": 4,
-      "deletions": 3
-    },
-    {
-      "path": "app/components/player/Controls.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +164/−101",
-      "additions": 164,
-      "deletions": 101
-    },
-    {
-      "path": "app/components/player/Player.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +147/−81",
-      "additions": 147,
-      "deletions": 81
-    },
-    {
-      "path": "app/components/player/player-api.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +19/−0",
-      "additions": 19,
-      "deletions": 0
-    },
-    {
-      "path": "app/components/player/test-hooks.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +4/−5",
-      "additions": 4,
-      "deletions": 5
-    },
-    {
-      "path": "app/components/player/use-share-payload.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +34/−6",
-      "additions": 34,
-      "deletions": 6
-    },
-    {
-      "path": "app/components/recorder/ControlBar.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +83/−54",
-      "additions": 83,
-      "deletions": 54
-    },
-    {
-      "path": "app/components/recorder/DialogShell.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +16/−2",
-      "additions": 16,
-      "deletions": 2
-    },
-    {
-      "path": "app/components/recorder/DurabilityStatus.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +44/−1",
-      "additions": 44,
-      "deletions": 1
-    },
-    {
-      "path": "app/components/recorder/FloatingRecorderWindow.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +96/−24",
-      "additions": 96,
-      "deletions": 24
-    },
-    {
-      "path": "app/components/recorder/InterruptionBanner.tsx",
-      "categoryKey": "ui",
-      "summary": "deleted · +0/−140",
-      "additions": 0,
-      "deletions": 140
-    },
-    {
-      "path": "app/components/recorder/RecordOverlay.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +13/−16",
-      "additions": 13,
-      "deletions": 16
-    },
-    {
-      "path": "app/components/recorder/RecordingStage.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +39/−35",
-      "additions": 39,
-      "deletions": 35
-    },
-    {
-      "path": "app/components/recorder/SetupPanel.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +283/−102",
-      "additions": 283,
-      "deletions": 102
-    },
-    {
-      "path": "app/components/recovery/RecoveryActions.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +50/−43",
-      "additions": 50,
-      "deletions": 43
-    },
-    {
-      "path": "app/components/recovery/RecoveryDetails.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +90/−33",
-      "additions": 90,
-      "deletions": 33
-    },
-    {
-      "path": "app/components/recovery/RecoveryList.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +5/−5",
-      "additions": 5,
-      "deletions": 5
-    },
-    {
-      "path": "app/components/sharing/ShareDialog.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +188/−215",
-      "additions": 188,
-      "deletions": 215
-    },
-    {
-      "path": "app/components/shell/AppShell.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +188/−126",
-      "additions": 188,
-      "deletions": 126
-    },
-    {
-      "path": "app/components/shell/RouteFrame.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +1/−0",
-      "additions": 1,
-      "deletions": 0
-    },
-    {
-      "path": "app/components/shell/route-layout.ts",
-      "categoryKey": "ui",
-      "summary": "modified · +3/−2",
-      "additions": 3,
-      "deletions": 2
-    },
-    {
-      "path": "app/components/ui/Button.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +8/−1",
-      "additions": 8,
-      "deletions": 1
-    },
-    {
-      "path": "app/components/ui/Feedback.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +14/−0",
-      "additions": 14,
-      "deletions": 0
-    },
-    {
-      "path": "app/components/ui/InlineTitle.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +2/−2",
+      "filePath": "app/components/captions/CaptionImportExport.tsx",
+      "hunkIndex": 3,
+      "startLine": 172,
+      "endLine": 183,
       "additions": 2,
-      "deletions": 2
-    },
-    {
-      "path": "app/components/video/VideoDetails.tsx",
-      "categoryKey": "ui",
-      "summary": "modified · +17/−13",
-      "additions": 17,
-      "deletions": 13
-    },
-    {
-      "path": "app/finalize/finalize-client.ts",
-      "categoryKey": "core",
-      "summary": "modified · +142/−38",
-      "additions": 142,
-      "deletions": 38
-    },
-    {
-      "path": "app/initial-data.ts",
-      "categoryKey": "core",
-      "summary": "modified · +32/−5",
-      "additions": 32,
-      "deletions": 5
-    },
-    {
-      "path": "app/recorder/recorder-api.ts",
-      "categoryKey": "core",
-      "summary": "modified · +24/−5",
-      "additions": 24,
-      "deletions": 5
-    },
-    {
-      "path": "app/recorder/test-hooks.ts",
-      "categoryKey": "core",
-      "summary": "modified · +22/−20",
-      "additions": 22,
-      "deletions": 20
-    },
-    {
-      "path": "app/recovery/browser-deps.ts",
-      "categoryKey": "core",
-      "summary": "modified · +8/−1",
-      "additions": 8,
-      "deletions": 1
-    },
-    {
-      "path": "app/recovery/test-hooks.ts",
-      "categoryKey": "core",
-      "summary": "modified · +2/−1",
-      "additions": 2,
-      "deletions": 1
-    },
-    {
-      "path": "app/routes/_index.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +410/−69",
-      "additions": 410,
-      "deletions": 69
-    },
-    {
-      "path": "app/routes/embed.$token.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +13/−3",
-      "additions": 13,
-      "deletions": 3
-    },
-    {
-      "path": "app/routes/exports.$jobId.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +4/−3",
-      "additions": 4,
-      "deletions": 3
-    },
-    {
-      "path": "app/routes/finalize.$projectId.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +212/−90",
-      "additions": 212,
-      "deletions": 90
-    },
-    {
-      "path": "app/routes/import.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +21/−13",
-      "additions": 21,
-      "deletions": 13
-    },
-    {
-      "path": "app/routes/library.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +18/−4",
-      "additions": 18,
-      "deletions": 4
-    },
-    {
-      "path": "app/routes/login.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +59/−27",
-      "additions": 59,
-      "deletions": 27
-    },
-    {
-      "path": "app/routes/recover.$projectId.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +44/−25",
-      "additions": 44,
-      "deletions": 25
-    },
-    {
-      "path": "app/routes/share.$token.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +182/−15",
-      "additions": 182,
-      "deletions": 15
-    },
-    {
-      "path": "app/routes/video.$videoId.edit.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +3/−2",
-      "additions": 3,
-      "deletions": 2
-    },
-    {
-      "path": "app/routes/video.$videoId.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +257/−60",
-      "additions": 257,
-      "deletions": 60
-    },
-    {
-      "path": "app/routes/workspace.$id.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +8/−2",
-      "additions": 8,
-      "deletions": 2
-    },
-    {
-      "path": "app/theme/ThemeControl.tsx",
-      "categoryKey": "core",
-      "summary": "modified · +20/−5",
-      "additions": 20,
-      "deletions": 5
-    },
-    {
-      "path": "docs/operations/r2-cors.md",
-      "categoryKey": "docs",
-      "summary": "modified · +2/−1",
-      "additions": 2,
-      "deletions": 1
-    },
-    {
-      "path": "docs/security/threat-model.md",
-      "categoryKey": "docs",
-      "summary": "modified · +4/−1",
-      "additions": 4,
-      "deletions": 1
-    },
-    {
-      "path": "docs/superpowers/specs/2026-08-20-ooom-ui-ux-design.md",
-      "categoryKey": "docs",
-      "summary": "modified · +43/−0",
-      "additions": 43,
-      "deletions": 0
-    },
-    {
-      "path": "docs/verification/phase7-editing-redaction.md",
-      "categoryKey": "docs",
-      "summary": "modified · +10/−6",
-      "additions": 10,
-      "deletions": 6
-    },
-    {
-      "path": "e2e/analytics.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +1/−1",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "path": "e2e/caption-helpers.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +21/−13",
-      "additions": 21,
-      "deletions": 13
-    },
-    {
-      "path": "e2e/captions.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +7/−2",
-      "additions": 7,
-      "deletions": 2
-    },
-    {
-      "path": "e2e/fast-share.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +2/−3",
-      "additions": 2,
-      "deletions": 3
-    },
-    {
-      "path": "e2e/finalization.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +41/−29",
-      "additions": 41,
-      "deletions": 29
-    },
-    {
-      "path": "e2e/helpers.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +5/−3",
-      "additions": 5,
-      "deletions": 3
-    },
-    {
-      "path": "e2e/import.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +10/−3",
-      "additions": 10,
-      "deletions": 3
-    },
-    {
-      "path": "e2e/player.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +49/−71",
-      "additions": 49,
-      "deletions": 71
-    },
-    {
-      "path": "e2e/recording-controls.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +20/−35",
-      "additions": 20,
-      "deletions": 35
-    },
-    {
-      "path": "e2e/recording-failures.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +4/−7",
-      "additions": 4,
-      "deletions": 7
-    },
-    {
-      "path": "e2e/recording-offline.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +26/−33",
-      "additions": 26,
-      "deletions": 33
-    },
-    {
-      "path": "e2e/release/failure-recovery.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +10/−11",
-      "additions": 10,
-      "deletions": 11
-    },
-    {
-      "path": "e2e/release/product-helpers.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +75/−10",
-      "additions": 75,
-      "deletions": 10
-    },
-    {
-      "path": "e2e/release/product-matrix.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +18/−18",
-      "additions": 18,
-      "deletions": 18
-    },
-    {
-      "path": "e2e/release/recording-soak.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +3/−2",
-      "additions": 3,
-      "deletions": 2
-    },
-    {
-      "path": "e2e/release/soak-helpers.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +5/−0",
-      "additions": 5,
-      "deletions": 0
-    },
-    {
-      "path": "e2e/secure-sharing.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +12/−9",
-      "additions": 12,
-      "deletions": 9
-    },
-    {
-      "path": "e2e/trash-comments.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +1/−1",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "path": "e2e/visual-regression.spec.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +2/−2",
-      "additions": 2,
-      "deletions": 2
-    },
-    {
-      "path": "ops/r2-cors.json",
-      "categoryKey": "core",
-      "summary": "modified · +1/−1",
-      "additions": 1,
-      "deletions": 1
-    },
-    {
-      "path": "src/editor/render-port.ts",
-      "categoryKey": "core",
-      "summary": "modified · +8/−0",
-      "additions": 8,
-      "deletions": 0
-    },
-    {
-      "path": "src/editor/render/render-worker.ts",
-      "categoryKey": "core",
-      "summary": "modified · +156/−21",
-      "additions": 156,
-      "deletions": 21
-    },
-    {
-      "path": "src/editor/render/renderer.ts",
-      "categoryKey": "core",
-      "summary": "modified · +28/−6",
-      "additions": 28,
-      "deletions": 6
-    },
-    {
-      "path": "src/finalize/finalizer.ts",
-      "categoryKey": "core",
-      "summary": "modified · +12/−5",
-      "additions": 12,
-      "deletions": 5
-    },
-    {
-      "path": "src/finalize/mux-mediabunny.ts",
-      "categoryKey": "core",
-      "summary": "modified · +101/−12",
-      "additions": 101,
-      "deletions": 12
-    },
-    {
-      "path": "src/finalize/output-writer.ts",
-      "categoryKey": "core",
-      "summary": "modified · +18/−3",
-      "additions": 18,
-      "deletions": 3
-    },
-    {
-      "path": "src/finalize/thumbnail.ts",
-      "categoryKey": "core",
-      "summary": "modified · +12/−4",
-      "additions": 12,
-      "deletions": 4
-    },
-    {
-      "path": "src/index.ts",
-      "categoryKey": "core",
-      "summary": "modified · +40/−28",
-      "additions": 40,
-      "deletions": 28
-    },
-    {
-      "path": "src/player/view-events.ts",
-      "categoryKey": "core",
-      "summary": "modified · +29/−88",
-      "additions": 29,
-      "deletions": 88
-    },
-    {
-      "path": "src/recorder/backends/webcodecs-backend.ts",
-      "categoryKey": "core",
-      "summary": "modified · +42/−3",
-      "additions": 42,
-      "deletions": 3
-    },
-    {
-      "path": "src/recorder/capture.ts",
-      "categoryKey": "core",
-      "summary": "modified · +64/−13",
-      "additions": 64,
-      "deletions": 13
-    },
-    {
-      "path": "src/recorder/persistence/browser-opfs.ts",
-      "categoryKey": "core",
-      "summary": "modified · +12/−2",
-      "additions": 12,
-      "deletions": 2
-    },
-    {
-      "path": "src/recorder/recorder-project.ts",
-      "categoryKey": "core",
-      "summary": "modified · +183/−4",
-      "additions": 183,
-      "deletions": 4
-    },
-    {
-      "path": "src/server/access/authorize-video.ts",
-      "categoryKey": "core",
-      "summary": "modified · +47/−32",
-      "additions": 47,
-      "deletions": 32
-    },
-    {
-      "path": "src/server/analytics/ingest.ts",
-      "categoryKey": "core",
-      "summary": "modified · +120/−31",
-      "additions": 120,
-      "deletions": 31
-    },
-    {
-      "path": "src/server/auth/session.ts",
-      "categoryKey": "core",
-      "summary": "modified · +22/−1",
-      "additions": 22,
-      "deletions": 1
-    },
-    {
-      "path": "src/server/editor/activate.ts",
-      "categoryKey": "core",
-      "summary": "modified · +3/−1",
-      "additions": 3,
-      "deletions": 1
-    },
-    {
-      "path": "src/server/http-errors.ts",
-      "categoryKey": "core",
-      "summary": "modified · +22/−4",
-      "additions": 22,
-      "deletions": 4
-    },
-    {
-      "path": "src/server/library/videos.ts",
-      "categoryKey": "core",
-      "summary": "modified · +15/−1",
-      "additions": 15,
-      "deletions": 1
-    },
-    {
-      "path": "src/server/media/authorize.ts",
-      "categoryKey": "core",
-      "summary": "modified · +3/−0",
-      "additions": 3,
-      "deletions": 0
-    },
-    {
-      "path": "src/server/revisions/service.ts",
-      "categoryKey": "core",
-      "summary": "modified · +10/−0",
-      "additions": 10,
-      "deletions": 0
-    },
-    {
-      "path": "src/server/routes/captions.ts",
-      "categoryKey": "core",
-      "summary": "modified · +6/−3",
+      "deletions": 2,
+      "summary": "Hunk 4 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/CaptionTracks.tsx",
+      "hunkIndex": 0,
+      "startLine": 23,
+      "endLine": 34,
       "additions": 6,
-      "deletions": 3
+      "deletions": 0,
+      "summary": "Hunk 1 · +6/−0",
+      "layerGuess": "media"
     },
     {
-      "path": "src/server/routes/comments.ts",
-      "categoryKey": "core",
-      "summary": "modified · +20/−2",
-      "additions": 20,
-      "deletions": 2
+      "filePath": "app/components/captions/CaptionTracks.tsx",
+      "hunkIndex": 1,
+      "startLine": 159,
+      "endLine": 239,
+      "additions": 61,
+      "deletions": 31,
+      "summary": "Hunk 2 · +61/−31",
+      "layerGuess": "media"
     },
     {
-      "path": "src/server/routes/editor.ts",
-      "categoryKey": "core",
-      "summary": "modified · +13/−0",
-      "additions": 13,
-      "deletions": 0
-    },
-    {
-      "path": "src/server/routes/imports.ts",
-      "categoryKey": "core",
-      "summary": "modified · +3/−2",
-      "additions": 3,
-      "deletions": 2
-    },
-    {
-      "path": "src/server/routes/library.ts",
-      "categoryKey": "core",
-      "summary": "modified · +16/−1",
-      "additions": 16,
-      "deletions": 1
-    },
-    {
-      "path": "src/server/routes/recording-projects.ts",
-      "categoryKey": "core",
-      "summary": "modified · +1/−1",
+      "filePath": "app/components/captions/CaptionTracks.tsx",
+      "hunkIndex": 2,
+      "startLine": 246,
+      "endLine": 252,
       "additions": 1,
-      "deletions": 1
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "media"
     },
     {
-      "path": "src/server/routes/recording-segments.ts",
-      "categoryKey": "core",
-      "summary": "modified · +22/−2",
-      "additions": 22,
-      "deletions": 2
+      "filePath": "app/components/captions/CaptionTracks.tsx",
+      "hunkIndex": 3,
+      "startLine": 265,
+      "endLine": 271,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "media"
     },
     {
-      "path": "src/server/routes/revisions.ts",
-      "categoryKey": "core",
-      "summary": "modified · +82/−5",
-      "additions": 82,
-      "deletions": 5
-    },
-    {
-      "path": "src/server/routes/share-links.ts",
-      "categoryKey": "core",
-      "summary": "modified · +320/−97",
-      "additions": 320,
-      "deletions": 97
-    },
-    {
-      "path": "src/server/routes/video-metadata.ts",
-      "categoryKey": "core",
-      "summary": "modified · +40/−3",
-      "additions": 40,
-      "deletions": 3
-    },
-    {
-      "path": "src/server/security/rate-limit.ts",
-      "categoryKey": "core",
-      "summary": "modified · +31/−0",
-      "additions": 31,
-      "deletions": 0
-    },
-    {
-      "path": "src/server/ssr/initial-data.ts",
-      "categoryKey": "core",
-      "summary": "modified · +65/−37",
-      "additions": 65,
-      "deletions": 37
-    },
-    {
-      "path": "src/server/storage/objects.ts",
-      "categoryKey": "core",
-      "summary": "modified · +5/−2",
+      "filePath": "app/components/captions/TranscriptEditor.tsx",
+      "hunkIndex": 0,
+      "startLine": 121,
+      "endLine": 133,
       "additions": 5,
-      "deletions": 2
+      "deletions": 3,
+      "summary": "Hunk 1 · +5/−3",
+      "layerGuess": "media"
     },
     {
-      "path": "src/server/storage/s3.ts",
-      "categoryKey": "core",
-      "summary": "modified · +62/−8",
-      "additions": 62,
-      "deletions": 8
+      "filePath": "app/components/captions/TranscriptPanel.tsx",
+      "hunkIndex": 0,
+      "startLine": 88,
+      "endLine": 103,
+      "additions": 5,
+      "deletions": 3,
+      "summary": "Hunk 1 · +5/−3",
+      "layerGuess": "media"
     },
     {
-      "path": "src/transcription/chunks.ts",
-      "categoryKey": "core",
-      "summary": "modified · +30/−6",
-      "additions": 30,
-      "deletions": 6
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 19,
+      "additions": 7,
+      "deletions": 2,
+      "summary": "Hunk 1 · +7/−2",
+      "layerGuess": "media"
     },
     {
-      "path": "src/transcription/model.ts",
-      "categoryKey": "core",
-      "summary": "modified · +97/−104",
-      "additions": 97,
-      "deletions": 104
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 1,
+      "startLine": 37,
+      "endLine": 53,
+      "additions": 7,
+      "deletions": 7,
+      "summary": "Hunk 2 · +7/−7",
+      "layerGuess": "media"
     },
     {
-      "path": "tests/access-policy.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +30/−0",
-      "additions": 30,
-      "deletions": 0
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 2,
+      "startLine": 101,
+      "endLine": 111,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 3 · +5/−0",
+      "layerGuess": "media"
     },
     {
-      "path": "tests/analytics-ingest.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +79/−26",
-      "additions": 79,
-      "deletions": 26
-    },
-    {
-      "path": "tests/captions-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +3/−1",
-      "additions": 3,
-      "deletions": 1
-    },
-    {
-      "path": "tests/concurrency/d1-races.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +10/−5",
-      "additions": 10,
-      "deletions": 5
-    },
-    {
-      "path": "tests/editor-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +15/−5",
-      "additions": 15,
-      "deletions": 5
-    },
-    {
-      "path": "tests/editor/renderer.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +28/−4",
-      "additions": 28,
-      "deletions": 4
-    },
-    {
-      "path": "tests/finalize/finalizer.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +31/−0",
-      "additions": 31,
-      "deletions": 0
-    },
-    {
-      "path": "tests/finalize/resume.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +14/−1",
-      "additions": 14,
-      "deletions": 1
-    },
-    {
-      "path": "tests/imports-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +3/−0",
-      "additions": 3,
-      "deletions": 0
-    },
-    {
-      "path": "tests/library-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +68/−0",
-      "additions": 68,
-      "deletions": 0
-    },
-    {
-      "path": "tests/media-authorization.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +13/−2",
-      "additions": 13,
-      "deletions": 2
-    },
-    {
-      "path": "tests/object-ledger.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +3/−1",
-      "additions": 3,
-      "deletions": 1
-    },
-    {
-      "path": "tests/rate-limits.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +100/−0",
-      "additions": 100,
-      "deletions": 0
-    },
-    {
-      "path": "tests/recorder/capture.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +88/−0",
-      "additions": 88,
-      "deletions": 0
-    },
-    {
-      "path": "tests/recorder/project-harness.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +8/−0",
-      "additions": 8,
-      "deletions": 0
-    },
-    {
-      "path": "tests/recording-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +103/−0",
-      "additions": 103,
-      "deletions": 0
-    },
-    {
-      "path": "tests/revisions-api.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +74/−2",
-      "additions": 74,
-      "deletions": 2
-    },
-    {
-      "path": "tests/s3.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +76/−5",
-      "additions": 76,
-      "deletions": 5
-    },
-    {
-      "path": "tests/security/authorization-sweep.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +3/−3",
-      "additions": 3,
-      "deletions": 3
-    },
-    {
-      "path": "tests/share-links.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +192/−27",
-      "additions": 192,
-      "deletions": 27
-    },
-    {
-      "path": "tests/transcription/chunks.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +48/−0",
-      "additions": 48,
-      "deletions": 0
-    },
-    {
-      "path": "tests/transcription/transcriber.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +58/−20",
-      "additions": 58,
-      "deletions": 20
-    },
-    {
-      "path": "tests/ui/route-layout.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +1/−1",
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 3,
+      "startLine": 158,
+      "endLine": 164,
       "additions": 1,
-      "deletions": 1
+      "deletions": 0,
+      "summary": "Hunk 4 · +1/−0",
+      "layerGuess": "media"
     },
     {
-      "path": "tests/view-events.test.ts",
-      "categoryKey": "tests",
-      "summary": "modified · +42/−117",
-      "additions": 42,
-      "deletions": 117
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 4,
+      "startLine": 211,
+      "endLine": 220,
+      "additions": 2,
+      "deletions": 5,
+      "summary": "Hunk 5 · +2/−5",
+      "layerGuess": "media"
     },
     {
-      "path": "wrangler.jsonc",
-      "categoryKey": "config",
-      "summary": "modified · +20/−2",
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 5,
+      "startLine": 225,
+      "endLine": 231,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 6,
+      "startLine": 235,
+      "endLine": 241,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 7 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 7,
+      "startLine": 256,
+      "endLine": 262,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 8 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 8,
+      "startLine": 273,
+      "endLine": 282,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 9 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 9,
+      "startLine": 287,
+      "endLine": 300,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 10 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 10,
+      "startLine": 305,
+      "endLine": 316,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 11 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 11,
+      "startLine": 319,
+      "endLine": 330,
+      "additions": 5,
+      "deletions": 2,
+      "summary": "Hunk 12 · +5/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 12,
+      "startLine": 332,
+      "endLine": 338,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 13 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/TranscriptionOptIn.tsx",
+      "hunkIndex": 13,
+      "startLine": 341,
+      "endLine": 346,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 14 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/captions/publish.ts",
+      "hunkIndex": 0,
+      "startLine": 126,
+      "endLine": 133,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 6,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 1,
+      "startLine": 21,
+      "endLine": 27,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 2,
+      "startLine": 65,
+      "endLine": 102,
+      "additions": 26,
+      "deletions": 0,
+      "summary": "Hunk 3 · +26/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 3,
+      "startLine": 110,
+      "endLine": 132,
+      "additions": 16,
+      "deletions": 4,
+      "summary": "Hunk 4 · +16/−4",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 4,
+      "startLine": 144,
+      "endLine": 150,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 5 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 5,
+      "startLine": 187,
+      "endLine": 193,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 6,
+      "startLine": 264,
+      "endLine": 284,
+      "additions": 9,
+      "deletions": 4,
+      "summary": "Hunk 7 · +9/−4",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 7,
+      "startLine": 287,
+      "endLine": 293,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 8 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 8,
+      "startLine": 295,
+      "endLine": 352,
+      "additions": 38,
+      "deletions": 38,
+      "summary": "Hunk 9 · +38/−38",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 9,
+      "startLine": 354,
+      "endLine": 423,
+      "additions": 45,
+      "deletions": 33,
+      "summary": "Hunk 10 · +45/−33",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Comments.tsx",
+      "hunkIndex": 10,
+      "startLine": 428,
+      "endLine": 434,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 11 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/comments/Reactions.tsx",
+      "hunkIndex": 0,
+      "startLine": 111,
+      "endLine": 124,
+      "additions": 5,
+      "deletions": 4,
+      "summary": "Hunk 1 · +5/−4",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/editor/runtime.ts",
+      "hunkIndex": 0,
+      "startLine": 20,
+      "endLine": 78,
+      "additions": 40,
+      "deletions": 20,
+      "summary": "Hunk 1 · +40/−20",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/finalize/FinalizeFailure.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 6,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/finalize/FinalizeFailure.tsx",
+      "hunkIndex": 1,
+      "startLine": 28,
+      "endLine": 62,
+      "additions": 22,
+      "deletions": 30,
+      "summary": "Hunk 2 · +22/−30",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/finalize/FinalizeProgress.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/finalize/FinalizeProgress.tsx",
+      "hunkIndex": 1,
+      "startLine": 9,
+      "endLine": 104,
+      "additions": 63,
+      "deletions": 17,
+      "summary": "Hunk 2 · +63/−17",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/library/FolderTree.tsx",
+      "hunkIndex": 0,
+      "startLine": 41,
+      "endLine": 47,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/LibraryToolbar.tsx",
+      "hunkIndex": 0,
+      "startLine": 33,
+      "endLine": 39,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/LibraryToolbar.tsx",
+      "hunkIndex": 1,
+      "startLine": 66,
+      "endLine": 72,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/LibraryToolbar.tsx",
+      "hunkIndex": 2,
+      "startLine": 84,
+      "endLine": 90,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 1,
+      "startLine": 13,
+      "endLine": 27,
+      "additions": 7,
+      "deletions": 0,
+      "summary": "Hunk 2 · +7/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 2,
+      "startLine": 37,
+      "endLine": 55,
+      "additions": 12,
+      "deletions": 2,
+      "summary": "Hunk 3 · +12/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 3,
+      "startLine": 59,
+      "endLine": 84,
       "additions": 20,
-      "deletions": 2
+      "deletions": 0,
+      "summary": "Hunk 4 · +20/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 4,
+      "startLine": 91,
+      "endLine": 115,
+      "additions": 19,
+      "deletions": 0,
+      "summary": "Hunk 5 · +19/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 5,
+      "startLine": 140,
+      "endLine": 149,
+      "additions": 4,
+      "deletions": 3,
+      "summary": "Hunk 6 · +4/−3",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 6,
+      "startLine": 161,
+      "endLine": 241,
+      "additions": 52,
+      "deletions": 33,
+      "summary": "Hunk 7 · +52/−33",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/library/VideoGrid.tsx",
+      "hunkIndex": 7,
+      "startLine": 244,
+      "endLine": 254,
+      "additions": 5,
+      "deletions": 6,
+      "summary": "Hunk 8 · +5/−6",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/notifications/NotificationPreferences.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/notifications/NotificationPreferences.tsx",
+      "hunkIndex": 1,
+      "startLine": 76,
+      "endLine": 84,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 2 · +3/−3",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 0,
+      "startLine": 4,
+      "endLine": 18,
+      "additions": 9,
+      "deletions": 0,
+      "summary": "Hunk 1 · +9/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 1,
+      "startLine": 49,
+      "endLine": 56,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 2 · +2/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 2,
+      "startLine": 64,
+      "endLine": 74,
+      "additions": 5,
+      "deletions": 2,
+      "summary": "Hunk 3 · +5/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 3,
+      "startLine": 165,
+      "endLine": 186,
+      "additions": 8,
+      "deletions": 3,
+      "summary": "Hunk 4 · +8/−3",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 4,
+      "startLine": 198,
+      "endLine": 208,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 5 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 5,
+      "startLine": 215,
+      "endLine": 324,
+      "additions": 96,
+      "deletions": 65,
+      "summary": "Hunk 6 · +96/−65",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Controls.tsx",
+      "hunkIndex": 6,
+      "startLine": 330,
+      "endLine": 391,
+      "additions": 42,
+      "deletions": 29,
+      "summary": "Hunk 7 · +42/−29",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Player.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 10,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Player.tsx",
+      "hunkIndex": 1,
+      "startLine": 158,
+      "endLine": 163,
+      "additions": 0,
+      "deletions": 1,
+      "summary": "Hunk 2 · +0/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Player.tsx",
+      "hunkIndex": 2,
+      "startLine": 627,
+      "endLine": 667,
+      "additions": 35,
+      "deletions": 0,
+      "summary": "Hunk 3 · +35/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Player.tsx",
+      "hunkIndex": 3,
+      "startLine": 670,
+      "endLine": 788,
+      "additions": 110,
+      "deletions": 49,
+      "summary": "Hunk 4 · +110/−49",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/Player.tsx",
+      "hunkIndex": 4,
+      "startLine": 790,
+      "endLine": 795,
+      "additions": 0,
+      "deletions": 30,
+      "summary": "Hunk 5 · +0/−30",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/player-api.ts",
+      "hunkIndex": 0,
+      "startLine": 23,
+      "endLine": 31,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/player-api.ts",
+      "hunkIndex": 1,
+      "startLine": 41,
+      "endLine": 62,
+      "additions": 16,
+      "deletions": 0,
+      "summary": "Hunk 2 · +16/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/test-hooks.ts",
+      "hunkIndex": 0,
+      "startLine": 6,
+      "endLine": 15,
+      "additions": 4,
+      "deletions": 5,
+      "summary": "Hunk 1 · +4/−5",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/use-share-payload.ts",
+      "hunkIndex": 0,
+      "startLine": 6,
+      "endLine": 12,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/use-share-payload.ts",
+      "hunkIndex": 1,
+      "startLine": 20,
+      "endLine": 50,
+      "additions": 22,
+      "deletions": 4,
+      "summary": "Hunk 2 · +22/−4",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/use-share-payload.ts",
+      "hunkIndex": 2,
+      "startLine": 52,
+      "endLine": 75,
+      "additions": 10,
+      "deletions": 1,
+      "summary": "Hunk 3 · +10/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/player/use-share-payload.ts",
+      "hunkIndex": 3,
+      "startLine": 117,
+      "endLine": 123,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "app/components/recorder/ControlBar.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 4,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/ControlBar.tsx",
+      "hunkIndex": 1,
+      "startLine": 7,
+      "endLine": 18,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 2 · +4/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/ControlBar.tsx",
+      "hunkIndex": 2,
+      "startLine": 37,
+      "endLine": 128,
+      "additions": 78,
+      "deletions": 53,
+      "summary": "Hunk 3 · +78/−53",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/DialogShell.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/DialogShell.tsx",
+      "hunkIndex": 1,
+      "startLine": 59,
+      "endLine": 85,
+      "additions": 15,
+      "deletions": 2,
+      "summary": "Hunk 2 · +15/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/DurabilityStatus.tsx",
+      "hunkIndex": 0,
+      "startLine": 55,
+      "endLine": 68,
+      "additions": 8,
+      "deletions": 1,
+      "summary": "Hunk 1 · +8/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/DurabilityStatus.tsx",
+      "hunkIndex": 1,
+      "startLine": 118,
+      "endLine": 156,
+      "additions": 36,
+      "deletions": 0,
+      "summary": "Hunk 2 · +36/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 8,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 1,
+      "startLine": 37,
+      "endLine": 53,
+      "additions": 11,
+      "deletions": 0,
+      "summary": "Hunk 2 · +11/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 2,
+      "startLine": 56,
+      "endLine": 86,
+      "additions": 10,
+      "deletions": 6,
+      "summary": "Hunk 3 · +10/−6",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 3,
+      "startLine": 100,
+      "endLine": 113,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 4 · +2/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 4,
+      "startLine": 121,
+      "endLine": 138,
+      "additions": 12,
+      "deletions": 0,
+      "summary": "Hunk 5 · +12/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 5,
+      "startLine": 148,
+      "endLine": 154,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 6,
+      "startLine": 157,
+      "endLine": 236,
+      "additions": 54,
+      "deletions": 14,
+      "summary": "Hunk 7 · +54/−14",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/FloatingRecorderWindow.tsx",
+      "hunkIndex": 7,
+      "startLine": 251,
+      "endLine": 268,
+      "additions": 4,
+      "deletions": 2,
+      "summary": "Hunk 8 · +4/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/InterruptionBanner.tsx",
+      "hunkIndex": 0,
+      "startLine": 0,
+      "endLine": 0,
+      "additions": 0,
+      "deletions": 140,
+      "summary": "Hunk 1 · +0/−140",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordOverlay.tsx",
+      "hunkIndex": 0,
+      "startLine": 12,
+      "endLine": 18,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordOverlay.tsx",
+      "hunkIndex": 1,
+      "startLine": 113,
+      "endLine": 118,
+      "additions": 0,
+      "deletions": 5,
+      "summary": "Hunk 2 · +0/−5",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordOverlay.tsx",
+      "hunkIndex": 2,
+      "startLine": 122,
+      "endLine": 130,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 3 · +3/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordOverlay.tsx",
+      "hunkIndex": 3,
+      "startLine": 152,
+      "endLine": 166,
+      "additions": 8,
+      "deletions": 9,
+      "summary": "Hunk 4 · +8/−9",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordOverlay.tsx",
+      "hunkIndex": 4,
+      "startLine": 189,
+      "endLine": 195,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordingStage.tsx",
+      "hunkIndex": 0,
+      "startLine": 99,
+      "endLine": 129,
+      "additions": 22,
+      "deletions": 21,
+      "summary": "Hunk 1 · +22/−21",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/RecordingStage.tsx",
+      "hunkIndex": 1,
+      "startLine": 304,
+      "endLine": 331,
+      "additions": 17,
+      "deletions": 14,
+      "summary": "Hunk 2 · +17/−14",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 4,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 1,
+      "startLine": 32,
+      "endLine": 44,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 2 · +7/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 2,
+      "startLine": 92,
+      "endLine": 107,
+      "additions": 10,
+      "deletions": 17,
+      "summary": "Hunk 3 · +10/−17",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 3,
+      "startLine": 197,
+      "endLine": 218,
+      "additions": 16,
+      "deletions": 1,
+      "summary": "Hunk 4 · +16/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 4,
+      "startLine": 267,
+      "endLine": 300,
+      "additions": 26,
+      "deletions": 0,
+      "summary": "Hunk 5 · +26/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 5,
+      "startLine": 304,
+      "endLine": 431,
+      "additions": 116,
+      "deletions": 1,
+      "summary": "Hunk 6 · +116/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 6,
+      "startLine": 481,
+      "endLine": 492,
+      "additions": 5,
+      "deletions": 1,
+      "summary": "Hunk 7 · +5/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 7,
+      "startLine": 503,
+      "endLine": 514,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 8 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 8,
+      "startLine": 520,
+      "endLine": 526,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 9 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 9,
+      "startLine": 530,
+      "endLine": 536,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 10 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 10,
+      "startLine": 538,
+      "endLine": 558,
+      "additions": 9,
+      "deletions": 1,
+      "summary": "Hunk 11 · +9/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 11,
+      "startLine": 582,
+      "endLine": 590,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 12 · +3/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 12,
+      "startLine": 604,
+      "endLine": 623,
+      "additions": 13,
+      "deletions": 1,
+      "summary": "Hunk 13 · +13/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 13,
+      "startLine": 654,
+      "endLine": 660,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 14 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 14,
+      "startLine": 668,
+      "endLine": 674,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 15 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 15,
+      "startLine": 687,
+      "endLine": 724,
+      "additions": 22,
+      "deletions": 12,
+      "summary": "Hunk 16 · +22/−12",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 16,
+      "startLine": 727,
+      "endLine": 734,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 17 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 17,
+      "startLine": 817,
+      "endLine": 823,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 18 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 18,
+      "startLine": 827,
+      "endLine": 832,
+      "additions": 0,
+      "deletions": 27,
+      "summary": "Hunk 19 · +0/−27",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 19,
+      "startLine": 865,
+      "endLine": 872,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 20 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 20,
+      "startLine": 876,
+      "endLine": 895,
+      "additions": 7,
+      "deletions": 3,
+      "summary": "Hunk 21 · +7/−3",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 21,
+      "startLine": 898,
+      "endLine": 911,
+      "additions": 8,
+      "deletions": 1,
+      "summary": "Hunk 22 · +8/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 22,
+      "startLine": 913,
+      "endLine": 922,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 23 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 23,
+      "startLine": 926,
+      "endLine": 933,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 24 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 24,
+      "startLine": 936,
+      "endLine": 958,
+      "additions": 10,
+      "deletions": 3,
+      "summary": "Hunk 25 · +10/−3",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 25,
+      "startLine": 971,
+      "endLine": 978,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 26 · +2/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 26,
+      "startLine": 981,
+      "endLine": 1003,
+      "additions": 10,
+      "deletions": 14,
+      "summary": "Hunk 27 · +10/−14",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recorder/SetupPanel.tsx",
+      "hunkIndex": 27,
+      "startLine": 1014,
+      "endLine": 1027,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 28 · +3/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recovery/RecoveryActions.tsx",
+      "hunkIndex": 0,
+      "startLine": 29,
+      "endLine": 85,
+      "additions": 50,
+      "deletions": 43,
+      "summary": "Hunk 1 · +50/−43",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recovery/RecoveryDetails.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recovery/RecoveryDetails.tsx",
+      "hunkIndex": 1,
+      "startLine": 44,
+      "endLine": 152,
+      "additions": 89,
+      "deletions": 32,
+      "summary": "Hunk 2 · +89/−32",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/recovery/RecoveryList.tsx",
+      "hunkIndex": 0,
+      "startLine": 24,
+      "endLine": 39,
+      "additions": 5,
+      "deletions": 5,
+      "summary": "Hunk 1 · +5/−5",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 9,
+      "additions": 2,
+      "deletions": 3,
+      "summary": "Hunk 1 · +2/−3",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 1,
+      "startLine": 21,
+      "endLine": 32,
+      "additions": 2,
+      "deletions": 17,
+      "summary": "Hunk 2 · +2/−17",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 2,
+      "startLine": 44,
+      "endLine": 68,
+      "additions": 18,
+      "deletions": 5,
+      "summary": "Hunk 3 · +18/−5",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 3,
+      "startLine": 80,
+      "endLine": 87,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 4,
+      "startLine": 191,
+      "endLine": 198,
+      "additions": 2,
+      "deletions": 4,
+      "summary": "Hunk 5 · +2/−4",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 5,
+      "startLine": 220,
+      "endLine": 230,
+      "additions": 3,
+      "deletions": 20,
+      "summary": "Hunk 6 · +3/−20",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 6,
+      "startLine": 248,
+      "endLine": 253,
+      "additions": 0,
+      "deletions": 1,
+      "summary": "Hunk 7 · +0/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 7,
+      "startLine": 304,
+      "endLine": 350,
+      "additions": 41,
+      "deletions": 0,
+      "summary": "Hunk 8 · +41/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 8,
+      "startLine": 353,
+      "endLine": 359,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 9 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/sharing/ShareDialog.tsx",
+      "hunkIndex": 9,
+      "startLine": 361,
+      "endLine": 515,
+      "additions": 118,
+      "deletions": 163,
+      "summary": "Hunk 10 · +118/−163",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 4,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 1,
+      "startLine": 51,
+      "endLine": 60,
+      "additions": 4,
+      "deletions": 4,
+      "summary": "Hunk 2 · +4/−4",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 2,
+      "startLine": 121,
+      "endLine": 146,
+      "additions": 6,
+      "deletions": 6,
+      "summary": "Hunk 3 · +6/−6",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 3,
+      "startLine": 173,
+      "endLine": 234,
+      "additions": 38,
+      "deletions": 3,
+      "summary": "Hunk 4 · +38/−3",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 4,
+      "startLine": 237,
+      "endLine": 269,
+      "additions": 8,
+      "deletions": 13,
+      "summary": "Hunk 5 · +8/−13",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 5,
+      "startLine": 272,
+      "endLine": 428,
+      "additions": 125,
+      "deletions": 93,
+      "summary": "Hunk 6 · +125/−93",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/AppShell.tsx",
+      "hunkIndex": 6,
+      "startLine": 440,
+      "endLine": 454,
+      "additions": 6,
+      "deletions": 6,
+      "summary": "Hunk 7 · +6/−6",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/RouteFrame.tsx",
+      "hunkIndex": 0,
+      "startLine": 22,
+      "endLine": 28,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/shell/route-layout.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 22,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 1 · +3/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/ui/Button.tsx",
+      "hunkIndex": 0,
+      "startLine": 2,
+      "endLine": 14,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 1 · +7/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/ui/Button.tsx",
+      "hunkIndex": 1,
+      "startLine": 17,
+      "endLine": 23,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/ui/Feedback.tsx",
+      "hunkIndex": 0,
+      "startLine": 12,
+      "endLine": 31,
+      "additions": 14,
+      "deletions": 0,
+      "summary": "Hunk 1 · +14/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/ui/InlineTitle.tsx",
+      "hunkIndex": 0,
+      "startLine": 53,
+      "endLine": 60,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 1 · +2/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/video/VideoDetails.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 3,
+      "additions": 0,
+      "deletions": 2,
+      "summary": "Hunk 1 · +0/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/components/video/VideoDetails.tsx",
+      "hunkIndex": 1,
+      "startLine": 10,
+      "endLine": 34,
+      "additions": 17,
+      "deletions": 11,
+      "summary": "Hunk 2 · +17/−11",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 13,
+      "additions": 8,
+      "deletions": 0,
+      "summary": "Hunk 1 · +8/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 1,
+      "startLine": 163,
+      "endLine": 171,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 2 · +3/−3",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 2,
+      "startLine": 173,
+      "endLine": 179,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 3,
+      "startLine": 194,
+      "endLine": 261,
+      "additions": 51,
+      "deletions": 21,
+      "summary": "Hunk 4 · +51/−21",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 4,
+      "startLine": 266,
+      "endLine": 287,
+      "additions": 10,
+      "deletions": 7,
+      "summary": "Hunk 5 · +10/−7",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 5,
+      "startLine": 361,
+      "endLine": 374,
+      "additions": 5,
+      "deletions": 2,
+      "summary": "Hunk 6 · +5/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 6,
+      "startLine": 379,
+      "endLine": 390,
+      "additions": 6,
+      "deletions": 4,
+      "summary": "Hunk 7 · +6/−4",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/finalize/finalize-client.ts",
+      "hunkIndex": 7,
+      "startLine": 392,
+      "endLine": 460,
+      "additions": 58,
+      "deletions": 0,
+      "summary": "Hunk 8 · +58/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/initial-data.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/initial-data.ts",
+      "hunkIndex": 1,
+      "startLine": 13,
+      "endLine": 56,
+      "additions": 30,
+      "deletions": 5,
+      "summary": "Hunk 2 · +30/−5",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/recorder/recorder-api.ts",
+      "hunkIndex": 0,
+      "startLine": 95,
+      "endLine": 101,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recorder/recorder-api.ts",
+      "hunkIndex": 1,
+      "startLine": 158,
+      "endLine": 188,
+      "additions": 23,
+      "deletions": 4,
+      "summary": "Hunk 2 · +23/−4",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recorder/test-hooks.ts",
+      "hunkIndex": 0,
+      "startLine": 7,
+      "endLine": 15,
+      "additions": 3,
+      "deletions": 4,
+      "summary": "Hunk 1 · +3/−4",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recorder/test-hooks.ts",
+      "hunkIndex": 1,
+      "startLine": 21,
+      "endLine": 55,
+      "additions": 19,
+      "deletions": 16,
+      "summary": "Hunk 2 · +19/−16",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recovery/browser-deps.ts",
+      "hunkIndex": 0,
+      "startLine": 10,
+      "endLine": 16,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recovery/browser-deps.ts",
+      "hunkIndex": 1,
+      "startLine": 92,
+      "endLine": 103,
+      "additions": 6,
+      "deletions": 1,
+      "summary": "Hunk 2 · +6/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recovery/browser-deps.ts",
+      "hunkIndex": 2,
+      "startLine": 189,
+      "endLine": 195,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 3 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/recovery/test-hooks.ts",
+      "hunkIndex": 0,
+      "startLine": 33,
+      "endLine": 40,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "app/routes/_index.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 436,
+      "additions": 410,
+      "deletions": 69,
+      "summary": "Hunk 1 · +410/−69",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/embed.$token.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 9,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/embed.$token.tsx",
+      "hunkIndex": 1,
+      "startLine": 15,
+      "endLine": 27,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 2 · +7/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/embed.$token.tsx",
+      "hunkIndex": 2,
+      "startLine": 42,
+      "endLine": 50,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 3 · +3/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/exports.$jobId.tsx",
+      "hunkIndex": 0,
+      "startLine": 44,
+      "endLine": 53,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 1 · +3/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/exports.$jobId.tsx",
+      "hunkIndex": 1,
+      "startLine": 56,
+      "endLine": 62,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 6,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 1,
+      "startLine": 14,
+      "endLine": 26,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 2 · +4/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 2,
+      "startLine": 34,
+      "endLine": 41,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 3 · +2/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 3,
+      "startLine": 50,
+      "endLine": 61,
+      "additions": 6,
+      "deletions": 0,
+      "summary": "Hunk 4 · +6/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 4,
+      "startLine": 63,
+      "endLine": 89,
+      "additions": 15,
+      "deletions": 0,
+      "summary": "Hunk 5 · +15/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 5,
+      "startLine": 132,
+      "endLine": 162,
+      "additions": 13,
+      "deletions": 6,
+      "summary": "Hunk 6 · +13/−6",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 6,
+      "startLine": 164,
+      "endLine": 180,
+      "additions": 11,
+      "deletions": 0,
+      "summary": "Hunk 7 · +11/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/finalize.$projectId.tsx",
+      "hunkIndex": 7,
+      "startLine": 196,
+      "endLine": 367,
+      "additions": 160,
+      "deletions": 82,
+      "summary": "Hunk 8 · +160/−82",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 0,
+      "startLine": 17,
+      "endLine": 25,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 1,
+      "startLine": 31,
+      "endLine": 40,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 2 · +3/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 2,
+      "startLine": 104,
+      "endLine": 117,
+      "additions": 4,
+      "deletions": 8,
+      "summary": "Hunk 3 · +4/−8",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 3,
+      "startLine": 159,
+      "endLine": 168,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 4 · +4/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 4,
+      "startLine": 255,
+      "endLine": 263,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 5 · +3/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/import.tsx",
+      "hunkIndex": 5,
+      "startLine": 290,
+      "endLine": 300,
+      "additions": 5,
+      "deletions": 1,
+      "summary": "Hunk 6 · +5/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/library.tsx",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 15,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/library.tsx",
+      "hunkIndex": 1,
+      "startLine": 139,
+      "endLine": 145,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/library.tsx",
+      "hunkIndex": 2,
+      "startLine": 293,
+      "endLine": 303,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 3 · +4/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/library.tsx",
+      "hunkIndex": 3,
+      "startLine": 342,
+      "endLine": 360,
+      "additions": 12,
+      "deletions": 1,
+      "summary": "Hunk 4 · +12/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/login.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 76,
+      "additions": 59,
+      "deletions": 27,
+      "summary": "Hunk 1 · +59/−27",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 1,
+      "startLine": 22,
+      "endLine": 29,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 2 · +2/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 2,
+      "startLine": 257,
+      "endLine": 280,
+      "additions": 17,
+      "deletions": 4,
+      "summary": "Hunk 3 · +17/−4",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 3,
+      "startLine": 286,
+      "endLine": 315,
+      "additions": 10,
+      "deletions": 6,
+      "summary": "Hunk 4 · +10/−6",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 4,
+      "startLine": 324,
+      "endLine": 342,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 5 · +3/−3",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 5,
+      "startLine": 344,
+      "endLine": 352,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 6 · +2/−2",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 6,
+      "startLine": 355,
+      "endLine": 361,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 7 · +1/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 7,
+      "startLine": 363,
+      "endLine": 369,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 8 · +1/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 8,
+      "startLine": 371,
+      "endLine": 377,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 9 · +1/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 9,
+      "startLine": 383,
+      "endLine": 396,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 10 · +3/−3",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 10,
+      "startLine": 411,
+      "endLine": 417,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 11 · +1/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/recover.$projectId.tsx",
+      "hunkIndex": 11,
+      "startLine": 422,
+      "endLine": 430,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 12 · +2/−2",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "app/routes/share.$token.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 168,
+      "additions": 147,
+      "deletions": 14,
+      "summary": "Hunk 1 · +147/−14",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/share.$token.tsx",
+      "hunkIndex": 1,
+      "startLine": 175,
+      "endLine": 209,
+      "additions": 27,
+      "deletions": 1,
+      "summary": "Hunk 2 · +27/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/share.$token.tsx",
+      "hunkIndex": 2,
+      "startLine": 250,
+      "endLine": 263,
+      "additions": 8,
+      "deletions": 0,
+      "summary": "Hunk 3 · +8/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.edit.tsx",
+      "hunkIndex": 0,
+      "startLine": 36,
+      "endLine": 42,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.edit.tsx",
+      "hunkIndex": 1,
+      "startLine": 165,
+      "endLine": 173,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 2 · +2/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 1 · +2/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 1,
+      "startLine": 10,
+      "endLine": 21,
+      "additions": 5,
+      "deletions": 1,
+      "summary": "Hunk 2 · +5/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 2,
+      "startLine": 23,
+      "endLine": 30,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 3 · +2/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 3,
+      "startLine": 35,
+      "endLine": 71,
+      "additions": 31,
+      "deletions": 1,
+      "summary": "Hunk 4 · +31/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 4,
+      "startLine": 93,
+      "endLine": 170,
+      "additions": 58,
+      "deletions": 6,
+      "summary": "Hunk 5 · +58/−6",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 5,
+      "startLine": 195,
+      "endLine": 231,
+      "additions": 30,
+      "deletions": 0,
+      "summary": "Hunk 6 · +30/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 6,
+      "startLine": 270,
+      "endLine": 327,
+      "additions": 34,
+      "deletions": 7,
+      "summary": "Hunk 7 · +34/−7",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 7,
+      "startLine": 332,
+      "endLine": 403,
+      "additions": 44,
+      "deletions": 14,
+      "summary": "Hunk 8 · +44/−14",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/video.$videoId.tsx",
+      "hunkIndex": 8,
+      "startLine": 407,
+      "endLine": 474,
+      "additions": 51,
+      "deletions": 29,
+      "summary": "Hunk 9 · +51/−29",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/workspace.$id.tsx",
+      "hunkIndex": 0,
+      "startLine": 8,
+      "endLine": 14,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/routes/workspace.$id.tsx",
+      "hunkIndex": 1,
+      "startLine": 308,
+      "endLine": 320,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 2 · +7/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "app/theme/ThemeControl.tsx",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 42,
+      "additions": 20,
+      "deletions": 5,
+      "summary": "Hunk 1 · +20/−5",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "docs/operations/r2-cors.md",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 16,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "docs/security/threat-model.md",
+      "hunkIndex": 0,
+      "startLine": 35,
+      "endLine": 41,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "docs/security/threat-model.md",
+      "hunkIndex": 1,
+      "startLine": 49,
+      "endLine": 55,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "docs/security/threat-model.md",
+      "hunkIndex": 2,
+      "startLine": 73,
+      "endLine": 80,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 3 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "docs/superpowers/specs/2026-08-20-ooom-ui-ux-design.md",
+      "hunkIndex": 0,
+      "startLine": 283,
+      "endLine": 328,
+      "additions": 43,
+      "deletions": 0,
+      "summary": "Hunk 1 · +43/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "docs/verification/phase7-editing-redaction.md",
+      "hunkIndex": 0,
+      "startLine": 62,
+      "endLine": 77,
+      "additions": 10,
+      "deletions": 6,
+      "summary": "Hunk 1 · +10/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/analytics.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 11,
+      "endLine": 17,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/caption-helpers.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/caption-helpers.ts",
+      "hunkIndex": 1,
+      "startLine": 273,
+      "endLine": 298,
+      "additions": 13,
+      "deletions": 6,
+      "summary": "Hunk 2 · +13/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/caption-helpers.ts",
+      "hunkIndex": 2,
+      "startLine": 311,
+      "endLine": 324,
+      "additions": 6,
+      "deletions": 6,
+      "summary": "Hunk 3 · +6/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/caption-helpers.ts",
+      "hunkIndex": 3,
+      "startLine": 328,
+      "endLine": 334,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/captions.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 5,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/captions.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 190,
+      "endLine": 197,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 2 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/captions.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 199,
+      "endLine": 208,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 3 · +4/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/fast-share.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 69,
+      "endLine": 79,
+      "additions": 2,
+      "deletions": 3,
+      "summary": "Hunk 1 · +2/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 4,
+      "endLine": 10,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 67,
+      "endLine": 78,
+      "additions": 6,
+      "deletions": 0,
+      "summary": "Hunk 2 · +6/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 331,
+      "endLine": 339,
+      "additions": 1,
+      "deletions": 5,
+      "summary": "Hunk 3 · +1/−5",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 341,
+      "endLine": 348,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 4 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 4,
+      "startLine": 379,
+      "endLine": 390,
+      "additions": 4,
+      "deletions": 4,
+      "summary": "Hunk 5 · +4/−4",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 5,
+      "startLine": 392,
+      "endLine": 409,
+      "additions": 9,
+      "deletions": 3,
+      "summary": "Hunk 6 · +9/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 6,
+      "startLine": 419,
+      "endLine": 432,
+      "additions": 2,
+      "deletions": 3,
+      "summary": "Hunk 7 · +2/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 7,
+      "startLine": 434,
+      "endLine": 449,
+      "additions": 8,
+      "deletions": 6,
+      "summary": "Hunk 8 · +8/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/finalization.spec.ts",
+      "hunkIndex": 8,
+      "startLine": 457,
+      "endLine": 472,
+      "additions": 8,
+      "deletions": 6,
+      "summary": "Hunk 9 · +8/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/helpers.ts",
+      "hunkIndex": 0,
+      "startLine": 243,
+      "endLine": 253,
+      "additions": 5,
+      "deletions": 3,
+      "summary": "Hunk 1 · +5/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/import.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 104,
+      "endLine": 116,
+      "additions": 7,
+      "deletions": 0,
+      "summary": "Hunk 1 · +7/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/import.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 345,
+      "endLine": 351,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/import.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 370,
+      "endLine": 376,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/import.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 447,
+      "endLine": 453,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 31,
+      "endLine": 42,
+      "additions": 2,
+      "deletions": 3,
+      "summary": "Hunk 1 · +2/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 45,
+      "endLine": 51,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 63,
+      "endLine": 69,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 83,
+      "endLine": 89,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 4,
+      "startLine": 99,
+      "endLine": 105,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 5,
+      "startLine": 112,
+      "endLine": 129,
+      "additions": 8,
+      "deletions": 7,
+      "summary": "Hunk 6 · +8/−7",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 6,
+      "startLine": 141,
+      "endLine": 157,
+      "additions": 4,
+      "deletions": 5,
+      "summary": "Hunk 7 · +4/−5",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 7,
+      "startLine": 181,
+      "endLine": 219,
+      "additions": 7,
+      "deletions": 15,
+      "summary": "Hunk 8 · +7/−15",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 8,
+      "startLine": 242,
+      "endLine": 259,
+      "additions": 4,
+      "deletions": 8,
+      "summary": "Hunk 9 · +4/−8",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 9,
+      "startLine": 272,
+      "endLine": 286,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 10 · +3/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 10,
+      "startLine": 319,
+      "endLine": 333,
+      "additions": 4,
+      "deletions": 8,
+      "summary": "Hunk 11 · +4/−8",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 11,
+      "startLine": 354,
+      "endLine": 364,
+      "additions": 2,
+      "deletions": 6,
+      "summary": "Hunk 12 · +2/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 12,
+      "startLine": 383,
+      "endLine": 389,
+      "additions": 1,
+      "deletions": 2,
+      "summary": "Hunk 13 · +1/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 13,
+      "startLine": 419,
+      "endLine": 425,
+      "additions": 1,
+      "deletions": 2,
+      "summary": "Hunk 14 · +1/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 14,
+      "startLine": 451,
+      "endLine": 473,
+      "additions": 7,
+      "deletions": 6,
+      "summary": "Hunk 15 · +7/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/player.spec.ts",
+      "hunkIndex": 15,
+      "startLine": 725,
+      "endLine": 732,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 16 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 6,
+      "endLine": 12,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 67,
+      "endLine": 73,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 121,
+      "endLine": 138,
+      "additions": 7,
+      "deletions": 3,
+      "summary": "Hunk 3 · +7/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 180,
+      "endLine": 186,
+      "additions": 1,
+      "deletions": 11,
+      "summary": "Hunk 4 · +1/−11",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 4,
+      "startLine": 214,
+      "endLine": 233,
+      "additions": 6,
+      "deletions": 8,
+      "summary": "Hunk 5 · +6/−8",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 5,
+      "startLine": 239,
+      "endLine": 244,
+      "additions": 0,
+      "deletions": 9,
+      "summary": "Hunk 6 · +0/−9",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 6,
+      "startLine": 247,
+      "endLine": 253,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 7 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-controls.spec.ts",
+      "hunkIndex": 7,
+      "startLine": 261,
+      "endLine": 269,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 8 · +3/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-failures.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 108,
+      "endLine": 113,
+      "additions": 0,
+      "deletions": 3,
+      "summary": "Hunk 1 · +0/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-failures.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 133,
+      "endLine": 140,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 2 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-failures.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 185,
+      "endLine": 192,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 3 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-offline.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 8,
+      "endLine": 27,
+      "additions": 14,
+      "deletions": 5,
+      "summary": "Hunk 1 · +14/−5",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-offline.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 37,
+      "endLine": 62,
+      "additions": 8,
+      "deletions": 21,
+      "summary": "Hunk 2 · +8/−21",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/recording-offline.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 75,
+      "endLine": 87,
+      "additions": 4,
+      "deletions": 7,
+      "summary": "Hunk 3 · +4/−7",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/failure-recovery.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 51,
+      "endLine": 67,
+      "additions": 4,
+      "deletions": 9,
+      "summary": "Hunk 1 · +4/−9",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/failure-recovery.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 166,
+      "endLine": 174,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 2 · +3/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/failure-recovery.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 186,
+      "endLine": 194,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 3 · +3/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-helpers.ts",
+      "hunkIndex": 0,
+      "startLine": 231,
+      "endLine": 243,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 1 · +7/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-helpers.ts",
+      "hunkIndex": 1,
+      "startLine": 245,
+      "endLine": 268,
+      "additions": 12,
+      "deletions": 1,
+      "summary": "Hunk 2 · +12/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-helpers.ts",
+      "hunkIndex": 2,
+      "startLine": 274,
+      "endLine": 318,
+      "additions": 30,
+      "deletions": 4,
+      "summary": "Hunk 3 · +30/−4",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-helpers.ts",
+      "hunkIndex": 3,
+      "startLine": 361,
+      "endLine": 404,
+      "additions": 26,
+      "deletions": 4,
+      "summary": "Hunk 4 · +26/−4",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-matrix.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 3,
+      "endLine": 9,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-matrix.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 67,
+      "endLine": 73,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-matrix.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 76,
+      "endLine": 93,
+      "additions": 9,
+      "deletions": 5,
+      "summary": "Hunk 3 · +9/−5",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/product-matrix.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 97,
+      "endLine": 119,
+      "additions": 7,
+      "deletions": 12,
+      "summary": "Hunk 4 · +7/−12",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/recording-soak.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 136,
+      "endLine": 143,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/recording-soak.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 145,
+      "endLine": 151,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/release/soak-helpers.ts",
+      "hunkIndex": 0,
+      "startLine": 156,
+      "endLine": 169,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 1 · +5/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 312,
+      "endLine": 318,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 1,
+      "startLine": 320,
+      "endLine": 328,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 2 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 2,
+      "startLine": 362,
+      "endLine": 373,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 3 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 3,
+      "startLine": 376,
+      "endLine": 382,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 4,
+      "startLine": 393,
+      "endLine": 399,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 5 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 5,
+      "startLine": 408,
+      "endLine": 414,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 6,
+      "startLine": 425,
+      "endLine": 431,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 7 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/secure-sharing.spec.ts",
+      "hunkIndex": 7,
+      "startLine": 434,
+      "endLine": 441,
+      "additions": 2,
+      "deletions": 4,
+      "summary": "Hunk 8 · +2/−4",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/trash-comments.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 116,
+      "endLine": 122,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "e2e/visual-regression.spec.ts",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 17,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 1 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "ops/r2-cors.json",
+      "hunkIndex": 0,
+      "startLine": 3,
+      "endLine": 9,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "src/editor/render-port.ts",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 24,
+      "additions": 8,
+      "deletions": 0,
+      "summary": "Hunk 1 · +8/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 0,
+      "startLine": 15,
+      "endLine": 22,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 1,
+      "startLine": 37,
+      "endLine": 47,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 2 · +5/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 2,
+      "startLine": 49,
+      "endLine": 87,
+      "additions": 29,
+      "deletions": 5,
+      "summary": "Hunk 3 · +29/−5",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 3,
+      "startLine": 92,
+      "endLine": 148,
+      "additions": 43,
+      "deletions": 2,
+      "summary": "Hunk 4 · +43/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 4,
+      "startLine": 303,
+      "endLine": 309,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 5 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 5,
+      "startLine": 323,
+      "endLine": 331,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 6 · +3/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 6,
+      "startLine": 336,
+      "endLine": 342,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 7 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 7,
+      "startLine": 347,
+      "endLine": 356,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 8 · +4/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 8,
+      "startLine": 358,
+      "endLine": 374,
+      "additions": 8,
+      "deletions": 2,
+      "summary": "Hunk 9 · +8/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 9,
+      "startLine": 383,
+      "endLine": 430,
+      "additions": 32,
+      "deletions": 11,
+      "summary": "Hunk 10 · +32/−11",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 10,
+      "startLine": 434,
+      "endLine": 443,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 11 · +4/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 11,
+      "startLine": 471,
+      "endLine": 482,
+      "additions": 6,
+      "deletions": 0,
+      "summary": "Hunk 12 · +6/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/render-worker.ts",
+      "hunkIndex": 12,
+      "startLine": 531,
+      "endLine": 554,
+      "additions": 18,
+      "deletions": 1,
+      "summary": "Hunk 13 · +18/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 0,
+      "startLine": 212,
+      "endLine": 224,
+      "additions": 7,
+      "deletions": 0,
+      "summary": "Hunk 1 · +7/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 1,
+      "startLine": 379,
+      "endLine": 391,
+      "additions": 6,
+      "deletions": 5,
+      "summary": "Hunk 2 · +6/−5",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 2,
+      "startLine": 402,
+      "endLine": 408,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 3 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 3,
+      "startLine": 420,
+      "endLine": 429,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 4 · +4/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 4,
+      "startLine": 442,
+      "endLine": 451,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 5 · +4/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/editor/render/renderer.ts",
+      "hunkIndex": 5,
+      "startLine": 483,
+      "endLine": 498,
+      "additions": 6,
+      "deletions": 1,
+      "summary": "Hunk 6 · +6/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/finalize/finalizer.ts",
+      "hunkIndex": 0,
+      "startLine": 269,
+      "endLine": 286,
+      "additions": 12,
+      "deletions": 5,
+      "summary": "Hunk 1 · +12/−5",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 0,
+      "startLine": 24,
+      "endLine": 30,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 1,
+      "startLine": 57,
+      "endLine": 81,
+      "additions": 19,
+      "deletions": 0,
+      "summary": "Hunk 2 · +19/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 2,
+      "startLine": 101,
+      "endLine": 110,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 3 · +4/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 3,
+      "startLine": 114,
+      "endLine": 122,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 4 · +2/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 4,
+      "startLine": 145,
+      "endLine": 166,
+      "additions": 15,
+      "deletions": 9,
+      "summary": "Hunk 5 · +15/−9",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 5,
+      "startLine": 184,
+      "endLine": 213,
+      "additions": 10,
+      "deletions": 2,
+      "summary": "Hunk 6 · +10/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/mux-mediabunny.ts",
+      "hunkIndex": 6,
+      "startLine": 225,
+      "endLine": 277,
+      "additions": 50,
+      "deletions": 0,
+      "summary": "Hunk 7 · +50/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/output-writer.ts",
+      "hunkIndex": 0,
+      "startLine": 75,
+      "endLine": 89,
+      "additions": 9,
+      "deletions": 0,
+      "summary": "Hunk 1 · +9/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/output-writer.ts",
+      "hunkIndex": 1,
+      "startLine": 168,
+      "endLine": 182,
+      "additions": 9,
+      "deletions": 3,
+      "summary": "Hunk 2 · +9/−3",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/finalize/thumbnail.ts",
+      "hunkIndex": 0,
+      "startLine": 55,
+      "endLine": 72,
+      "additions": 12,
+      "deletions": 4,
+      "summary": "Hunk 1 · +12/−4",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/index.ts",
+      "hunkIndex": 0,
+      "startLine": 48,
+      "endLine": 59,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/index.ts",
+      "hunkIndex": 1,
+      "startLine": 126,
+      "endLine": 132,
+      "additions": 1,
+      "deletions": 18,
+      "summary": "Hunk 2 · +1/−18",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/index.ts",
+      "hunkIndex": 2,
+      "startLine": 325,
+      "endLine": 383,
+      "additions": 36,
+      "deletions": 9,
+      "summary": "Hunk 3 · +36/−9",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/player/view-events.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 28,
+      "additions": 11,
+      "deletions": 14,
+      "summary": "Hunk 1 · +11/−14",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/player/view-events.ts",
+      "hunkIndex": 1,
+      "startLine": 30,
+      "endLine": 83,
+      "additions": 18,
+      "deletions": 74,
+      "summary": "Hunk 2 · +18/−74",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/recorder/backends/webcodecs-backend.ts",
+      "hunkIndex": 0,
+      "startLine": 83,
+      "endLine": 96,
+      "additions": 7,
+      "deletions": 0,
+      "summary": "Hunk 1 · +7/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/backends/webcodecs-backend.ts",
+      "hunkIndex": 1,
+      "startLine": 114,
+      "endLine": 125,
+      "additions": 6,
+      "deletions": 1,
+      "summary": "Hunk 2 · +6/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/backends/webcodecs-backend.ts",
+      "hunkIndex": 2,
+      "startLine": 137,
+      "endLine": 171,
+      "additions": 23,
+      "deletions": 2,
+      "summary": "Hunk 3 · +23/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/backends/webcodecs-backend.ts",
+      "hunkIndex": 3,
+      "startLine": 197,
+      "endLine": 203,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 4 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/backends/webcodecs-backend.ts",
+      "hunkIndex": 4,
+      "startLine": 205,
+      "endLine": 219,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 5 · +5/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/capture.ts",
+      "hunkIndex": 0,
+      "startLine": 56,
+      "endLine": 73,
+      "additions": 7,
+      "deletions": 0,
+      "summary": "Hunk 1 · +7/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/capture.ts",
+      "hunkIndex": 1,
+      "startLine": 82,
+      "endLine": 121,
+      "additions": 34,
+      "deletions": 0,
+      "summary": "Hunk 2 · +34/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/capture.ts",
+      "hunkIndex": 2,
+      "startLine": 157,
+      "endLine": 192,
+      "additions": 23,
+      "deletions": 13,
+      "summary": "Hunk 3 · +23/−13",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/persistence/browser-opfs.ts",
+      "hunkIndex": 0,
+      "startLine": 28,
+      "endLine": 45,
+      "additions": 12,
+      "deletions": 2,
+      "summary": "Hunk 1 · +12/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 0,
+      "startLine": 54,
+      "endLine": 61,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 1,
+      "startLine": 109,
+      "endLine": 120,
+      "additions": 6,
+      "deletions": 0,
+      "summary": "Hunk 2 · +6/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 2,
+      "startLine": 195,
+      "endLine": 214,
+      "additions": 10,
+      "deletions": 0,
+      "summary": "Hunk 3 · +10/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 3,
+      "startLine": 221,
+      "endLine": 228,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 4 · +2/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 4,
+      "startLine": 339,
+      "endLine": 347,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 5 · +3/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 5,
+      "startLine": 384,
+      "endLine": 390,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 6 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 6,
+      "startLine": 400,
+      "endLine": 409,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 7 · +4/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 7,
+      "startLine": 427,
+      "endLine": 435,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 8 · +3/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 8,
+      "startLine": 499,
+      "endLine": 515,
+      "additions": 11,
+      "deletions": 0,
+      "summary": "Hunk 9 · +11/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 9,
+      "startLine": 572,
+      "endLine": 605,
+      "additions": 23,
+      "deletions": 4,
+      "summary": "Hunk 10 · +23/−4",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 10,
+      "startLine": 643,
+      "endLine": 658,
+      "additions": 10,
+      "deletions": 0,
+      "summary": "Hunk 11 · +10/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 11,
+      "startLine": 694,
+      "endLine": 804,
+      "additions": 105,
+      "deletions": 0,
+      "summary": "Hunk 12 · +105/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/recorder/recorder-project.ts",
+      "hunkIndex": 12,
+      "startLine": 820,
+      "endLine": 828,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 13 · +3/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/access/authorize-video.ts",
+      "hunkIndex": 0,
+      "startLine": 35,
+      "endLine": 59,
+      "additions": 12,
+      "deletions": 2,
+      "summary": "Hunk 1 · +12/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/access/authorize-video.ts",
+      "hunkIndex": 1,
+      "startLine": 82,
+      "endLine": 127,
+      "additions": 34,
+      "deletions": 19,
+      "summary": "Hunk 2 · +34/−19",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/access/authorize-video.ts",
+      "hunkIndex": 2,
+      "startLine": 132,
+      "endLine": 138,
+      "additions": 1,
+      "deletions": 11,
+      "summary": "Hunk 3 · +1/−11",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/analytics/ingest.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 35,
+      "additions": 14,
+      "deletions": 8,
+      "summary": "Hunk 1 · +14/−8",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/analytics/ingest.ts",
+      "hunkIndex": 1,
+      "startLine": 41,
+      "endLine": 46,
+      "additions": 0,
+      "deletions": 2,
+      "summary": "Hunk 2 · +0/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/analytics/ingest.ts",
+      "hunkIndex": 2,
+      "startLine": 73,
+      "endLine": 85,
+      "additions": 6,
+      "deletions": 2,
+      "summary": "Hunk 3 · +6/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/analytics/ingest.ts",
+      "hunkIndex": 3,
+      "startLine": 97,
+      "endLine": 190,
+      "additions": 75,
+      "deletions": 12,
+      "summary": "Hunk 4 · +75/−12",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/analytics/ingest.ts",
+      "hunkIndex": 4,
+      "startLine": 214,
+      "endLine": 258,
+      "additions": 25,
+      "deletions": 7,
+      "summary": "Hunk 5 · +25/−7",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/auth/session.ts",
+      "hunkIndex": 0,
+      "startLine": 77,
+      "endLine": 94,
+      "additions": 12,
+      "deletions": 0,
+      "summary": "Hunk 1 · +12/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/auth/session.ts",
+      "hunkIndex": 1,
+      "startLine": 114,
+      "endLine": 122,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 2 · +3/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/auth/session.ts",
+      "hunkIndex": 2,
+      "startLine": 147,
+      "endLine": 162,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 3 · +7/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/editor/activate.ts",
+      "hunkIndex": 0,
+      "startLine": 238,
+      "endLine": 246,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/http-errors.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 17,
+      "additions": 6,
+      "deletions": 1,
+      "summary": "Hunk 1 · +6/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/server/http-errors.ts",
+      "hunkIndex": 1,
+      "startLine": 21,
+      "endLine": 36,
+      "additions": 10,
+      "deletions": 1,
+      "summary": "Hunk 2 · +10/−1",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/server/http-errors.ts",
+      "hunkIndex": 2,
+      "startLine": 51,
+      "endLine": 62,
+      "additions": 6,
+      "deletions": 2,
+      "summary": "Hunk 3 · +6/−2",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/server/library/videos.ts",
+      "hunkIndex": 0,
+      "startLine": 44,
+      "endLine": 51,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/library/videos.ts",
+      "hunkIndex": 1,
+      "startLine": 113,
+      "endLine": 119,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/library/videos.ts",
+      "hunkIndex": 2,
+      "startLine": 171,
+      "endLine": 177,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 3 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/library/videos.ts",
+      "hunkIndex": 3,
+      "startLine": 203,
+      "endLine": 209,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 4 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/library/videos.ts",
+      "hunkIndex": 4,
+      "startLine": 315,
+      "endLine": 330,
+      "additions": 10,
+      "deletions": 1,
+      "summary": "Hunk 5 · +10/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/media/authorize.ts",
+      "hunkIndex": 0,
+      "startLine": 137,
+      "endLine": 145,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/revisions/service.ts",
+      "hunkIndex": 0,
+      "startLine": 598,
+      "endLine": 613,
+      "additions": 10,
+      "deletions": 0,
+      "summary": "Hunk 1 · +10/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/captions.ts",
+      "hunkIndex": 0,
+      "startLine": 9,
+      "endLine": 15,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/captions.ts",
+      "hunkIndex": 1,
+      "startLine": 457,
+      "endLine": 465,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 2 · +3/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/captions.ts",
+      "hunkIndex": 2,
+      "startLine": 474,
+      "endLine": 480,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/captions.ts",
+      "hunkIndex": 3,
+      "startLine": 482,
+      "endLine": 488,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 4 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/comments.ts",
+      "hunkIndex": 0,
+      "startLine": 83,
+      "endLine": 106,
+      "additions": 18,
+      "deletions": 0,
+      "summary": "Hunk 1 · +18/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/comments.ts",
+      "hunkIndex": 1,
+      "startLine": 395,
+      "endLine": 407,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 2 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/editor.ts",
+      "hunkIndex": 0,
+      "startLine": 24,
+      "endLine": 30,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/editor.ts",
+      "hunkIndex": 1,
+      "startLine": 232,
+      "endLine": 249,
+      "additions": 12,
+      "deletions": 0,
+      "summary": "Hunk 2 · +12/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/imports.ts",
+      "hunkIndex": 0,
+      "startLine": 13,
+      "endLine": 19,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/imports.ts",
+      "hunkIndex": 1,
+      "startLine": 565,
+      "endLine": 572,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 2 · +2/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/library.ts",
+      "hunkIndex": 0,
+      "startLine": 3,
+      "endLine": 14,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/library.ts",
+      "hunkIndex": 1,
+      "startLine": 61,
+      "endLine": 80,
+      "additions": 13,
+      "deletions": 1,
+      "summary": "Hunk 2 · +13/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/recording-projects.ts",
+      "hunkIndex": 0,
+      "startLine": 35,
+      "endLine": 41,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/recording-segments.ts",
+      "hunkIndex": 0,
+      "startLine": 12,
+      "endLine": 18,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/recording-segments.ts",
+      "hunkIndex": 1,
+      "startLine": 120,
+      "endLine": 125,
+      "additions": 0,
+      "deletions": 1,
+      "summary": "Hunk 2 · +0/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/recording-segments.ts",
+      "hunkIndex": 2,
+      "startLine": 136,
+      "endLine": 145,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 3 · +4/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/recording-segments.ts",
+      "hunkIndex": 3,
+      "startLine": 242,
+      "endLine": 262,
+      "additions": 15,
+      "deletions": 0,
+      "summary": "Hunk 4 · +15/−0",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/recording-segments.ts",
+      "hunkIndex": 4,
+      "startLine": 323,
+      "endLine": 330,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 5 · +2/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/revisions.ts",
+      "hunkIndex": 0,
+      "startLine": 35,
+      "endLine": 41,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/revisions.ts",
+      "hunkIndex": 1,
+      "startLine": 280,
+      "endLine": 305,
+      "additions": 19,
+      "deletions": 1,
+      "summary": "Hunk 2 · +19/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/revisions.ts",
+      "hunkIndex": 2,
+      "startLine": 336,
+      "endLine": 348,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 3 · +7/−1",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/revisions.ts",
+      "hunkIndex": 3,
+      "startLine": 350,
+      "endLine": 412,
+      "additions": 55,
+      "deletions": 2,
+      "summary": "Hunk 4 · +55/−2",
+      "layerGuess": "recording"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 7,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 1 · +2/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 1,
+      "startLine": 19,
+      "endLine": 25,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 2,
+      "startLine": 70,
+      "endLine": 76,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 3 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 3,
+      "startLine": 90,
+      "endLine": 96,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 4 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 4,
+      "startLine": 99,
+      "endLine": 106,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 5 · +2/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 5,
+      "startLine": 173,
+      "endLine": 196,
+      "additions": 16,
+      "deletions": 3,
+      "summary": "Hunk 6 · +16/−3",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 6,
+      "startLine": 231,
+      "endLine": 362,
+      "additions": 109,
+      "deletions": 2,
+      "summary": "Hunk 7 · +109/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 7,
+      "startLine": 387,
+      "endLine": 398,
+      "additions": 6,
+      "deletions": 0,
+      "summary": "Hunk 8 · +6/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 8,
+      "startLine": 400,
+      "endLine": 420,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 9 · +5/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 9,
+      "startLine": 482,
+      "endLine": 541,
+      "additions": 48,
+      "deletions": 1,
+      "summary": "Hunk 10 · +48/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 10,
+      "startLine": 602,
+      "endLine": 630,
+      "additions": 15,
+      "deletions": 5,
+      "summary": "Hunk 11 · +15/−5",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 11,
+      "startLine": 633,
+      "endLine": 639,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 12 · +1/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 12,
+      "startLine": 660,
+      "endLine": 666,
+      "additions": 1,
+      "deletions": 40,
+      "summary": "Hunk 13 · +1/−40",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 13,
+      "startLine": 766,
+      "endLine": 849,
+      "additions": 68,
+      "deletions": 24,
+      "summary": "Hunk 14 · +68/−24",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 14,
+      "startLine": 876,
+      "endLine": 907,
+      "additions": 22,
+      "deletions": 7,
+      "summary": "Hunk 15 · +22/−7",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 15,
+      "startLine": 928,
+      "endLine": 953,
+      "additions": 20,
+      "deletions": 12,
+      "summary": "Hunk 16 · +20/−12",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 16,
+      "startLine": 956,
+      "endLine": 962,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 17 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/share-links.ts",
+      "hunkIndex": 17,
+      "startLine": 972,
+      "endLine": 978,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 18 · +1/−1",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/routes/video-metadata.ts",
+      "hunkIndex": 0,
+      "startLine": 56,
+      "endLine": 64,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/video-metadata.ts",
+      "hunkIndex": 1,
+      "startLine": 97,
+      "endLine": 103,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/video-metadata.ts",
+      "hunkIndex": 2,
+      "startLine": 142,
+      "endLine": 150,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 3 · +3/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/routes/video-metadata.ts",
+      "hunkIndex": 3,
+      "startLine": 173,
+      "endLine": 210,
+      "additions": 33,
+      "deletions": 0,
+      "summary": "Hunk 4 · +33/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/security/rate-limit.ts",
+      "hunkIndex": 0,
+      "startLine": 213,
+      "endLine": 222,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 1 · +4/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/server/security/rate-limit.ts",
+      "hunkIndex": 1,
+      "startLine": 231,
+      "endLine": 263,
+      "additions": 27,
+      "deletions": 0,
+      "summary": "Hunk 2 · +27/−0",
+      "layerGuess": "additional"
+    },
+    {
+      "filePath": "src/server/ssr/initial-data.ts",
+      "hunkIndex": 0,
+      "startLine": 12,
+      "endLine": 38,
+      "additions": 11,
+      "deletions": 5,
+      "summary": "Hunk 1 · +11/−5",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/ssr/initial-data.ts",
+      "hunkIndex": 1,
+      "startLine": 46,
+      "endLine": 96,
+      "additions": 45,
+      "deletions": 0,
+      "summary": "Hunk 2 · +45/−0",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/ssr/initial-data.ts",
+      "hunkIndex": 2,
+      "startLine": 104,
+      "endLine": 119,
+      "additions": 6,
+      "deletions": 19,
+      "summary": "Hunk 3 · +6/−19",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/ssr/initial-data.ts",
+      "hunkIndex": 3,
+      "startLine": 123,
+      "endLine": 131,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 4 · +2/−2",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/ssr/initial-data.ts",
+      "hunkIndex": 4,
+      "startLine": 156,
+      "endLine": 162,
+      "additions": 1,
+      "deletions": 11,
+      "summary": "Hunk 5 · +1/−11",
+      "layerGuess": "shell"
+    },
+    {
+      "filePath": "src/server/storage/objects.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 6,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/objects.ts",
+      "hunkIndex": 1,
+      "startLine": 100,
+      "endLine": 106,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/objects.ts",
+      "hunkIndex": 2,
+      "startLine": 118,
+      "endLine": 126,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 3 · +3/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 0,
+      "startLine": 16,
+      "endLine": 34,
+      "additions": 13,
+      "deletions": 0,
+      "summary": "Hunk 1 · +13/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 1,
+      "startLine": 51,
+      "endLine": 61,
+      "additions": 3,
+      "deletions": 2,
+      "summary": "Hunk 2 · +3/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 2,
+      "startLine": 64,
+      "endLine": 80,
+      "additions": 11,
+      "deletions": 0,
+      "summary": "Hunk 3 · +11/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 3,
+      "startLine": 102,
+      "endLine": 118,
+      "additions": 11,
+      "deletions": 0,
+      "summary": "Hunk 4 · +11/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 4,
+      "startLine": 124,
+      "endLine": 130,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 5,
+      "startLine": 137,
+      "endLine": 150,
+      "additions": 8,
+      "deletions": 2,
+      "summary": "Hunk 6 · +8/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 6,
+      "startLine": 154,
+      "endLine": 171,
+      "additions": 8,
+      "deletions": 1,
+      "summary": "Hunk 7 · +8/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 7,
+      "startLine": 205,
+      "endLine": 214,
+      "additions": 4,
+      "deletions": 1,
+      "summary": "Hunk 8 · +4/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/server/storage/s3.ts",
+      "hunkIndex": 8,
+      "startLine": 230,
+      "endLine": 238,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 9 · +3/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/chunks.ts",
+      "hunkIndex": 0,
+      "startLine": 97,
+      "endLine": 133,
+      "additions": 26,
+      "deletions": 3,
+      "summary": "Hunk 1 · +26/−3",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/chunks.ts",
+      "hunkIndex": 1,
+      "startLine": 151,
+      "endLine": 164,
+      "additions": 4,
+      "deletions": 3,
+      "summary": "Hunk 2 · +4/−3",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 20,
+      "additions": 13,
+      "deletions": 10,
+      "summary": "Hunk 1 · +13/−10",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 1,
+      "startLine": 34,
+      "endLine": 41,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 2 · +2/−0",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 2,
+      "startLine": 57,
+      "endLine": 63,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 3,
+      "startLine": 83,
+      "endLine": 88,
+      "additions": 0,
+      "deletions": 53,
+      "summary": "Hunk 4 · +0/−53",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 4,
+      "startLine": 124,
+      "endLine": 141,
+      "additions": 7,
+      "deletions": 4,
+      "summary": "Hunk 5 · +7/−4",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 5,
+      "startLine": 161,
+      "endLine": 167,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 6,
+      "startLine": 170,
+      "endLine": 180,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 7 · +2/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 7,
+      "startLine": 195,
+      "endLine": 209,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 8 · +3/−3",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 8,
+      "startLine": 213,
+      "endLine": 227,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 9 · +3/−3",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 9,
+      "startLine": 233,
+      "endLine": 238,
+      "additions": 0,
+      "deletions": 2,
+      "summary": "Hunk 10 · +0/−2",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 10,
+      "startLine": 240,
+      "endLine": 246,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 11 · +1/−1",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "src/transcription/model.ts",
+      "hunkIndex": 11,
+      "startLine": 248,
+      "endLine": 333,
+      "additions": 64,
+      "deletions": 24,
+      "summary": "Hunk 12 · +64/−24",
+      "layerGuess": "media"
+    },
+    {
+      "filePath": "tests/access-policy.test.ts",
+      "hunkIndex": 0,
+      "startLine": 224,
+      "endLine": 242,
+      "additions": 13,
+      "deletions": 0,
+      "summary": "Hunk 1 · +13/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/access-policy.test.ts",
+      "hunkIndex": 1,
+      "startLine": 287,
+      "endLine": 309,
+      "additions": 17,
+      "deletions": 0,
+      "summary": "Hunk 2 · +17/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 0,
+      "startLine": 131,
+      "endLine": 137,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 1,
+      "startLine": 140,
+      "endLine": 147,
+      "additions": 1,
+      "deletions": 2,
+      "summary": "Hunk 2 · +1/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 2,
+      "startLine": 208,
+      "endLine": 220,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 3 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 3,
+      "startLine": 232,
+      "endLine": 239,
+      "additions": 2,
+      "deletions": 2,
+      "summary": "Hunk 4 · +2/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 4,
+      "startLine": 259,
+      "endLine": 265,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 5,
+      "startLine": 267,
+      "endLine": 273,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 6 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 6,
+      "startLine": 290,
+      "endLine": 296,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 7 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 7,
+      "startLine": 298,
+      "endLine": 309,
+      "additions": 3,
+      "deletions": 6,
+      "summary": "Hunk 8 · +3/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 8,
+      "startLine": 319,
+      "endLine": 327,
+      "additions": 1,
+      "deletions": 3,
+      "summary": "Hunk 9 · +1/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/analytics-ingest.test.ts",
+      "hunkIndex": 9,
+      "startLine": 329,
+      "endLine": 414,
+      "additions": 66,
+      "deletions": 8,
+      "summary": "Hunk 10 · +66/−8",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/captions-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 448,
+      "endLine": 458,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/concurrency/d1-races.test.ts",
+      "hunkIndex": 0,
+      "startLine": 94,
+      "endLine": 102,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/concurrency/d1-races.test.ts",
+      "hunkIndex": 1,
+      "startLine": 563,
+      "endLine": 570,
+      "additions": 1,
+      "deletions": 2,
+      "summary": "Hunk 2 · +1/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/concurrency/d1-races.test.ts",
+      "hunkIndex": 2,
+      "startLine": 584,
+      "endLine": 599,
+      "additions": 6,
+      "deletions": 3,
+      "summary": "Hunk 3 · +6/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 6,
+      "endLine": 12,
+      "additions": 1,
+      "deletions": 4,
+      "summary": "Hunk 1 · +1/−4",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor-api.test.ts",
+      "hunkIndex": 1,
+      "startLine": 186,
+      "endLine": 193,
+      "additions": 2,
+      "deletions": 1,
+      "summary": "Hunk 2 · +2/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor-api.test.ts",
+      "hunkIndex": 2,
+      "startLine": 443,
+      "endLine": 460,
+      "additions": 12,
+      "deletions": 0,
+      "summary": "Hunk 3 · +12/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor/renderer.test.ts",
+      "hunkIndex": 0,
+      "startLine": 178,
+      "endLine": 184,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor/renderer.test.ts",
+      "hunkIndex": 1,
+      "startLine": 204,
+      "endLine": 216,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 2 · +2/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor/renderer.test.ts",
+      "hunkIndex": 2,
+      "startLine": 222,
+      "endLine": 228,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/editor/renderer.test.ts",
+      "hunkIndex": 3,
+      "startLine": 298,
+      "endLine": 328,
+      "additions": 24,
+      "deletions": 3,
+      "summary": "Hunk 4 · +24/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/finalize/finalizer.test.ts",
+      "hunkIndex": 0,
+      "startLine": 159,
+      "endLine": 195,
+      "additions": 31,
+      "deletions": 0,
+      "summary": "Hunk 1 · +31/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/finalize/resume.test.ts",
+      "hunkIndex": 0,
+      "startLine": 19,
+      "endLine": 29,
+      "additions": 5,
+      "deletions": 1,
+      "summary": "Hunk 1 · +5/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/finalize/resume.test.ts",
+      "hunkIndex": 1,
+      "startLine": 118,
+      "endLine": 130,
+      "additions": 9,
+      "deletions": 0,
+      "summary": "Hunk 2 · +9/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/imports-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 78,
+      "endLine": 86,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/library-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 432,
+      "endLine": 442,
+      "additions": 5,
+      "deletions": 0,
+      "summary": "Hunk 1 · +5/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/library-api.test.ts",
+      "hunkIndex": 1,
+      "startLine": 474,
+      "endLine": 542,
+      "additions": 63,
+      "deletions": 0,
+      "summary": "Hunk 2 · +63/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/media-authorization.test.ts",
+      "hunkIndex": 0,
+      "startLine": 164,
+      "endLine": 183,
+      "additions": 8,
+      "deletions": 1,
+      "summary": "Hunk 1 · +8/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/media-authorization.test.ts",
+      "hunkIndex": 1,
+      "startLine": 363,
+      "endLine": 373,
+      "additions": 5,
+      "deletions": 1,
+      "summary": "Hunk 2 · +5/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/object-ledger.test.ts",
+      "hunkIndex": 0,
+      "startLine": 119,
+      "endLine": 130,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 1 · +3/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/rate-limits.test.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 10,
+      "additions": 2,
+      "deletions": 0,
+      "summary": "Hunk 1 · +2/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/rate-limits.test.ts",
+      "hunkIndex": 1,
+      "startLine": 12,
+      "endLine": 18,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/rate-limits.test.ts",
+      "hunkIndex": 2,
+      "startLine": 246,
+      "endLine": 345,
+      "additions": 97,
+      "deletions": 0,
+      "summary": "Hunk 3 · +97/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recorder/capture.test.ts",
+      "hunkIndex": 0,
+      "startLine": 155,
+      "endLine": 245,
+      "additions": 88,
+      "deletions": 0,
+      "summary": "Hunk 1 · +88/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recorder/project-harness.ts",
+      "hunkIndex": 0,
+      "startLine": 177,
+      "endLine": 186,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 1 · +4/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recorder/project-harness.ts",
+      "hunkIndex": 1,
+      "startLine": 268,
+      "endLine": 274,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recorder/project-harness.ts",
+      "hunkIndex": 2,
+      "startLine": 285,
+      "endLine": 293,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 3 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 8,
+      "endLine": 14,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 1,
+      "startLine": 100,
+      "endLine": 108,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 2 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 2,
+      "startLine": 446,
+      "endLine": 502,
+      "additions": 51,
+      "deletions": 0,
+      "summary": "Hunk 3 · +51/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 3,
+      "startLine": 517,
+      "endLine": 541,
+      "additions": 19,
+      "deletions": 0,
+      "summary": "Hunk 4 · +19/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 4,
+      "startLine": 712,
+      "endLine": 743,
+      "additions": 26,
+      "deletions": 0,
+      "summary": "Hunk 5 · +26/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/recording-api.test.ts",
+      "hunkIndex": 5,
+      "startLine": 821,
+      "endLine": 829,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 6 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/revisions-api.test.ts",
+      "hunkIndex": 0,
+      "startLine": 89,
+      "endLine": 97,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/revisions-api.test.ts",
+      "hunkIndex": 1,
+      "startLine": 107,
+      "endLine": 117,
+      "additions": 5,
+      "deletions": 2,
+      "summary": "Hunk 2 · +5/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/revisions-api.test.ts",
+      "hunkIndex": 2,
+      "startLine": 349,
+      "endLine": 357,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 3 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/revisions-api.test.ts",
+      "hunkIndex": 3,
+      "startLine": 614,
+      "endLine": 679,
+      "additions": 63,
+      "deletions": 0,
+      "summary": "Hunk 4 · +63/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/s3.test.ts",
+      "hunkIndex": 0,
+      "startLine": 1,
+      "endLine": 12,
+      "additions": 7,
+      "deletions": 1,
+      "summary": "Hunk 1 · +7/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/s3.test.ts",
+      "hunkIndex": 1,
+      "startLine": 24,
+      "endLine": 37,
+      "additions": 8,
+      "deletions": 1,
+      "summary": "Hunk 2 · +8/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/s3.test.ts",
+      "hunkIndex": 2,
+      "startLine": 39,
+      "endLine": 47,
+      "additions": 3,
+      "deletions": 1,
+      "summary": "Hunk 3 · +3/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/s3.test.ts",
+      "hunkIndex": 3,
+      "startLine": 146,
+      "endLine": 176,
+      "additions": 21,
+      "deletions": 1,
+      "summary": "Hunk 4 · +21/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/s3.test.ts",
+      "hunkIndex": 4,
+      "startLine": 281,
+      "endLine": 324,
+      "additions": 37,
+      "deletions": 1,
+      "summary": "Hunk 5 · +37/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/security/authorization-sweep.test.ts",
+      "hunkIndex": 0,
+      "startLine": 193,
+      "endLine": 199,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/security/authorization-sweep.test.ts",
+      "hunkIndex": 1,
+      "startLine": 357,
+      "endLine": 363,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 2 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/security/authorization-sweep.test.ts",
+      "hunkIndex": 2,
+      "startLine": 409,
+      "endLine": 415,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 0,
+      "startLine": 4,
+      "endLine": 12,
+      "additions": 3,
+      "deletions": 0,
+      "summary": "Hunk 1 · +3/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 1,
+      "startLine": 61,
+      "endLine": 67,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 2,
+      "startLine": 69,
+      "endLine": 75,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 3 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 3,
+      "startLine": 80,
+      "endLine": 86,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 4 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 4,
+      "startLine": 179,
+      "endLine": 185,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 5,
+      "startLine": 192,
+      "endLine": 217,
+      "additions": 18,
+      "deletions": 6,
+      "summary": "Hunk 6 · +18/−6",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 6,
+      "startLine": 224,
+      "endLine": 238,
+      "additions": 9,
+      "deletions": 8,
+      "summary": "Hunk 7 · +9/−8",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 7,
+      "startLine": 292,
+      "endLine": 298,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 8 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 8,
+      "startLine": 300,
+      "endLine": 311,
+      "additions": 6,
+      "deletions": 1,
+      "summary": "Hunk 9 · +6/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 9,
+      "startLine": 365,
+      "endLine": 405,
+      "additions": 23,
+      "deletions": 9,
+      "summary": "Hunk 10 · +23/−9",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 10,
+      "startLine": 452,
+      "endLine": 461,
+      "additions": 4,
+      "deletions": 0,
+      "summary": "Hunk 11 · +4/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 11,
+      "startLine": 473,
+      "endLine": 479,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 12 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 12,
+      "startLine": 484,
+      "endLine": 512,
+      "additions": 23,
+      "deletions": 0,
+      "summary": "Hunk 13 · +23/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/share-links.test.ts",
+      "hunkIndex": 13,
+      "startLine": 596,
+      "endLine": 701,
+      "additions": 100,
+      "deletions": 0,
+      "summary": "Hunk 14 · +100/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/chunks.test.ts",
+      "hunkIndex": 0,
+      "startLine": 5,
+      "endLine": 11,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 1 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/chunks.test.ts",
+      "hunkIndex": 1,
+      "startLine": 134,
+      "endLine": 184,
+      "additions": 47,
+      "deletions": 0,
+      "summary": "Hunk 2 · +47/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 0,
+      "startLine": 3,
+      "endLine": 8,
+      "additions": 0,
+      "deletions": 1,
+      "summary": "Hunk 1 · +0/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 1,
+      "startLine": 11,
+      "endLine": 17,
+      "additions": 1,
+      "deletions": 0,
+      "summary": "Hunk 2 · +1/−0",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 2,
+      "startLine": 195,
+      "endLine": 216,
+      "additions": 11,
+      "deletions": 2,
+      "summary": "Hunk 3 · +11/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 3,
+      "startLine": 235,
+      "endLine": 246,
+      "additions": 3,
+      "deletions": 3,
+      "summary": "Hunk 4 · +3/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 4,
+      "startLine": 256,
+      "endLine": 262,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 5 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 5,
+      "startLine": 264,
+      "endLine": 320,
+      "additions": 38,
+      "deletions": 10,
+      "summary": "Hunk 6 · +38/−10",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/transcription/transcriber.test.ts",
+      "hunkIndex": 6,
+      "startLine": 324,
+      "endLine": 339,
+      "additions": 4,
+      "deletions": 3,
+      "summary": "Hunk 7 · +4/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/ui/route-layout.test.ts",
+      "hunkIndex": 0,
+      "startLine": 3,
+      "endLine": 9,
+      "additions": 1,
+      "deletions": 1,
+      "summary": "Hunk 1 · +1/−1",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/view-events.test.ts",
+      "hunkIndex": 0,
+      "startLine": 2,
+      "endLine": 9,
+      "additions": 1,
+      "deletions": 2,
+      "summary": "Hunk 1 · +1/−2",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/view-events.test.ts",
+      "hunkIndex": 1,
+      "startLine": 23,
+      "endLine": 34,
+      "additions": 2,
+      "deletions": 3,
+      "summary": "Hunk 2 · +2/−3",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "tests/view-events.test.ts",
+      "hunkIndex": 2,
+      "startLine": 38,
+      "endLine": 103,
+      "additions": 39,
+      "deletions": 112,
+      "summary": "Hunk 3 · +39/−112",
+      "layerGuess": "validation"
+    },
+    {
+      "filePath": "wrangler.jsonc",
+      "hunkIndex": 0,
+      "startLine": 10,
+      "endLine": 36,
+      "additions": 20,
+      "deletions": 2,
+      "summary": "Hunk 1 · +20/−2",
+      "layerGuess": "validation"
     }
-  ]
+  ],
+  "layerFileCounts": {
+    "additional": 6,
+    "media": 29,
+    "recording": 30,
+    "shell": 32,
+    "validation": 49
+  }
 }

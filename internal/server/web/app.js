@@ -2,7 +2,7 @@ const state = {
   projects: [],
   activeProject: null,
   walkthrough: null,
-  activeCategory: "all",
+  activeLayer: "overview",
   projectID: new URLSearchParams(window.location.search).get("project"),
   sessions: [],
   activeSession: null,
@@ -28,7 +28,9 @@ const state = {
 
 const MOCK = new URLSearchParams(window.location.search).has("mock");
 
-const collapsedCategories = new Set();
+let rowsDirty = true;
+let lastFeedbackCount = -1;
+const patchMeasureCache = new Map();
 
 const els = {
   repo: document.querySelector("#repo-label"),
@@ -74,7 +76,6 @@ const els = {
   generatedAt: document.querySelector("#generated-at"),
   analyzeBtn: document.querySelector("#analyze-btn"),
   analysisPill: document.querySelector("#analysis-pill"),
-  categoryChips: document.querySelector("#category-chips"),
   fileList: document.querySelector("#file-list"),
 };
 
@@ -206,7 +207,7 @@ function renderDiff() {
   ctx.fillStyle = canvasTheme.border;
   ctx.fillRect(gutterWidth - 1, 0, 1, rect.height);
 
-  if (state.activeFile && isFileViewed(state.activeFile)) {
+  if (state.activeFile && isFileViewed(state.activeFile) && canvasRows.length === 0) {
     ctx.fillStyle = canvasTheme.muted;
     ctx.textAlign = "center";
     ctx.fillText("Viewed", rect.width / 2, Math.max(48, rect.height / 3));
@@ -225,7 +226,9 @@ function explanationsForActiveFile() {
 function commentsForRange(start, end) {
   const low = Math.min(start, end);
   const high = Math.max(start, end);
-  return commentsForActiveFile().filter((comment) => {
+  const file = fileOfFlatIndex(low);
+  return visibleComments().filter((comment) => {
+    if (file && comment.filePath !== file.path) return false;
     const commentLow = Math.min(comment.startLine, comment.endLine);
     const commentHigh = Math.max(comment.startLine, comment.endLine);
     return commentLow <= high && commentHigh >= low;
@@ -269,7 +272,7 @@ function rangeLabel(range, prefix = "Line") {
 }
 
 function markerGroups() {
-  return Object.values(commentsForActiveFile().reduce((groups, comment) => {
+  return Object.values(visibleComments().reduce((groups, comment) => {
     const start = Math.min(comment.startLine, comment.endLine);
     const end = Math.max(comment.startLine, comment.endLine);
     const key = `${start}:${end}`;
@@ -418,6 +421,7 @@ const CARD_MONO = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
 let canvasRows = [];
 const rowOffsets = [];
 let canvasRowsHeight = 0;
+let flatFileRanges = [];
 const flatToRow = new Map();
 let findingActionRects = [];
 const cssVarCache = new Map();
@@ -445,49 +449,125 @@ function lineNumberOf(line) {
   return line.newNumber || line.oldNumber || 0;
 }
 
+/* ---------- Layers rail (spec v3 §5) ---------- */
+
+function walkthroughPatches() {
+  return state.walkthrough?.patches || [];
+}
+
+function isSecuritySurface(path) {
+  return /\/(access|auth|security)\//.test(path) || path.includes("authorize") || path.includes("share-links") || path.includes("rate-limit");
+}
+
+function hunkVisible(file, hunkIndex) {
+  if (state.activeLayer === "overview" || state.activeLayer === "security") return true;
+  const patch = walkthroughPatches().find((p) => p.filePath === file.path && p.hunkIndex === hunkIndex);
+  return patch?.layerKey === state.activeLayer;
+}
+
+function visibleFilesForLayer() {
+  const all = allFiles();
+  if (state.activeLayer === "overview") return all;
+  if (state.activeLayer === "security") {
+    const surfaces = new Set(all.filter((f) => isSecuritySurface(f.path)).map((f) => f.path));
+    for (const f of state.walkthrough?.findings || []) {
+      if (f.kind === "security") surfaces.add(f.filePath);
+    }
+    return all.filter((f) => surfaces.has(f.path));
+  }
+  const paths = new Set(walkthroughPatches().filter((p) => p.layerKey === state.activeLayer).map((p) => p.filePath));
+  return all.filter((f) => paths.has(f.path));
+}
+
+function findingLayerKey(finding) {
+  const filePatches = walkthroughPatches().filter((p) => p.filePath === finding.filePath);
+  let best = null;
+  for (const p of filePatches) {
+    if (p.startLine > 0 && p.startLine <= finding.startLine && (best === null || p.startLine > best.startLine)) best = p;
+  }
+  if (!best && filePatches.length) best = filePatches[0];
+  return best?.layerKey || null;
+}
+
+function fileOfFlatIndex(flatIndex) {
+  for (const range of flatFileRanges) {
+    if (flatIndex >= range.start && flatIndex <= range.end) return range.file;
+  }
+  return null;
+}
+
+function syncActiveFileToSelection() {
+  if (!state.selected.start) return;
+  const file = fileOfFlatIndex(Math.min(state.selected.start, state.selected.end));
+  if (file && file !== state.activeFile) {
+    state.activeFile = file;
+    writeStoredState({ activeFilePath: file.path });
+  }
+}
+
+function visibleComments() {
+  const paths = new Set(visibleFilesForLayer().map((f) => f.path));
+  return (state.activeSession?.feedback || []).filter((c) => paths.has(c.filePath));
+}
+
 // Pure builder for the flat display row list: file-header, walkthrough
 // explanation card, then per hunk (hunk-header + diff-line rows) with finding
 // rows spliced after their start line and comment pins after commented ranges.
 // `dismissed`/`expanded` are Sets of finding ids. Comments come from the
 // active session (the plan's 4-arg signature has no slot for them).
+// Builds the flat display row list for the whole filtered diff (one scroll):
+// per file a file-header, then per visible hunk a patch explanation-card, its
+// hunk-header, and its diff-line rows with findings/pins spliced in. Also
+// builds the selection-space flatLines (hunk+line entries across all visible
+// files) and the per-file flat ranges — both are module state by necessity:
+// selection/comment math predates the row model and is shared with it.
 function buildRows(files, walkthrough, dismissed, expanded) {
   const rows = [];
-  const fileMeta = new Map((walkthrough?.files || []).map((entry) => [entry.path, entry]));
+  const codeLines = [];
+  flatFileRanges = [];
+  const layerKey = state.activeLayer;
+  const patchByKey = new Map(walkthroughPatches().map((p) => [p.filePath + "#" + p.hunkIndex, p]));
   const findingsByPath = new Map();
   for (const finding of walkthrough?.findings || []) {
     if (!findingsByPath.has(finding.filePath)) findingsByPath.set(finding.filePath, []);
     findingsByPath.get(finding.filePath).push(finding);
   }
+  const commentPaths = new Set(files.map((f) => f.path));
+  const allComments = (state.activeSession?.feedback || []).filter((c) => commentPaths.has(c.filePath));
 
+  let flatIndex = 0;
   for (const file of files) {
     if (!file) continue;
-    rows.push({ type: "file-header", height: fileHeaderHeight, data: { file } });
-
-    const meta = fileMeta.get(file.path);
-    if (meta) {
-      rows.push({ type: "explanation-card", height: null, data: { summary: meta.summary || "", explanation: meta.explanation || "" } });
-    }
+    const rangeStart = flatIndex + 1;
+    rows.push({ type: "file-header", height: fileHeaderHeight, data: { file, viewed: isFileViewed(file) } });
 
     const findingsByStart = new Map();
     for (const finding of findingsByPath.get(file.path) || []) {
       if (!findingsByStart.has(finding.startLine)) findingsByStart.set(finding.startLine, []);
       findingsByStart.get(finding.startLine).push(finding);
     }
-
+    const fileComments = allComments.filter((c) => c.filePath === file.path);
     const pinAfter = new Map();
-    for (const comment of commentsForActiveFile()) {
+    for (const comment of fileComments) {
       const end = Math.max(comment.startLine, comment.endLine);
       if (!pinAfter.has(end)) pinAfter.set(end, []);
       pinAfter.get(end).push(comment);
     }
 
-    let flatIndex = 0;
-    for (const hunk of file.hunks) {
+    for (let hunkIndex = 0; hunkIndex < file.hunks.length; hunkIndex++) {
+      const hunk = file.hunks[hunkIndex];
+      if (!hunkVisible(file, hunkIndex)) continue;
+      const patch = patchByKey.get(file.path + "#" + hunkIndex);
+      if (patch) {
+        rows.push({ type: "explanation-card", height: null, data: { patch } });
+      }
       flatIndex += 1; // hunk header occupies a flatLines slot (not a diff-line row)
+      codeLines.push({ kind: "hunk", text: hunk.header, oldNumber: "", newNumber: "" });
       rows.push({ type: "hunk-header", height: rowHeight, data: { header: hunk.header } });
       for (const line of hunk.lines) {
         flatIndex += 1;
-        rows.push({ type: "diff-line", height: rowHeight, data: { line, flatIndex } });
+        codeLines.push(line);
+        rows.push({ type: "diff-line", height: rowHeight, data: { line, flatIndex, file } });
         const number = lineNumberOf(line);
         for (const finding of findingsByStart.get(number) || []) {
           if (dismissed.has(finding.id)) {
@@ -503,7 +583,13 @@ function buildRows(files, walkthrough, dismissed, expanded) {
         }
       }
     }
+    flatFileRanges.push({ start: rangeStart, end: flatIndex, file });
   }
+
+  state.flatLines = codeLines.length
+    ? [...codeLines, ...Array.from({ length: canvasBottomPadding }, () => ({ kind: "padding" }))]
+    : [];
+  state.codeLineCount = codeLines.length;
   return rows;
 }
 
@@ -532,11 +618,20 @@ function layoutRows(width) {
 function measureRow(row, width) {
   const innerWidth = Math.max(120, width - gutterWidth - cardPadding * 2 - 12);
   if (row.type === "explanation-card") {
-    const summaryLines = row.data.summary ? wrapLinesFor(row.data.summary, innerWidth, CARD_SANS_BOLD) : [];
-    const explanationLines = row.data.explanation ? wrapLinesFor(row.data.explanation, innerWidth, CARD_SANS) : [];
-    row.data._layout = { innerWidth, summaryLines, explanationLines };
-    if (!summaryLines.length && !explanationLines.length) return rowHeight;
-    return cardPadding * 2 + summaryLines.length * cardLineHeight + explanationLines.length * cardLineHeight + (summaryLines.length && explanationLines.length ? 3 : 0) + 2;
+    const key = row.data.patch.filePath + "#" + row.data.patch.hunkIndex + ":" + Math.round(width);
+    let cached = patchMeasureCache.get(key);
+    if (!cached) {
+      const summaryLines = row.data.patch.summary ? wrapLinesFor(row.data.patch.summary, innerWidth, CARD_SANS_BOLD) : [];
+      const explanationLines = row.data.patch.explanation ? wrapLinesFor(row.data.patch.explanation, innerWidth, CARD_SANS) : [];
+      const metaLine = `${row.data.patch.filePath} · hunk ${row.data.patch.hunkIndex + 1}`;
+      const metaLines = wrapLinesFor(metaLine, innerWidth, CARD_MONO);
+      let height = cardPadding * 2 + summaryLines.length * cardLineHeight + explanationLines.length * cardLineHeight + (summaryLines.length && explanationLines.length ? 3 : 0) + metaLines.length * 14 + 2;
+      if (!summaryLines.length && !explanationLines.length) height = Math.max(rowHeight, cardPadding + metaLines.length * 14 + cardPadding);
+      cached = { height, layout: { innerWidth, summaryLines, explanationLines, metaLines } };
+      patchMeasureCache.set(key, cached);
+    }
+    row.data._layout = cached.layout;
+    return cached.height;
   }
   if (row.type === "finding-expanded") {
     const finding = row.data.finding;
@@ -628,12 +723,14 @@ function moveCursor(delta) {
 function toggleFindingExpanded(findingId) {
   if (state.expandedFindings.has(findingId)) state.expandedFindings.delete(findingId);
   else state.expandedFindings.add(findingId);
+  rowsDirty = true;
   renderAll();
 }
 
 function toggleFindingDismissed(findingId) {
   if (state.dismissed.has(findingId)) state.dismissed.delete(findingId);
   else state.dismissed.add(findingId);
+  rowsDirty = true;
   renderAll();
 }
 
@@ -710,7 +807,6 @@ function drawExplanationCard(row, y, width) {
   const layout = row.data._layout;
   if (!layout) return;
   const tx = panelX + cardPadding;
-  const textWidth = layout.innerWidth;
   let ty = y + cardPadding + 7;
   ctx.font = CARD_SANS_BOLD;
   ctx.fillStyle = canvasTheme.text;
@@ -723,6 +819,13 @@ function drawExplanationCard(row, y, width) {
   for (const line of layout.explanationLines) {
     ctx.fillText(line, tx, ty + (layout.summaryLines.length ? 3 : 0));
     ty += cardLineHeight;
+  }
+  ty += 1;
+  ctx.font = CARD_MONO;
+  ctx.fillStyle = canvasTheme.hunkText;
+  for (const line of layout.metaLines) {
+    ctx.fillText(line, tx, ty);
+    ty += 14;
   }
 }
 
@@ -967,15 +1070,21 @@ function renderAll() {
     button.addEventListener("click", () => setActiveFile(file));
     return button;
   }));
-  const codeLines = state.activeFile && !isFileViewed(state.activeFile) ? flatten(state.activeFile) : [];
-  state.flatLines = codeLines.length
-    ? [...codeLines, ...Array.from({ length: canvasBottomPadding }, () => ({ kind: "padding" }))]
-    : [];
-  state.codeLineCount = codeLines.length;
-  // Viewed-file guard (old flatLines semantics): a viewed file renders no diff
-  // rows at all — only the "Viewed" overlay label in renderDiff.
-  canvasRows = buildRows(state.activeFile && !isFileViewed(state.activeFile) ? [state.activeFile] : [], state.walkthrough, state.dismissed, state.expandedFindings);
-  syncCursorRow();
+  const feedbackCount = state.activeSession?.feedback?.length ?? 0;
+  if (feedbackCount !== lastFeedbackCount) {
+    rowsDirty = true;
+    lastFeedbackCount = feedbackCount;
+  }
+  if (rowsDirty) {
+    const visible = visibleFilesForLayer();
+    // Old viewed-file guard, preserved for single-file views: a viewed file
+    // alone renders no diff rows — only the "Viewed" overlay in renderDiff.
+    const empty = visible.length === 1 && isFileViewed(visible[0]);
+    canvasRows = buildRows(empty ? [] : visible, state.walkthrough, state.dismissed, state.expandedFindings);
+    syncCursorRow();
+    rowsDirty = false;
+  }
+  syncActiveFileToSelection();
   window.__lr = {
     state,
     rows: canvasRows,
@@ -996,8 +1105,7 @@ function renderAll() {
   renderFocusZone();
   renderTabs();
   renderWalkthroughHeader();
-  renderCategoryChips();
-  renderFileList();
+  renderLayersRail();
   renderDiff();
 }
 
@@ -1117,16 +1225,12 @@ function renderReviewPanel() {
 }
 
 function focusComment(comment, options = {}) {
-  const file = allFiles().find((item) => item.path === comment.filePath);
-  if (!file) return;
-  setActiveFile(file);
   const rows = rowsForLineRange(comment.startLine, comment.endLine);
-  if (rows) {
-    state.selected = { start: rows.start, end: rows.end };
-    const anchorTop = rowTopForFlatIndex(rows.start) ?? (rows.start - 1) * rowHeight;
-    scrollY = Math.max(0, anchorTop - 4 * rowHeight);
-    state.inlineReviewOpen = true;
-  }
+  if (!rows) return;
+  state.selected = { start: rows.start, end: rows.end };
+  const anchorTop = rowTopForFlatIndex(rows.start) ?? (rows.start - 1) * rowHeight;
+  scrollY = Math.max(0, anchorTop - 4 * rowHeight);
+  state.inlineReviewOpen = true;
   renderAll();
   if (options.focusInput) els.feedback.focus();
 }
@@ -1187,88 +1291,96 @@ function renderWalkthroughHeader() {
   els.analysisPill.className = `analysis-pill ${state.activeProject?.walkthrough?.status || ""}`.trim();
 }
 
-function renderCategoryChips() {
-  const categories = state.walkthrough?.categories || [];
-  const chips = [{ key: "all", label: "All", icon: "✳", files: [] }, ...categories];
-  els.categoryChips.replaceChildren(...chips.map((category) => {
-    const count = category.key === "all"
-      ? allFiles().length
-      : allFiles().filter((file) => fileMatchesCategory(file, category.key)).length;
-    const chip = document.createElement("button");
-    chip.className = `category-chip${state.activeCategory === category.key ? " active" : ""}`;
-    chip.innerHTML = `<span class="chip-icon">${category.icon}</span>${escapeHtml(category.label)}<span class="chip-count">${count}</span>`;
-    chip.addEventListener("click", () => {
-      state.activeCategory = category.key;
-      renderCategoryChips();
-      renderFileList();
-    });
-    return chip;
-  }));
-}
-
-function fileMatchesCategory(file, categoryKey) {
-  return (state.walkthrough?.files || []).some((entry) => entry.path === file.path && entry.categoryKey === categoryKey);
-}
-
-function renderFileList() {
-  const files = allFiles();
-  const meta = new Map((state.walkthrough?.files || []).map((entry) => [entry.path, entry]));
+function renderLayersRail() {
+  const findings = state.walkthrough?.findings || [];
+  const stats = state.liveData?.stats || { files: 0, additions: 0, deletions: 0 };
+  const risk = state.walkthrough?.risk;
+  const riskMeta = risk ? { high: ["🔴", "High"], medium: ["🟡", "Medium"], low: ["🟢", "Low"] }[risk.level] || null : null;
   const nodes = [];
 
-  if (!state.walkthrough) {
-    files.forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
-  } else {
-    const visible = state.walkthrough.categories.filter((category) => state.activeCategory === "all" || state.activeCategory === category.key);
-    for (const category of visible) {
-      const categoryFiles = files.filter((file) => fileMatchesCategory(file, category.key));
-      nodes.push(categoryHeaderNode(category, categoryFiles.length));
-      if (collapsedCategories.has(category.key)) continue;
-      categoryFiles.forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
+  const railEntry = (id, html, title) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.className = `rail-entry${state.activeLayer === id ? " active" : ""}`;
+    button.title = title || "";
+    button.innerHTML = html;
+    button.addEventListener("click", () => {
+      if (state.activeLayer === id) return;
+      state.activeLayer = id;
+      rowsDirty = true;
+      scrollY = 0;
+      state.cursorRow = null;
+      renderAll();
+    });
+    item.appendChild(button);
+    return item;
+  };
+
+  const sevChips = (counts) => ["critical", "warning", "nit", "info"]
+    .filter((sev) => counts[sev] > 0)
+    .map((sev) => `<span class="rail-chip"><span class="sev-dot sev-${sev}"></span>${counts[sev]}</span>`)
+    .join("");
+
+  // Overview — fixed entry: risk verdict + diff stats.
+  nodes.push(railEntry(
+    "overview",
+    `<span class="rail-icon">📊</span>
+     <span class="rail-main">
+       <span class="rail-label">Overview</span>
+       <span class="rail-chips">
+         <span class="rail-chip">${riskMeta ? `${riskMeta[0]} ${riskMeta[1]}` : "no risk"}</span>
+         <span class="rail-chip">+${stats.additions || 0}</span>
+         <span class="rail-chip">−${stats.deletions || 0}</span>
+         <span class="rail-chip">${stats.files || 0} files</span>
+       </span>
+     </span>`,
+    risk?.rationale || "Whole diff",
+  ));
+
+  // Security — fixed entry: security-kind findings + touched permission surfaces.
+  const secFindings = findings.filter((f) => f.kind === "security");
+  const secSurfaces = allFiles().filter((f) => isSecuritySurface(f.path)).length;
+  nodes.push(railEntry(
+    "security",
+    `<span class="rail-icon">🛡</span>
+     <span class="rail-main">
+       <span class="rail-label">Security</span>
+       <span class="rail-chips">
+         <span class="rail-chip"><span class="sev-dot sev-warning"></span>${secFindings.length} security</span>
+         <span class="rail-chip">${secSurfaces} surfaces</span>
+       </span>
+     </span>`,
+    "Security findings and touched auth/input/permission surfaces",
+  ));
+
+  const divider = document.createElement("li");
+  divider.className = "rail-divider";
+  nodes.push(divider);
+
+  const layerCounts = new Map();
+  for (const layer of state.walkthrough?.layers || []) {
+    const files = new Set(layer.patches.map((p) => p.filePath));
+    const counts = { critical: 0, warning: 0, nit: 0, info: 0 };
+    for (const finding of findings) {
+      if (findingLayerKey(finding) === layer.key) counts[finding.severity] = (counts[finding.severity] || 0) + 1;
     }
-    if (state.activeCategory === "all") {
-      files
-        .filter((file) => !state.walkthrough.categories.some((category) => fileMatchesCategory(file, category.key)))
-        .forEach((file) => nodes.push(fileRowNode(file, meta.get(file.path))));
-    }
+    layerCounts.set(layer.key, { files: files.size, counts });
+    const chips = [
+      `<span class="rail-chip">${files.size} files</span>`,
+      sevChips(counts),
+    ].join("");
+    nodes.push(railEntry(
+      layer.key,
+      `<span class="rail-num">${layer.order}</span>
+       <span class="rail-main">
+         <span class="rail-label">${escapeHtml(layer.label)}</span>
+         <span class="rail-chips">${chips}</span>
+       </span>`,
+      layer.description,
+    ));
   }
 
   els.fileList.replaceChildren(...nodes);
-}
-
-function categoryHeaderNode(category, count) {
-  const item = document.createElement("li");
-  const button = document.createElement("button");
-  button.className = "file-category-header";
-  const collapsed = collapsedCategories.has(category.key);
-  button.innerHTML = `
-    <span class="chip-icon">${category.icon}</span>
-    <strong>${escapeHtml(category.label)}</strong>
-    <span class="chip-count">${count}</span>
-    <span class="collapse-caret">${collapsed ? "▸" : "▾"}</span>
-  `;
-  button.addEventListener("click", () => {
-    if (collapsedCategories.has(category.key)) collapsedCategories.delete(category.key);
-    else collapsedCategories.add(category.key);
-    renderFileList();
-  });
-  item.appendChild(button);
-  return item;
-}
-
-function fileRowNode(file, entry) {
-  const item = document.createElement("li");
-  const button = document.createElement("button");
-  const icon = file.status === "added" ? "A" : file.status === "deleted" ? "D" : file.status === "renamed" ? "R" : "M";
-  button.className = `file-row${state.activeFile?.path === file.path ? " active" : ""}${isFileViewed(file) ? " viewed" : ""}`;
-  button.title = entry?.summary || file.path;
-  button.innerHTML = `
-    <span class="file-status">${isFileViewed(file) ? "✓" : icon}</span>
-    <span class="file-path">${escapeHtml(file.path)}</span>
-    <span class="file-stats"><em class="add">+${file.additions}</em><em class="del">−${file.deletions}</em></span>
-  `;
-  button.addEventListener("click", () => setActiveFile(file));
-  item.appendChild(button);
-  return item;
 }
 
 function selectProject(id) {
@@ -1277,7 +1389,8 @@ function selectProject(id) {
   state.activeProject = state.projects.find((project) => project.id === id) || null;
   if (state.activeProject) state.projectID = state.activeProject.id;
   state.selected = { start: 0, end: 0 };
-  state.activeCategory = "all";
+  state.activeLayer = "overview";
+  rowsDirty = true;
   const stored = readStoredState();
   state.activeFile = allFiles().find((file) => file.path === stored.activeFilePath) || allFiles()[0] || null;
   scrollY = state.activeFile ? stored.scrollByFile?.[state.activeFile.path] || 0 : 0;
@@ -1316,7 +1429,7 @@ async function deleteComment(feedbackID) {
   await api(`/api/sessions/${state.activeSession.id}/feedback/${feedbackID}`, { method: "DELETE" });
   await refreshSessions();
   if (els.commentsModal.classList.contains("visible")) {
-    const comments = commentsForActiveFile();
+    const comments = visibleComments();
     els.fileCommentList.replaceChildren(...commentNodes(comments));
     els.commentsModal.classList.toggle("visible", comments.length > 0);
   }
@@ -1425,6 +1538,7 @@ els.viewedFile.addEventListener("change", () => {
     state.viewedFiles.delete(key);
   }
   scrollY = 0;
+  rowsDirty = true;
   renderAll();
 });
 
@@ -1626,10 +1740,31 @@ function isTypingTarget(target) {
 }
 
 function moveFile(delta) {
-  const files = allFiles();
-  if (!files.length) return;
-  const current = Math.max(0, files.findIndex((file) => file.path === state.activeFile?.path));
-  setActiveFile(files[Math.max(0, Math.min(files.length - 1, current + delta))]);
+  // n/p: jump to the next/previous file's first row within the single scroll.
+  if (!canvasRows.length) return;
+  const from = state.cursorRow ?? 0;
+  let target = -1;
+  if (delta > 0) {
+    for (let i = from + 1; i < canvasRows.length; i++) {
+      if (canvasRows[i].type === "file-header") { target = i; break; }
+    }
+  } else {
+    for (let i = from - 1; i >= 0; i--) {
+      if (canvasRows[i].type === "file-header") { target = i; break; }
+    }
+  }
+  if (target < 0) return;
+  state.cursorRow = target;
+  const firstLine = nearestDiffLineRowIndex(target + 1);
+  if (firstLine != null && canvasRows[firstLine].type === "diff-line") {
+    state.selected = { start: canvasRows[firstLine].data.flatIndex, end: canvasRows[firstLine].data.flatIndex };
+    state.inlineReviewOpen = false;
+  }
+  scrollCursorIntoView(target);
+  if (state.activeFile) {
+    writeStoredState({ scrollByFile: { ...(readStoredState().scrollByFile || {}), [state.activeFile.path]: scrollY } });
+  }
+  renderAll();
 }
 
 function hunkRows() {
