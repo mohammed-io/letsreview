@@ -335,6 +335,8 @@ textarea {
 
 .split > .diff-area {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .split > .review-panel {
@@ -1161,9 +1163,22 @@ kbd {
   flex-direction: column;
   flex: 0 0 300px;
   width: 300px;
+  min-width: 300px;
+  max-width: 340px;
   min-height: 0;
   border-right: 1px solid var(--line);
   background: #161b22;
+}
+
+#file-list {
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+#file-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #file-list {
