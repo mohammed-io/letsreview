@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { fileTypeIcon, statusColor, lineNumberOf } from "./rows.js";
 
 function severityChipsInline(counts) {

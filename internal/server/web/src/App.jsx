@@ -241,6 +241,10 @@ export default function App() {
 
   const setCursor = (i) => setCursorRow(Math.max(0, Math.min(rows.length - 1, i)));
 
+  // Functional update: rapid/synthetic keydowns must not regress to a stale
+  // closure value before React re-renders.
+  const moveCursor = (delta) => setCursorRow((c) => Math.max(0, Math.min(rows.length - 1, c + delta)));
+
   function jumpFile(delta) {
     let target = -1;
     if (delta > 0) {
@@ -396,11 +400,11 @@ export default function App() {
       if (key === "ArrowDown" || key === "ArrowUp") {
         event.preventDefault();
         if (shift) extendSelection(key === "ArrowDown" ? 1 : -1);
-        else setCursor(cursorRow + (key === "ArrowDown" ? 1 : -1));
+        else moveCursor(key === "ArrowDown" ? 1 : -1);
         return;
       }
-      if (lower === "j") { event.preventDefault(); setCursor(cursorRow + 1); return; }
-      if (lower === "k") { event.preventDefault(); setCursor(cursorRow - 1); return; }
+      if (lower === "j") { event.preventDefault(); moveCursor(1); return; }
+      if (lower === "k") { event.preventDefault(); moveCursor(-1); return; }
       if (lower === "n") { event.preventDefault(); jumpFile(1); return; }
       if (lower === "p") {
         event.preventDefault();
