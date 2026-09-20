@@ -32,32 +32,38 @@ GOCACHE=/private/tmp/letsreview-gocache go build -o letsreview .
 
 ## Web UI development (React SPA)
 
-The web UI is a vite + React SPA under `internal/server/web/`. The legacy
-vanilla UI (`web/legacy/`) is kept only until the React parity task lands.
+The web UI is a vite + React (TypeScript + Tailwind) SPA under
+`internal/server/web/`. It renders the change-stack review UI: overview page,
+per-layer diffs with sequence diagrams, security blast radius, and a per-file
+diff view.
 
 Production build (two steps — the Go binary embeds `web/dist`):
 
 ```sh
-cd internal/server/web && npm install && npm run build && cd ../..
+make web-build
 go build -o letsreview .
 ```
 
-Until `dist/index.html` exists, the server falls back to the embedded legacy
-UI. Re-run `npm run build` + `go build` whenever the SPA changes.
+Until `dist/index.html` exists, the server serves a small embedded placeholder
+page. Re-run `npm run build` + `go build` whenever the SPA changes.
 
 Development (two terminals, HMR):
 
 ```sh
-# terminal 1 — Go API + fixtures on :55492
+# terminal 1 — Go API on :55492
 ./letsreview /path/to/git/repo
 
-# terminal 2 — vite dev server on :5173, proxying /api and /fixtures to :55492
+# terminal 2 — vite dev server on :5173, proxying /api to :55492
 cd internal/server/web && npm run dev
 ```
 
-Open `http://localhost:5173/?mock=1` for the mock walkthrough (fixtures served
-from `web/fixtures/`, also proxied). Mock fixtures are regenerated with
-`GOCACHE=/private/tmp/letsreview-gocache go run ./scripts/genmock`.
+`LETSREVIEW_ADDR` overrides the proxy target when a second letsreview instance
+runs on another port (e.g. `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev`).
+
+When the API is unreachable, the SPA falls back to the bundled demo stack
+(`web/public/demo.json`) so pages still render for styling work. Regenerate it
+with `make demo-stack` (same Go builder the server uses; inputs are a unified
+diff plus `layers-output.json` / `findings-output.json`).
 
 ## Start UI
 
@@ -97,7 +103,71 @@ Available flags:
 -open
     Open the browser automatically. Opt-in; the default is silent
     (the URL is printed to stdout).
+
+-layers-json string
+    Layer grouping JSON (layers-output.json) from the review pipeline.
+    Groups the diff into capability layers with summaries. Without it, the
+    whole diff renders as a single "All changes" layer.
+
+-findings-json string
+    Findings JSON (findings-output.json) from the review pipeline. Adds
+    findings, sequence diagrams and the security blast-radius graph.
+
+-base string
+    Base ref or range to review (e.g. "main...HEAD") instead of the
+    working tree. Applies to the change stack and the live diff.
+
+-generate-layers
+    Before serving, generate the layer/findings JSON with the AI pipeline
+    (same as `letsreview layers`) and load the results. Slow — each pass
+    runs an agent; needs LAYER_BIN (default agy) on PATH.
 ```
+
+### `letsreview layers`
+
+Generates the capability-layer and findings JSON for a repo:
+
+```sh
+letsreview layers <repo> [--base main...HEAD] [-o dir] [--bin agy] [--model id]
+```
+
+- renders the repo's review diff (working tree incl. untracked files, or the
+  `--base` range) to a temp file
+- runs the layering pass, then the findings pass, through the configured
+  agent CLI (`LAYER_BIN`/`LAYER_MODEL` env, or `--bin`/`--model`; default
+  `agy` / `gemini-3.8-flash-low`)
+- validates both replies against the server's JSON schemas, then writes
+  `layers-output.json` + `findings-output.json` to `-o` (default
+  `~/.local/share/letsreview/layers/<projectID>` — outside the repo so the
+  artifacts never join their own diff)
+- prints the exact `letsreview <repo> --layers-json … --findings-json …`
+  command to serve the result
+
+The agent calls send the diff to your configured AI provider — nothing is
+uploaded by letsreview itself, and no generation runs unless you ask for it.
+
+### `letsreview findings`
+
+Reads the AI findings back for a repo from the running server:
+
+```sh
+letsreview findings <repo> [--severity critical,major] [--json] [-a addr]
+```
+
+Prints each finding as `[SEVERITY] file:line  ID — title` with detail,
+status, labels and layer, ordered by severity. `--json` emits the raw array
+(for agents); `--severity` filters (comma-separated).
+
+### `letsreview comments`
+
+Reads the human reviewer's comments from the project's latest review session:
+
+```sh
+letsreview comments <repo> [--json] [-a addr]
+```
+
+Prints each comment with its resolved state and file:line anchor — the same
+unresolved set an agent receives on submit review.
 
 Examples:
 
@@ -129,24 +199,59 @@ Project IDs are MD5 hashes of absolute repo paths.
 
 ## Live Mode
 
-Live mode is default UI mode.
+The web UI always renders the current review scope (working tree vs `HEAD`, or
+the `--base` range when given) as a change stack: an overview page with stat
+cards and layer summaries, one page per layer with split diffs, and a security
+blast-radius graph.
 
 It calls:
 
 ```txt
-GET /api/live
-GET /api/projects/{projectID}/live
+GET /api/change-stack/overview            (default project)
+GET /api/projects/{projectID}/change-stack/overview
+GET /api/projects/{projectID}/change-stack/revision
+GET /api/projects/{projectID}/change-stack/layers/{layerID}
 ```
 
 Behavior:
 
-- shows working tree vs `HEAD`
-- refreshes every 2 seconds
-- uses default 3 context lines
-- keeps active file/scroll in browser `sessionStorage`
-- can mark files as viewed
+- the overview loads once per project; per-layer diffs fetch lazily
+- the UI polls the revision every 2 seconds; on change it reloads the stack
+  and invalidates cached layers
+- with `--layers-json`, files group into capability layers; without it, the
+  whole diff renders as a single "All changes" layer
+- files touched by the diff but absent from the layers JSON gather into an
+  "Additional changes" layer; files listed in the JSON but no longer changed
+  are dropped
+- working-tree mode also reviews untracked (never `git add`ed) files as new
+  files, so agent-written code is reviewable before any commit; binary files,
+  gitignored paths, symlinks, files over 1 MiB, and more than 500 untracked
+  files are skipped
+- browser-only state (viewed files, sidebar, drafts) is in memory per tab —
+  refreshing the page resets it
 
-Live mode is best for active work while files keep changing.
+## Review Delivery Adapters
+
+Submitted reviews always land in the server's in-memory session store — the
+local adapter that `letsreview comments` and the MCP agent read. Additional
+delivery targets plug in through the `ReviewSink` interface
+(`internal/server/review_sink.go`): `GitHubReviewSink` is the reserved seam
+for posting comments directly onto a GitHub pull request; until implemented
+it reports a clear error instead of dropping reviews, and sink failures never
+fail the reviewer's submit.
+
+## Review Findings
+
+With `--findings-json`, each finding (id, severity, file, line) renders
+inline in the diff under the exact line it reports, styled as a reviewer-bot
+comment with severity color (critical red, major orange, minor yellow,
+trivial gray), labels, and status. Findings whose line is context, collapsed,
+or truncated render once at the top of the file card. File headers show a
+findings-count chip; the overview Summary card lists all findings and each
+one links to its file inside the layer that contains it.
+
+Without a findings JSON, findings rollups show zero and the copy explains how
+to provide one.
 
 ## Sessions Mode
 
@@ -156,7 +261,8 @@ Supported diff types:
 
 - `working`: working tree vs `HEAD`
 - `staged`: staged changes
-- `refs`: two refs, needs `baseRef` and `headRef`
+- `refs`: base ref plus optional head ref; the base alone may be a range such
+  as `main...HEAD` (merge-base diff)
 
 Create session through UI or API:
 
@@ -179,57 +285,58 @@ Session diffs are snapshots. If files change later, create a new session.
 
 ## Diff Rendering
 
-Diff lines render on `<canvas id="diff-canvas">`.
+Diffs render as DOM split rows (old pane | new pane) inside file cards.
 
-Why:
+- unchanged runs longer than 8 lines collapse behind an "N unmodified lines"
+  bar
+- very large files truncate at 900 changed rows per file
+- syntax highlighting is lightweight token coloring in the browser; it is not
+  language-server semantic highlighting
+- a minimap on the right edge of the layer page tracks position and marks
+  changed regions
 
-- large diffs stay fast
-- scrolling avoids huge DOM row count
-- row highlights, comment markers, explanation markers draw cheaply
+## Web UI Routes
 
-Line syntax highlighting is lightweight token coloring in browser JavaScript. It is not language-server semantic highlighting.
+Hash routes carry the project ID so a review URL is shareable:
+
+```txt
+#/project/<projectID>/overview
+#/project/<projectID>/blast-radius
+#/project/<projectID>/layers/<n>                 (files view, all files)
+#/project/<projectID>/layers/<n>?view=diagrams   (sequence diagrams)
+#/project/<projectID>/layers/<n>?view=files&file=<path>   (file tree + one diff)
+```
+
+Project-less forms (`#/overview`, `#/layers/1`) resolve to the default
+project; the URL upgrades to the project-scoped form once the project is
+known. The URL the CLI prints (`?project=<id>`) opens the same place.
 
 ## Keyboard Navigation
 
-In review mode (session active):
-
-- `j` / `k` — move selection down/up
-- `Shift+j` / `Shift+k` — extend selection down/up (multi-line)
-- `Tab` — toggle focus between diff and comment queue
-- `Space` — open inline review for selection
-- `i` — open inline review and focus input
-- `n` / `p` — next/previous file
-- `v` — toggle viewed status on current file
-- `f` — focus file list
-- `?` — show keyboard shortcuts
-- `Escape` — close modals / blur input
-- `Cmd+Enter` / `Ctrl+Enter` — save feedback (in input) or submit review
-- Number prefix before motion (e.g. `3j` moves 3 lines)
+- `Cmd+K` / `Ctrl+K` — open the search modal (layers, files, findings)
+- `Enter` — jump to the selected search result
+- `Escape` — close the search modal or comment composer
+- `Cmd+Enter` / `Ctrl+Enter` — save the comment in the composer
 
 ## Selecting Lines
 
-In canvas:
-
-- click row to select single line
-- drag to select range
-- mouse wheel scrolls diff
-- selecting opens inline review box when session is available
-
-In Live mode, selecting/commenting auto-creates a working-tree review session if needed. Comments attach to session snapshot.
+Click any added or deleted line to open the comment composer anchored to that
+line. The comment icon in a file header opens a file-level composer. Added
+lines anchor to new-file line numbers, deletions to old-file numbers.
 
 ## Comments
 
-Selected lines can receive comments.
+Lines can receive comments through the inline composer.
 
 Comment behavior:
 
-- `Save feedback` stores comment on active session
-- `Cmd+Enter` on macOS saves
-- `Ctrl+Enter` elsewhere saves
-- comments can be deleted
-- comments can be resolved by AI agent (marked with green badge, dimmed)
-- file comment count appears beside filename
-- `Comments` button opens file comment modal
+- clicking an added/deleted line opens the composer under that line
+- the comment icon in the file header opens a file-level composer
+- `Cmd+Enter` on macOS saves, `Ctrl+Enter` elsewhere
+- `Escape` closes the composer without saving
+- comments can be resolved from the diff (`Resolve` on the comment block) or
+  by the AI agent; resolved comments show a green `Resolved ✓` badge
+- the header shows the unresolved count for the active review
 
 API:
 
@@ -267,10 +374,10 @@ The `id` field lets agents call `resolve_feedback` after processing each comment
 
 Behavior:
 
-- requires at least one unresolved comment
-- asks for browser confirmation
-- publishes `review_submitted` event
+- submitting with zero unresolved comments is allowed (the agent receives an
+  empty comment list), though there is nothing to act on
 - only unresolved comments are included (resolved comments are excluded)
+- publishes `review_submitted` event
 - each submit creates a new event; agent picks up all via `get_pending_events`
 - comments remain editable after submit; reviewer can add more and submit again
 
@@ -290,48 +397,25 @@ Submitted review includes:
 - touched files
 - summary
 
-## Clear Session
-
-`Clear session` clears browser-side state for current project, then reloads page.
-
-It removes browser `sessionStorage` entries for:
-
-- active session
-- active file
-- scroll position
-- drafts
-- viewed state
-
-Current UI implementation reloads page after clear.
-
 ## Explain Selection
 
-`Explain selection` sends selected range to server.
-
-API:
+Explanation requests are an API/MCP surface; the current web UI does not
+create them (comments + submit cover the human-to-agent loop). Agents and
+scripts can still use the endpoints:
 
 ```txt
 POST /api/sessions/{id}/explain
-GET /api/sessions/{id}/explanation-requests
-GET /api/sessions/{id}/explanations
+GET  /api/sessions/{id}/explanation-requests
+GET  /api/sessions/{id}/explanations
 POST /api/sessions/{id}/explanations
 ```
 
-Current behavior:
+Flow:
 
-- server returns local summary immediately
-- server stores explanation request
-- UI polls explanations every 3 seconds
-- MCP agent can read requests and submit explanation
-- explanation marker appears on canvas when received
-
-This creates human-to-agent loop:
-
-1. Human selects lines.
-2. Human clicks `Explain selection`.
-3. Agent sees request via MCP.
-4. Agent submits explanation.
-5. Browser shows explanation inline/marker.
+1. A client posts an explain request for a line range.
+2. Agent sees the request via MCP (`explanation_requested` event).
+3. Agent submits an explanation (`submit_explanation`).
+4. The explanation is stored on the session and surfaced in events.
 
 ## MCP Server
 
@@ -543,6 +627,24 @@ Recommended agent flow:
 
 ## HTTP API Summary
 
+Change-stack endpoints (what the web UI uses):
+
+```txt
+GET /api/change-stack/overview                     (default project)
+GET /api/projects/{projectID}/change-stack/overview
+GET /api/projects/{projectID}/change-stack/revision
+GET /api/projects/{projectID}/change-stack/layers/{layerID}
+GET /demo.json                                     (bundled demo stack for static preview)
+```
+
+`overview` returns the whole stack view model: PR card, stats, summary,
+findings, pre-merge checks, security review, and summarized layers (sections
+dropped). `layers/{layerID}` returns one layer with full diff sections.
+`revision` returns a cheap revision key used for 2s polling. Layer grouping
+(`--layers-json`), findings/diagrams/blast radius (`--findings-json`), and
+the review scope (`--base`, default working tree) are set from the CLI flags
+of the owning server process.
+
 Legacy/default-project routes:
 
 ```txt
@@ -603,18 +705,13 @@ Server state is in memory:
 - review events (explanation_requested, explanation_submitted, review_submitted)
 - explanations
 - explanation requests
+- change-stack build cache (keyed by git revision, invalidated on change)
 
-Browser state is in `sessionStorage` per project:
-
-- active session
-- active file
-- scroll position
-- drafts
-- viewed files
+Browser state (viewed files, UI selections, composer drafts) is in memory per
+tab; refreshing the page resets it. The hash route (project + layer + file)
+is the shareable part of the URL.
 
 Restarting server loses in-memory state.
-
-Refreshing page keeps browser state and reloads server state if server is still running.
 
 ## Static Assets
 
@@ -687,9 +784,11 @@ If this fails, fix repo outside `letsreview`.
 
 Check current mode:
 
-- Live: needs working tree changes vs `HEAD`.
-- Staged: needs staged changes.
-- Refs: both refs must exist and differ.
+- Working tree (default): needs working tree changes vs `HEAD`.
+- `--base` range (e.g. `main...HEAD`): the range must exist and differ — a
+  clean working tree is fine, the diff comes from the refs.
+- Staged (sessions API): needs staged changes.
+- Refs (sessions API): both refs must exist and differ.
 
 ### Comments missing after restart
 

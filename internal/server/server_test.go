@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,18 +33,19 @@ func TestWebUIIncludesReviewCockpit(t *testing.T) {
 	}
 	body := rec.Body.String()
 	// The server serves the built React SPA when dist/index.html exists and
-	// the legacy embedded UI otherwise; both shells expose the review space.
-	spa := strings.Contains(body, `id="root"`) && strings.Contains(body, "mock-session.js")
-	legacy := strings.Contains(body, "Review cockpit") && strings.Contains(body, "review-comment-list")
-	if !spa && !legacy {
-		t.Fatalf("expected SPA shell or legacy review cockpit in web UI")
+	// the embedded placeholder shell otherwise; both identify as letsreview.
+	spa := strings.Contains(body, `id="root"`)
+	placeholder := strings.Contains(body, "make web-build")
+	if !spa && !placeholder {
+		t.Fatalf("expected SPA shell or placeholder shell in web UI")
 	}
 
-	fixtures := httptest.NewRequest(http.MethodGet, "/fixtures/walkthrough.json", nil)
-	frec := httptest.NewRecorder()
-	app.Handler().ServeHTTP(frec, fixtures)
-	if frec.Code != http.StatusOK {
-		t.Fatalf("expected walkthrough fixture to be served, got %d", frec.Code)
+	// The offline demo stack ships in the binary for UI preview.
+	demo := httptest.NewRequest(http.MethodGet, "/demo.json", nil)
+	drec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(drec, demo)
+	if drec.Code != http.StatusOK {
+		t.Fatalf("expected demo stack to be served, got %d", drec.Code)
 	}
 }
 
@@ -175,7 +178,6 @@ func TestSubmitReviewStoresComments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-
 	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
 	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
@@ -348,27 +350,30 @@ func TestWebUIStaticAssetsResolve(t *testing.T) {
 	}
 	html := string(body)
 
-	// Every script/stylesheet the served shell references must resolve.
-	re := regexp.MustCompile(`(?:src|href)="(/[^"/][^"]*)"`)
-	matches := re.FindAllStringSubmatch(html, -1)
-	if len(matches) == 0 {
-		t.Fatalf("expected static UI to reference at least one asset")
-	}
-	for _, match := range matches {
-		assetReq := httptest.NewRequest(http.MethodGet, match[1], nil)
-		assetRec := httptest.NewRecorder()
-		app.Handler().ServeHTTP(assetRec, assetReq)
-		if assetRec.Code != http.StatusOK {
-			t.Fatalf("asset %s returned %d", match[1], assetRec.Code)
+	// Every script/stylesheet the served shell references must resolve. The
+	// placeholder shell (pre-build) references no assets and is asserted by
+	// its marker instead.
+	if !strings.Contains(html, "make web-build") {
+		re := regexp.MustCompile(`(?:src|href)="(/[^"/][^"]*)"`)
+		matches := re.FindAllStringSubmatch(html, -1)
+		if len(matches) == 0 {
+			t.Fatalf("expected static UI to reference at least one asset")
+		}
+		for _, match := range matches {
+			assetReq := httptest.NewRequest(http.MethodGet, match[1], nil)
+			assetRec := httptest.NewRecorder()
+			app.Handler().ServeHTTP(assetRec, assetReq)
+			if assetRec.Code != http.StatusOK {
+				t.Fatalf("asset %s returned %d", match[1], assetRec.Code)
+			}
 		}
 	}
 
-	// In legacy-fallback mode the canvas renderer must still be present; the
-	// React shell replaces it once dist is built (AGENTS.md supersedes the
-	// canvas rule), so only the bundle reference is asserted in SPA mode.
+	// In SPA mode only the bundle reference is asserted; the placeholder shell
+	// (pre-build) is asserted above.
 	spaMode := strings.Contains(html, "/assets/index-")
-	if !spaMode && !strings.Contains(html, `<canvas id="diff-canvas"`) {
-		t.Fatalf("expected canvas diff renderer in legacy static UI")
+	if !spaMode && !strings.Contains(html, "letsreview") {
+		t.Fatalf("expected placeholder shell to identify as letsreview")
 	}
 }
 
@@ -659,4 +664,54 @@ func getJSON[T any](t *testing.T, handler http.Handler, path string) T {
 		t.Fatalf("decode response: %v", err)
 	}
 	return value
+}
+
+func TestSubmitReviewDeliversToSinks(t *testing.T) {
+	repo := makeRepo(t)
+
+	var delivered []SubmittedReview
+	recording := sinkFunc(func(_ context.Context, projectID string, review SubmittedReview) error {
+		delivered = append(delivered, review)
+		return nil
+	})
+	failing := sinkFunc(func(_ context.Context, _ string, _ SubmittedReview) error {
+		return errors.New("github not implemented")
+	})
+
+	app, err := New(repo, WithReviewSink(recording), WithReviewSink(failing))
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
+	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+		"filePath":  "main.go",
+		"startLine": 2,
+		"endLine":   2,
+		"body":      "Ship it.",
+	})
+
+	submitReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+session.ID+"/submit-review", nil)
+	submitRec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(submitRec, submitReq)
+	if submitRec.Code != http.StatusOK {
+		t.Fatalf("submit returned %d: %s", submitRec.Code, submitRec.Body.String())
+	}
+
+	if len(delivered) != 1 {
+		t.Fatalf("expected recording sink to receive 1 review, got %d", len(delivered))
+	}
+	if len(delivered[0].Comments) != 1 || delivered[0].Comments[0].Body != "Ship it." {
+		t.Fatalf("expected the unresolved comment in the delivered review, got %+v", delivered[0])
+	}
+	// The failing sink must not fail the reviewer's submit.
+	if submitRec.Code != http.StatusOK {
+		t.Fatalf("sink failure should not fail submit: %d", submitRec.Code)
+	}
+}
+
+type sinkFunc func(ctx context.Context, projectID string, review SubmittedReview) error
+
+func (f sinkFunc) PublishReview(ctx context.Context, projectID string, review SubmittedReview) error {
+	return f(ctx, projectID, review)
 }

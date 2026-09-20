@@ -31,21 +31,21 @@ type subscription struct {
 }
 
 type subscriptionFilters struct {
-	reviewEvents          bool
-	explanationRequests   bool
-	allSessions           bool
-	sessionIDs            map[string]bool
+	reviewEvents        bool
+	explanationRequests bool
+	allSessions         bool
+	sessionIDs          map[string]bool
 }
 
 type MCPServer struct {
-	store        *server.Store
-	httpServer   *server.Server
-	addr         string
-	mu           sync.Mutex
-	started      bool
-	subMu        sync.RWMutex
+	store         *server.Store
+	httpServer    *server.Server
+	addr          string
+	mu            sync.Mutex
+	started       bool
+	subMu         sync.RWMutex
 	subscriptions map[string]*subscription
-	writeNotify  func(json.RawMessage)
+	writeNotify   func(json.RawMessage)
 }
 
 func NewMCPServer(addr string) *MCPServer {
@@ -239,8 +239,8 @@ func (m *MCPServer) handleToolsList(req jsonRPCRequest) *jsonRPCResponse {
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"sessionId":  map[string]any{"type": "string", "description": "Session ID"},
-							"commentId":  map[string]any{"type": "string", "description": "The ID of the comment/feedback to resolve. Use the id field from the comment object."},
+							"sessionId": map[string]any{"type": "string", "description": "Session ID"},
+							"commentId": map[string]any{"type": "string", "description": "The ID of the comment/feedback to resolve. Use the id field from the comment object."},
 						},
 						"required": []string{"sessionId", "commentId"},
 					},
@@ -683,10 +683,10 @@ func (m *MCPServer) toolGetPendingEvents(raw json.RawMessage) (any, error) {
 	}
 
 	return map[string]any{
-		"sessionId":  args.SessionID,
-		"events":     events,
-		"count":      len(events),
-		"lastSeq":    lastSeq,
+		"sessionId": args.SessionID,
+		"events":    events,
+		"count":     len(events),
+		"lastSeq":   lastSeq,
 	}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,5 +264,122 @@ func TestStopServerCleansStalePID(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("stale pid file should be removed")
+	}
+}
+
+func TestRunFindingsPrintsSeverityAndFilters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/change-stack/overview") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"findings":[
+			{"id":"F1","severity":"major","file":"src/a.ts","line":22,"title":"missing check","detail":"d1","status":"Observed","labels":["Correctness"],"layerId":5},
+			{"id":"F2","severity":"minor","file":"src/b.ts","line":8,"title":"nit","detail":"d2","status":"Informational","labels":[],"layerId":6},
+			{"id":"F3","severity":"critical","file":"src/c.ts","line":3,"title":"authz gap","detail":"d3","status":"Needs author action","labels":["Security"],"layerId":7}
+		]}`)
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	absRepo, _ := filepath.Abs(repo)
+	if err := runFindings(context.Background(), &out, addr, absRepo, "", false); err != nil {
+		t.Fatal(err)
+	}
+	human := out.String()
+	if !strings.Contains(human, "3 findings, 1 critical, 1 major, 1 minor") {
+		t.Fatalf("unexpected summary: %s", human)
+	}
+	if strings.Index(human, "[CRITICAL]") > strings.Index(human, "[MINOR]") {
+		t.Fatalf("expected severity-ordered output:\n%s", human)
+	}
+	if !strings.Contains(human, "src/a.ts:22  F1 — missing check") {
+		t.Fatalf("expected finding line, got:\n%s", human)
+	}
+
+	// severity filter keeps only matching findings
+	out.Reset()
+	if err := runFindings(context.Background(), &out, addr, absRepo, "critical,major", false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "2 findings, 1 critical, 1 major") || strings.Contains(out.String(), "nit") {
+		t.Fatalf("severity filter failed:\n%s", out.String())
+	}
+
+	// json output is a filtered array
+	out.Reset()
+	if err := runFindings(context.Background(), &out, addr, absRepo, "major", true); err != nil {
+		t.Fatal(err)
+	}
+	var parsed []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("json output: %v\n%s", err, out.String())
+	}
+	if len(parsed) != 1 || parsed[0]["id"] != "F1" {
+		t.Fatalf("unexpected json findings: %s", out.String())
+	}
+}
+
+func TestRunCommentsPrintsSessionAndStates(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/sessions"):
+			fmt.Fprint(w, `[{"id":"s1","title":"review","createdAt":"2026-09-20T10:00:00Z"},
+				{"id":"s2","title":"review","createdAt":"2026-09-20T11:00:00Z"}]`)
+		case strings.Contains(r.URL.Path, "/sessions/s2/agent-payload"):
+			fmt.Fprint(w, `{"sessionId":"s2","comments":[
+				{"id":"c1","filePath":"main.go","startLine":12,"endLine":14,"body":"Rename this.","resolved":false},
+				{"id":"c2","filePath":"main.go","startLine":3,"endLine":3,"body":"Done.","resolved":true}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	absRepo, _ := filepath.Abs(repo)
+	if err := runComments(context.Background(), &out, addr, absRepo, false); err != nil {
+		t.Fatal(err)
+	}
+	human := out.String()
+	if !strings.Contains(human, "session s2: 2 comments, 1 unresolved") {
+		t.Fatalf("unexpected summary (want latest session s2):\n%s", human)
+	}
+	if !strings.Contains(human, "#c1 [open] main.go:12-14") || !strings.Contains(human, "Rename this.") {
+		t.Fatalf("unexpected comment block:\n%s", human)
+	}
+	if !strings.Contains(human, "#c2 [resolved]") {
+		t.Fatalf("expected resolved marker:\n%s", human)
+	}
+
+	// json output round-trips the payload
+	out.Reset()
+	if err := runComments(context.Background(), &out, addr, absRepo, true); err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		SessionID string `json:"sessionId"`
+		Comments  []struct {
+			ID string `json:"id"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("json output: %v\n%s", err, out.String())
+	}
+	if parsed.SessionID != "s2" || len(parsed.Comments) != 2 {
+		t.Fatalf("unexpected json payload: %s", out.String())
 	}
 }

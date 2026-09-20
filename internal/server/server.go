@@ -24,24 +24,35 @@ import (
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 )
 
-// all: is required so the committed dist/.gitkeep placeholder keeps the
-// web/dist directory embeddable before the first `npm run build`.
-//
-//go:embed all:web
-var webFS embed.FS
-
-// distFS holds the built React SPA (web/dist). The directory is committed with
-// a .gitkeep placeholder so the embed pattern always matches; `npm run build`
-// fills it and the next `go build` embeds the real bundle.
+// The committed placeholder keeps the server bootable before the first
+// `npm run build`; `npm run build` fills web/dist and the next `go build`
+// embeds the real SPA bundle.
 //
 //go:embed all:web/dist
 var distFS embed.FS
+
+// publicFS carries files that must exist in the binary even before the web
+// bundle is built: the offline demo stack and the placeholder shell.
+//
+//go:embed all:web/public
+var publicFS embed.FS
 
 type Server struct {
 	defaultProjectID string
 	mux              *http.ServeMux
 	store            *Store
 	static           fs.FS
+
+	// change-stack config + revision-keyed build cache
+	layersJSONPath   string
+	findingsJSONPath string
+	baseRef          string
+	stackMu          sync.Mutex
+	stackBuildMu     sync.Mutex
+	stackCache       map[string]*stackCacheEntry
+	// reviewSinks receive submitted reviews (local store is implicit; see
+	// ReviewSink).
+	reviewSinks []ReviewSink
 }
 
 type Store struct {
@@ -316,7 +327,7 @@ func (s *Store) ResolveFeedback(projectID, sessionID, feedbackID string) bool {
 	return false
 }
 
-func New(repoPath string) (*Server, error) {
+func New(repoPath string, opts ...Option) (*Server, error) {
 	static, err := webStaticFS()
 	if err != nil {
 		return nil, err
@@ -329,13 +340,22 @@ func New(repoPath string) (*Server, error) {
 
 	store := NewStore()
 	store.Projects[project.ID] = &project
-	server := &Server{defaultProjectID: project.ID, mux: http.NewServeMux(), store: store, static: static}
+	server := &Server{
+		defaultProjectID: project.ID,
+		mux:              http.NewServeMux(),
+		store:            store,
+		static:           static,
+		stackCache:       map[string]*stackCacheEntry{},
+	}
+	for _, opt := range opts {
+		opt(server)
+	}
 	server.routes()
 	return server, nil
 }
 
 func NewWithStore(store *Store, static fs.FS) *Server {
-	s := &Server{mux: http.NewServeMux(), store: store, static: static}
+	s := &Server{mux: http.NewServeMux(), store: store, static: static, stackCache: map[string]*stackCacheEntry{}}
 	if len(store.Projects) > 0 {
 		for id := range store.Projects {
 			s.defaultProjectID = id
@@ -422,9 +442,27 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{id}/explanations", s.listExplanations)
 	s.mux.HandleFunc("GET /api/sessions/{id}/explanation-requests", s.listExplanationRequests)
 
-	// Mock fixtures stay served from the embedded web tree (also proxied by
-	// the vite dev server); the SPA is served from the embedded dist build.
-	s.mux.Handle("GET /fixtures/", http.StripPrefix("/fixtures", http.FileServer(http.FS(mustSub(webFS, "web/fixtures")))))
+	// Change-stack view model for the web UI (default + project-scoped).
+	s.mux.HandleFunc("GET /api/change-stack/overview", s.stackOverview)
+	s.mux.HandleFunc("GET /api/change-stack/revision", s.stackRevision)
+	s.mux.HandleFunc("GET /api/change-stack/layers/{id}", s.stackLayer)
+	s.mux.HandleFunc("GET /api/change-stack/blast", s.stackBlast)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/overview", s.projectStackOverview)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/revision", s.projectStackRevision)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/layers/{id}", s.projectStackLayer)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/blast", s.projectStackBlast)
+
+	// The offline demo stack ships in the binary so the UI can preview
+	// without a built bundle; the SPA is served from the embedded dist build.
+	s.mux.HandleFunc("GET /demo.json", func(w http.ResponseWriter, r *http.Request) {
+		demo, err := fs.ReadFile(publicFS, "web/public/demo.json")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(demo)
+	})
 	s.mux.Handle("/", s.spaHandler())
 }
 
@@ -437,7 +475,9 @@ func webStaticFS() (fs.FS, error) {
 	if root != "" {
 		return os.DirFS(root), nil
 	}
-	return fs.Sub(webFS, "web")
+	// Without WEB_UI_ROOT the embedded placeholder shell is the static root;
+	// the built SPA (web/dist) takes precedence in the SPA handler.
+	return fs.Sub(publicFS, "web/public")
 }
 
 func mustSub(fsys embed.FS, dir string) fs.FS {
@@ -450,7 +490,7 @@ func mustSub(fsys embed.FS, dir string) fs.FS {
 
 // spaHandler serves the built React SPA from the embedded dist bundle with
 // index.html fallback for client-side routes. Until `npm run build` has
-// produced a dist/index.html it falls back to the legacy embedded UI so the
+// produced a dist/index.html it serves the embedded placeholder shell so the
 // binary always boots.
 func (s *Server) spaHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -463,7 +503,14 @@ func (s *Server) spaHandler() http.Handler {
 			}
 		}
 		if _, err := fs.Stat(distFS, "web/dist/index.html"); err != nil {
-			http.FileServer(http.FS(s.static)).ServeHTTP(w, r)
+			placeholder, perr := fs.ReadFile(publicFS, "web/public/index.html")
+			if perr != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(placeholder)
 			return
 		}
 		dist := mustSub(distFS, "web/dist")
@@ -472,6 +519,11 @@ func (s *Server) spaHandler() http.Handler {
 			name = "index.html"
 		}
 		if _, err := fs.Stat(dist, name); err == nil {
+			if name == "index.html" {
+				// The shell references content-hashed assets; always revalidate
+				// it so a rebuilt binary is picked up without a hard refresh.
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			http.FileServer(http.FS(dist)).ServeHTTP(w, r)
 			return
 		}
@@ -485,6 +537,7 @@ func (s *Server) spaHandler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(index)
 	})
 }
@@ -550,11 +603,9 @@ func (s *Server) liveDiffFor(w http.ResponseWriter, r *http.Request, projectID s
 		writeError(w, http.StatusNotFound, errors.New("project session not found"))
 		return
 	}
-	req := gitdiff.Request{
-		RepoPath:     project.RepoPath,
-		Mode:         gitdiff.ModeWorking,
-		ContextLines: contextLinesFromQuery(r),
-	}
+	req := s.diffRequest()
+	req.RepoPath = project.RepoPath
+	req.ContextLines = contextLinesFromQuery(r)
 
 	files, err := gitdiff.Load(r.Context(), req)
 	if err != nil {
@@ -563,7 +614,7 @@ func (s *Server) liveDiffFor(w http.ResponseWriter, r *http.Request, projectID s
 	}
 
 	result := map[string]any{
-		"title":   "Working tree vs HEAD",
+		"title":   titleFor(req),
 		"files":   files,
 		"summary": gitdiff.Summary(files),
 		"stats":   stats(files),
@@ -964,6 +1015,14 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 		SessionID: session.ID,
 		Review:    &review,
 	})
+	// Auxiliary sinks (e.g. GitHub PR comments) get the review too; the
+	// local store already holds it, so sink failures must not fail the
+	// reviewer's submit.
+	for _, sink := range s.reviewSinks {
+		if err := sink.PublishReview(r.Context(), projectID, review); err != nil {
+			fmt.Fprintf(os.Stderr, "letsreview: review sink: %v\n", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "submitted", "sessionId": session.ID, "commentCount": len(comments)})
 }
 
@@ -1146,7 +1205,7 @@ func titleFor(req gitdiff.Request) string {
 	case gitdiff.ModeStaged:
 		return "Staged changes"
 	case gitdiff.ModeRefs:
-		return req.BaseRef + "..." + req.HeadRef
+		return "Branch diff " + req.BaseRef
 	default:
 		return "Working tree vs HEAD"
 	}

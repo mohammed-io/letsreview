@@ -1,12 +1,12 @@
 # letsreview
 
-AI agents write hundreds of lines per commit. `letsreview` gives you a fast, local web UI to review all of it and send feedback straight back to your agent — no pull requests, no manual change referencing. Vim-style keyboard controls (`j`/`k` to navigate, `Shift+j`/`Shift+k` to extend selection) so you never have to reach for the mouse.
+AI agents write hundreds of lines per commit. `letsreview` gives you a fast, local web UI to review all of it — your diff grouped into capability layers, review findings pinned to the exact lines they report, and one-click submission back to your agent. No pull requests, no manual change referencing.
 
 ![letsreview screenshot](./screenshot.png)
 
 **The problem:** Your agent just rewrote half the codebase. You could make a branch, open a pull request, and review it there. But that flow was built for humans collaborating asynchronously, not for reviewing your own agent's work in real time.
 
-**The fix:** Start a review session from your terminal (or let your agent start it). Review the diff in your browser. Leave line comments. Hit submit. Your agent gets the feedback and keeps going.
+**The fix:** Start a review session from your terminal (or let your agent start it). Review the layered diff in your browser. Leave line comments, resolve them as the agent fixes things, hit submit. Your agent gets the feedback and keeps going.
 
 ## Philosophy
 
@@ -36,7 +36,21 @@ The binary goes into `$GOPATH/bin` (usually `$HOME/go/bin`). Add it to your `PAT
 letsreview /path/to/repo
 ```
 
-Opens a browser showing your working tree diff. Click lines, write comments, submit. Your agent picks up the feedback through MCP.
+Opens a browser showing your working tree diff as a change stack — overview, per-layer diffs, blast radius. Click lines, write comments, submit. Your agent picks up the feedback through MCP.
+
+Review a branch instead of the working tree, with AI-generated layers and findings:
+
+```sh
+letsreview layers /path/to/repo --base main...HEAD   # generate layers-output.json + findings-output.json
+letsreview /path/to/repo --layers-json layers-output.json --findings-json findings-output.json
+```
+
+Read the findings and the reviewer's comments back from a running server:
+
+```sh
+letsreview findings /path/to/repo --severity critical,major
+letsreview comments /path/to/repo --json
+```
 
 You can also let the agent kick things off — it calls `request_code_review`, your browser opens, and it waits for your review.
 
@@ -74,8 +88,12 @@ letsreview <repo>
 ```
 
 ```
--addr string   listen address (default "127.0.0.1:55492")
--open          open browser automatically (opt-in; default silent)
+-addr string            listen address (default "127.0.0.1:55492")
+-open                   open browser automatically (opt-in; default silent)
+-layers-json string     layer grouping JSON — groups the diff into capability layers
+-findings-json string   findings JSON — inline findings, diagrams, blast radius
+-base string            base ref or range to review (e.g. main...HEAD) instead of the working tree
+-generate-layers        generate the JSONs with the AI pipeline at startup before serving
 ```
 
 A repo path is required. Running without arguments shows help.
@@ -84,16 +102,11 @@ A repo path is required. Running without arguments shows help.
 
 The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI.
 
-### Keyboard shortcuts
+### In the UI
 
-| Key | Action |
-|-----|--------|
-| `j` / `k` | Move selection |
-| `Shift+j` / `Shift+k` | Extend selection (multi-line) |
-| `Space` | Open inline review |
-| `n` / `p` | Next / previous file |
-| `v` | Toggle file viewed |
-| `Cmd+Enter` | Save feedback or submit review |
+- `Cmd+K` / `Ctrl+K` — search layers, files, findings
+- click an added/deleted line — comment on it (`Cmd+Enter` saves)
+- `Escape` — close composer or search
 
 ## MCP tools
 
@@ -174,8 +187,9 @@ Everything runs locally over stdio. No API keys, no cloud.
 ## Development
 
 ```sh
-make build    # build binary
-make test     # run tests
-make vet      # run go vet
-make clean    # remove binary
+make web-build # build the web UI (embedded into the binary)
+make build     # build binary
+make test      # run tests
+make vet       # run go vet
+make clean     # remove binary
 ```

@@ -3,3 +3,9 @@ dist/
 coverage.out
 .kilo
 .opencode
+.DS_Store
+coderabit-change-stack-ui-clone/
+diff-example
+diff-example2
+agent-work/shots/
+internal/server/web/tsconfig.tsbuildinfo

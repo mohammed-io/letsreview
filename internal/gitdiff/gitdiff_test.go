@@ -1,6 +1,10 @@
 package gitdiff
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -99,4 +103,105 @@ func contains(values []string, expected string) bool {
 		}
 	}
 	return false
+}
+
+func TestRawWorkingModeIncludesUntrackedFiles(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skip.bin"), []byte("bin\x00ary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ignored.log"), []byte("nope\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := Raw(context.Background(), Request{RepoPath: dir, Mode: ModeWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := ParseUnified(raw)
+
+	byPath := map[string]File{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+
+	added, ok := byPath["new.txt"]
+	if !ok || added.Status != "added" || added.Additions != 2 {
+		t.Fatalf("expected untracked new.txt as added file with +2, got %#v", added)
+	}
+	if _, ok := byPath["skip.bin"]; ok {
+		t.Fatal("binary untracked file should be skipped")
+	}
+	if _, ok := byPath["ignored.log"]; ok {
+		t.Fatal("gitignored file should be skipped")
+	}
+	if _, ok := byPath[".gitignore"]; ok {
+		t.Fatal("committed .gitignore is unchanged and should not appear")
+	}
+}
+
+func TestRawWorkingModeSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+
+	// An untracked symlink pointing at a "secret" outside the repo must not
+	// be followed into the diff.
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secret, []byte("topsecret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "evil")); err != nil {
+		t.Skipf("cannot create symlinks here: %v", err)
+	}
+
+	raw, err := Raw(context.Background(), Request{RepoPath: dir, Mode: ModeWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "topsecret") {
+		t.Fatal("symlinked file contents leaked into the diff")
+	}
+	for _, f := range ParseUnified(raw) {
+		if f.Path == "evil" {
+			t.Fatal("untracked symlink should be skipped, not rendered")
+		}
+	}
 }

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,24 +55,121 @@ type Line struct {
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
 func Load(ctx context.Context, req Request) ([]File, error) {
-	repo, err := filepath.Abs(req.RepoPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve repo path: %w", err)
-	}
-	if err := ensureGitRepo(ctx, repo); err != nil {
-		return nil, err
-	}
-
-	args, err := diffArgs(req)
-	if err != nil {
-		return nil, err
-	}
-
-	output, err := runGit(ctx, repo, args...)
+	output, err := Raw(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUnified(output), nil
+}
+
+// Raw returns the unified diff text for the request without parsing it.
+// Working-tree mode also synthesizes new-file hunks for untracked files, so
+// agent-written files that were never `git add`ed are still reviewable.
+func Raw(ctx context.Context, req Request) (string, error) {
+	repo, err := filepath.Abs(req.RepoPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve repo path: %w", err)
+	}
+	if err := ensureGitRepo(ctx, repo); err != nil {
+		return "", err
+	}
+
+	args, err := diffArgs(req)
+	if err != nil {
+		return "", err
+	}
+
+	raw, err := runGit(ctx, repo, args...)
+	if err != nil {
+		return "", err
+	}
+	if req.Mode == "" || req.Mode == ModeWorking {
+		extra, err := untrackedDiff(ctx, repo)
+		if err != nil {
+			return raw, nil // best effort — tracked diff still works
+		}
+		if extra != "" {
+			if raw != "" && !strings.HasSuffix(raw, "\n") {
+				raw += "\n"
+			}
+			raw += extra
+		}
+	}
+	return raw, nil
+}
+
+const (
+	maxUntrackedFiles = 500
+	maxUntrackedBytes = 1 << 20 // 1 MiB per file
+)
+
+// untrackedDiff builds "new file" diff sections for untracked, non-ignored
+// files. Binary files and files over maxUntrackedBytes are skipped; the
+// count is capped at maxUntrackedFiles so a stray vendored tree cannot
+// flood the review.
+func untrackedDiff(ctx context.Context, repo string) (string, error) {
+	listing, err := runGit(ctx, repo, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	paths := strings.Split(listing, "\x00")
+	sort.Strings(paths)
+
+	var b strings.Builder
+	count := 0
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if count >= maxUntrackedFiles {
+			break
+		}
+		info, err := os.Lstat(filepath.Join(repo, p))
+		// Lstat (not Stat): never follow symlinks out of the repo — an
+		// untracked symlink pointing at ~/.ssh must not leak into the diff.
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxUntrackedBytes {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(repo, p))
+		if err != nil || isBinary(data) {
+			continue
+		}
+		lines := strings.Split(string(data), "\n")
+		if n := len(lines); n > 0 && lines[n-1] == "" {
+			lines = lines[:n-1]
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", p, p, p, len(lines))
+		for _, line := range lines {
+			b.WriteString("+")
+			b.WriteString(line)
+			b.WriteString("\n")
+		}
+		count++
+	}
+	return b.String(), nil
+}
+
+func isBinary(data []byte) bool {
+	if len(data) > 8000 {
+		data = data[:8000]
+	}
+	return bytes.IndexByte(data, 0) >= 0
+}
+
+// Branch returns the checked-out branch name for the repository.
+func Branch(ctx context.Context, repoPath string) string {
+	repo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return ""
+	}
+	branch, err := runGit(ctx, repo, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(branch)
 }
 
 func Summary(files []File) string {
@@ -194,10 +293,14 @@ func diffArgs(req Request) ([]string, error) {
 	case ModeStaged:
 		return []string{"diff", "--no-ext-diff", "--cached", contextArg, "--"}, nil
 	case ModeRefs:
-		if strings.TrimSpace(req.BaseRef) == "" || strings.TrimSpace(req.HeadRef) == "" {
-			return nil, errors.New("baseRef and headRef are required for refs mode")
+		if strings.TrimSpace(req.BaseRef) == "" {
+			return nil, errors.New("baseRef is required for refs mode")
 		}
-		return []string{"diff", "--no-ext-diff", contextArg, req.BaseRef, req.HeadRef, "--"}, nil
+		if strings.TrimSpace(req.HeadRef) != "" {
+			return []string{"diff", "--no-ext-diff", contextArg, req.BaseRef, req.HeadRef, "--"}, nil
+		}
+		// Head-less: BaseRef may be a range (e.g. "main...HEAD").
+		return []string{"diff", "--no-ext-diff", contextArg, req.BaseRef, "--"}, nil
 	default:
 		return nil, fmt.Errorf("unsupported diff mode %q", req.Mode)
 	}
