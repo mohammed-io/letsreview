@@ -71,13 +71,15 @@ func (p PassState) Duration() time.Duration {
 
 // PipelineStatus is the JSON snapshot served to the UI: per-pass states plus
 // the derived overall state. DiffHash identifies the diff the run was
-// generated from (provenance); Stale is filled in by the server when the
-// live diff no longer matches that hash.
+// generated from (provenance); RunID identifies the immutable snapshot a
+// retry reuses. Stale is filled in by the server when the live diff no
+// longer matches that hash.
 type PipelineStatus struct {
 	Overall   PassStatus  `json:"overall"`
 	Passes    []PassState `json:"passes"`
 	UpdatedAt time.Time   `json:"updatedAt"`
 	DiffHash  string      `json:"diffHash,omitempty"`
+	RunID     string      `json:"runId,omitempty"`
 	Stale     *bool       `json:"stale,omitempty"`
 }
 
@@ -107,6 +109,10 @@ type Pipeline struct {
 	reviewCtx *ReviewContext
 	manifest  DiffManifest
 	layerIDs  map[int]bool
+	// snapshot is the immutable identity of the run that owns the current
+	// artifacts; retries reuse its persisted bytes instead of re-rendering
+	// a possibly-changed working tree.
+	snapshot RunSnapshot
 }
 
 // NewPipeline builds the state machine for one run. All passes start pending.
@@ -142,6 +148,7 @@ func (p *Pipeline) Snapshot() PipelineStatus {
 		Passes:    out,
 		UpdatedAt: time.Now().UTC(),
 		DiffHash:  p.diffHash,
+		RunID:     p.snapshot.RunID,
 	}
 }
 

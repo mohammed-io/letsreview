@@ -198,9 +198,18 @@ shape the server consumes via `--findings-json`.
   `gpt-6-astra` + `high` for security, `agy` + `gpt-5.6-terra` + `medium`
   for review). Bin and model must be configured together; reasoning
   accepts low/medium/high where the harness supports it
-- a pass failure stops its phase; re-running retries from the failed pass
-  without redoing upstream work (the security and review passes are
-  independent — neither reads the other's output)
+- a pass failure stops its phase; **retry re-runs the failed tail against
+  the same immutable snapshot** — the exact diff bytes the run started
+  with, persisted under the output dir's `runs/<runID>/` — so a changed
+  working tree can never mix generations or make old artifacts look
+  fresh. Starting a new run (server: Generate/start; CLI: re-run) is the
+  refresh path and deliberately captures the current tree. The pipeline
+  status exposes the run id and diff hash it was generated from; a
+  corrupted snapshot fails verification and the retry falls back to a
+  fresh run. Pipeline state resolves through `git rev-parse --git-path`,
+  so linked worktrees keep per-worktree state instead of treating the
+  `.git` file as a directory; repositories are inspected, never
+  initialized
 - stages a Go-built trusted manifest (changed files, statuses, exact
   counts, valid anchor ranges) beside the diff and passes it to every
   pass; model responses are strictly validated against it — unknown

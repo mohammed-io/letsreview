@@ -238,8 +238,20 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 		return p.outcome(), err
 	}
 	defer st.remove()
-	p.diffHash = HashDiff(raw)
+	// A run owns an immutable snapshot: its identity and exact bytes are
+	// persisted so a retry reviews the same diff even if the working tree
+	// moved on. Refresh (a new Run) deliberately starts a new snapshot.
+	snap := RunSnapshot{
+		RunID:      newRunID(),
+		DiffHash:   HashDiff(raw),
+		PolicyHash: policyHash(),
+		BaseRef:    p.opts.BaseRef,
+		CreatedAt:  time.Now().UTC(),
+	}
+	_ = persistSnapshot(p.opts.OutDir, snap, st.InputsDir)
 	p.mu.Lock()
+	p.diffHash = snap.DiffHash
+	p.snapshot = snap
 	p.reviewCtx = reviewCtx
 	p.manifest = manifest
 	p.mu.Unlock()
@@ -361,14 +373,40 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 		return p.outcome(), err
 	}
 
-	p.opts.progress("rendering diff")
-	raw, st, reviewCtx, manifest, err := p.stageInputs(ctx)
+	// A retry reviews the SAME snapshot: the persisted diff bytes of the
+	// run that produced the existing artifacts, never a fresh render of a
+	// possibly-changed working tree. Without a usable snapshot the retry
+	// falls back to a full fresh run.
+	p.mu.Lock()
+	snap := p.snapshot
+	p.mu.Unlock()
+	if snap.RunID == "" {
+		latest, diffPath, ok := latestSnapshot(p.opts.OutDir)
+		if ok {
+			rawBytes, err := os.ReadFile(diffPath)
+			if err == nil && verifySnapshotBytes(latest, rawBytes) == nil {
+				snap = latest
+			}
+		}
+	}
+	if snap.RunID == "" {
+		return p.Run(ctx)
+	}
+	rawBytes, err := os.ReadFile(filepath.Join(runsRoot(p.opts.OutDir), snap.RunID, "review.diff"))
+	if err != nil {
+		return p.Run(ctx)
+	}
+	if err := verifySnapshotBytes(snap, rawBytes); err != nil {
+		return p.outcome(), err
+	}
+	st, reviewCtx, manifest, err := p.stageInputsFromRaw(string(rawBytes))
 	if err != nil {
 		return p.outcome(), err
 	}
 	defer st.remove()
-	p.diffHash = HashDiff(raw)
 	p.mu.Lock()
+	p.diffHash = snap.DiffHash
+	p.snapshot = snap
 	p.reviewCtx = reviewCtx
 	p.manifest = manifest
 	p.mu.Unlock()
@@ -576,35 +614,41 @@ type stagedRun struct {
 
 func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
 
-// stageInputs renders the review diff, derives the trusted manifest from
-// it, and stages both inside a private 0700 run directory with 0600
-// contents. The manifest is Go-produced structure: every path, count, and
-// anchor the model may reference is defined here, outside the response.
-func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, *ReviewContext, error) {
-	raw, err := p.opts.renderDiff(ctx)
-	if err != nil {
-		return "", stagedRun{}, nil, err
-	}
+// stageInputsFromRaw stages already-rendered diff bytes into a private
+// 0700 run directory: the diff, the derived trusted manifest, and nothing
+// else. Deterministic — the same bytes always produce the same manifest.
+func (p *Pipeline) stageInputsFromRaw(raw string) (stagedRun, *ReviewContext, DiffManifest, error) {
 	runDir, inputs, scratch, err := stageRunDir()
 	if err != nil {
-		return "", stagedRun{}, nil, err
+		return stagedRun{}, nil, DiffManifest{}, err
 	}
 	diffPath, err := stageFile(inputs, "review.diff", []byte(raw))
 	if err != nil {
 		os.RemoveAll(runDir)
-		return "", stagedRun{}, nil, err
+		return stagedRun{}, nil, DiffManifest{}, err
 	}
 	reviewCtx := BuildReviewContext(raw, DefaultContextBudget)
 	if _, err := stageFile(inputs, "manifest.json", reviewCtx.JSON()); err != nil {
 		os.RemoveAll(runDir)
-		return "", stagedRun{}, nil, err
+		return stagedRun{}, nil, DiffManifest{}, err
 	}
 	manifest, err := BuildManifest(raw)
 	if err != nil {
 		os.RemoveAll(runDir)
-		return "", stagedRun{}, nil, fmt.Errorf("build manifest: %w", err)
+		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("build manifest: %w", err)
 	}
-	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, reviewCtx, manifest, nil
+	return stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, reviewCtx, manifest, nil
+}
+
+// stageInputs renders the review diff from the configured scope and
+// stages it.
+func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, *ReviewContext, DiffManifest, error) {
+	raw, err := p.opts.renderDiff(ctx)
+	if err != nil {
+		return "", stagedRun{}, nil, DiffManifest{}, err
+	}
+	st, reviewCtx, manifest, err := p.stageInputsFromRaw(raw)
+	return raw, st, reviewCtx, manifest, err
 }
 
 // stageLayersFile copies the validated layers artifact into the staged
