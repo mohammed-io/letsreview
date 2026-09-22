@@ -66,7 +66,7 @@ func TestBuildContextStableIDsAndCounts(t *testing.T) {
 	if err := json.Unmarshal(rc.JSON(), &probe); err != nil {
 		t.Fatalf("manifest JSON invalid: %v", err)
 	}
-	if probe.SchemaVersion != 1 {
+	if probe.SchemaVersion != 2 {
 		t.Fatalf("schema version = %d", probe.SchemaVersion)
 	}
 }

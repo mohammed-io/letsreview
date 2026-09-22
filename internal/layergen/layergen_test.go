@@ -20,12 +20,11 @@ const cannedLayers = "Some preamble from the agent.\n\n" +
 	"\n```\n\nTrailing chatter."
 
 const cannedSecurity = "```json\n" + `{
- "security":{"concerns":[],"blast":{"stats":[],"nodes":[],"edges":[]}},
- "diagrams":[]
+ "schemaVersion":2,"candidates":[]
 }` + "\n```\n"
 
 const cannedReview = "```json\n" + `{
- "findings":[{"id":"REV-1","severity":"major","file":"new.txt","line":2,"title":"t","detail":"d, e.g. when the caller reads line 2, it returns stale data because the write is dropped, so the reader sees the old value.","status":"Needs author action","labels":["Correctness"],"layerId":1}]
+ "schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Dropped write loses the update","detail":"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.","primaryEvidence":"e-1","verification":"Write twice and read back; the second value must win."}]
 }` + "\n```\n"
 
 // fakeAgent writes a shell script that prints canned JSON per pass — the

@@ -524,7 +524,9 @@ func TestCancellationKillsProcessGroup(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	// Generous cancellation window: cold sandbox/sh startup can exceed
+	// half a second before the descendant writes its first heartbeat.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	start := time.Now()
 	if _, err := cfg.run(ctx, "PROMPT"); err == nil {

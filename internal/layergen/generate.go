@@ -259,65 +259,60 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	p.snapshot = snap
 	p.reviewCtx = reviewCtx
 	p.manifest = manifest
+	p.reg = buildEvidenceRegistry(reviewCtx)
 	p.mu.Unlock()
+
+	if err := p.opts.validateRunners(); err != nil {
+		return p.outcome(), err
+	}
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
 
-	p.opts.progress("layering pass (AI agent) — this can take a few minutes")
-	layersPath, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st)
-	if err != nil {
+	// All three passes start from the same snapshot and run concurrently
+	// (three passes = the per-run budget). They are independent: security
+	// and review consume the staged diff + manifest only and never wait
+	// for grouping, so a layer failure cannot hide validated findings.
+	p.opts.progress("running layering, security, and review passes (AI agents)")
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st); err != nil {
+			errs[0] = err
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st); err != nil {
+			errs[1] = err
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st); err != nil {
+			errs[2] = err
+		}
+	}()
+	wg.Wait()
+	// Findings publish even when a sibling pass failed: the merge runs
+	// first, then the run error (if any) still drives the failed state.
+	mergeErr := p.doMerge()
+	if err := errors.Join(errs...); err != nil {
 		return p.outcome(), err
 	}
-
-	// Security and review run concurrently: both read the staged diff and
-	// layers, and neither reads the other's output, so results never
-	// depend on completion timing.
-	if _, _, err := p.runParallelPair(ctx, runners, st, layersPath); err != nil {
-		return p.outcome(), err
-	}
-	if err := p.doMerge(); err != nil {
-		return p.outcome(), err
+	if mergeErr != nil {
+		return p.outcome(), mergeErr
 	}
 
 	p.markDone()
 	return p.outcome(), nil
 }
 
-// runParallelPair runs the security and review passes concurrently. The
-// passes are independent: neither reads the other's artifact, so results
-// never depend on completion timing and no pass can inherit an old
-// sibling's output.
-func (p *Pipeline) runParallelPair(ctx context.Context, runners map[PassName]RunnerConfig, st stagedRun, layersPath string) (string, string, error) {
-	var wg sync.WaitGroup
-	var secErr, revErr error
-	var secOut, revOut string
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		out, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st, layersPath)
-		secOut, secErr = out, err
-	}()
-	go func() {
-		defer wg.Done()
-		out, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st, layersPath)
-		revOut, revErr = out, err
-	}()
-	wg.Wait()
-	if secErr != nil && revErr != nil {
-		return "", "", errors.Join(secErr, revErr)
-	}
-	if secErr != nil {
-		return "", "", secErr
-	}
-	if revErr != nil {
-		return "", "", revErr
-	}
-	return secOut, revOut, nil
-}
-
 // Retry re-runs the pipeline starting at the given pass (or at the first
-// non-done pass when empty), keeping upstream artifacts. It fails if a pass
-// is currently running.
+// non-done pass when empty), keeping upstream artifacts. It fails if a
+// pass is currently running. The retry reviews the same immutable
+// snapshot — never a fresh render of a changed working tree.
 func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.mu.Lock()
 	for _, s := range p.passes {
@@ -361,16 +356,9 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	res := p.result
 	p.mu.Unlock()
 
-	// Upstream artifact required by the tail must exist; otherwise fall back
-	// to a full run.
-	need := ""
+	// Upstream artifact required by the tail must exist; otherwise fall
+	// back to a full run.
 	if start >= 1 && !fileExists(res.LayersPath) {
-		need = "layers"
-	}
-	if start >= 2 && !fileExists(res.SecurityPath) {
-		need = "security"
-	}
-	if need != "" {
 		return p.Run(ctx)
 	}
 
@@ -414,39 +402,62 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.snapshot = snap
 	p.reviewCtx = reviewCtx
 	p.manifest = manifest
+	p.reg = buildEvidenceRegistry(reviewCtx)
 	p.mu.Unlock()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
-	layersPath := ""
-	if start <= 0 {
-		p.opts.progress("layering pass (AI agent) — this can take a few minutes")
-		layersPath, err = p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st)
-		if err != nil {
-			return p.outcome(), err
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		if start > 0 {
+			rawLayers, err := os.ReadFile(res.LayersPath)
+			if err != nil {
+				errs[0] = fmt.Errorf("read layers output for staging: %w", err)
+				return
+			}
+			stagedLayers, err := stageLayersFile(st, rawLayers)
+			if err != nil {
+				errs[0] = err
+				return
+			}
+			if err := p.restoreLayers(stagedLayers); err != nil {
+				errs[0] = err
+			}
+			return
 		}
-	} else {
-		// Restage the upstream layers artifact from the output directory
-		// into this retry's private inputs so the tail passes read the
-		// same generation they were produced from.
-		rawLayers, err := os.ReadFile(p.getResult().LayersPath)
-		if err != nil {
-			return p.outcome(), fmt.Errorf("read layers output for staging: %w", err)
+		if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st); err != nil {
+			errs[0] = err
 		}
-		layersPath, err = stageLayersFile(st, rawLayers)
-		if err != nil {
-			return p.outcome(), err
+	}()
+	go func() {
+		defer wg.Done()
+		if start > 1 {
+			return
 		}
-	}
-	if start <= 1 {
-		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st, layersPath); err != nil {
-			return p.outcome(), err
+		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st); err != nil {
+			errs[1] = err
 		}
-	}
-	if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st, layersPath); err != nil {
+	}()
+	go func() {
+		defer wg.Done()
+		if start > 2 {
+			return
+		}
+		if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st); err != nil {
+			errs[2] = err
+		}
+	}()
+	wg.Wait()
+	// Findings publish even when a sibling pass failed: the merge runs
+	// first, then the run error (if any) still drives the failed state.
+	mergeErr := p.doMerge()
+	if err := errors.Join(errs...); err != nil {
 		return p.outcome(), err
 	}
-	if err := p.doMerge(); err != nil {
-		return p.outcome(), err
+	if mergeErr != nil {
+		return p.outcome(), mergeErr
 	}
 
 	p.markDone()
@@ -479,13 +490,6 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
-	layerIDs := make(map[int]bool, len(hydrated.Layers))
-	for _, l := range hydrated.Layers {
-		layerIDs[l.ID] = true
-	}
-	p.mu.Lock()
-	p.layerIDs = layerIDs
-	p.mu.Unlock()
 	layersBytes, err := json.Marshal(hydrated)
 	if err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("render layers output: %w", err))
@@ -494,36 +498,197 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if err := writeJSONFile(layersPath, layersBytes); err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
-	stagedLayers, err := stageLayersFile(st, layersBytes)
-	if err != nil {
+	if _, err := stageLayersFile(st, layersBytes); err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
+	p.mu.Lock()
+	layerByFile := map[string]int{}
+	for _, l := range hydrated.Layers {
+		for _, f := range l.Files {
+			layerByFile[f.Path] = l.ID
+		}
+	}
+	p.layerByFile = layerByFile
+	p.mu.Unlock()
+	p.republishFindingsWithLayers()
 	p.finishPass(PassLayers)
 	p.setResult(Result{LayersPath: layersPath})
 	p.opts.progress("layers written to " + layersPath)
-	return stagedLayers, nil
+	return layersPath, nil
 }
 
-// doSecurity runs the whole-diff security pass and writes
-// security-output.json.
-func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
+// restoreLayers re-adopts a persisted layers artifact on a retry that
+// keeps upstream work: grouping facts are re-derived from the artifact
+// instead of re-asking the model.
+func (p *Pipeline) restoreLayers(stagedLayersPath string) error {
+	raw, err := os.ReadFile(stagedLayersPath)
+	if err != nil {
+		return fmt.Errorf("read staged layers: %w", err)
+	}
+	layers, err := changestack.LoadLayersJSONReader(string(raw))
+	if err != nil {
+		return fmt.Errorf("staged layers invalid: %w", err)
+	}
+	layerByFile := map[string]int{}
+	for _, l := range layers.Layers {
+		for _, f := range l.Files {
+			layerByFile[f.Path] = l.ID
+		}
+	}
+	p.mu.Lock()
+	p.layerByFile = layerByFile
+	p.mu.Unlock()
+	p.republishFindingsWithLayers()
+	p.opts.progress("layers restored from the original snapshot")
+	return nil
+}
+
+// republishFindingsWithLayers rewrites already-landed security/review
+// artifacts with the final layer assignment. Findings that landed before
+// grouping carry layer id 0 until this runs.
+func (p *Pipeline) republishFindingsWithLayers() {
+	p.mu.Lock()
+	sec, rev := p.securityCands, p.reviewCands
+	reg := p.reg
+	layerByFile := p.layerByFile
+	outDir := p.opts.OutDir
+	p.mu.Unlock()
+	if reg == nil {
+		return
+	}
+	diag := func(msg string) { p.opts.progress(msg) }
+	if sec != nil {
+		if raw, err := json.Marshal(securityArtifact(mapSecurityCandidates(sec, reg, layerByFile, diag))); err == nil {
+			_ = writeJSONFile(filepath.Join(outDir, "security-output.json"), raw)
+		}
+	}
+	if rev != nil {
+		if raw, err := json.Marshal(reviewArtifact(mapReviewCandidates(rev, reg, layerByFile, diag))); err == nil {
+			_ = writeJSONFile(filepath.Join(outDir, "review-output.json"), raw)
+		}
+	}
+}
+
+// securityArtifact renders the public security shape (empty blast and
+// diagrams: Go builds graph data from parsed repository evidence in a
+// later change; the model never supplies graph data).
+func securityArtifact(concerns []changestack.SecurityConcern) map[string]any {
+	return map[string]any{
+		"security": map[string]any{
+			"concerns": concerns,
+			"blast": map[string]any{
+				"stats": []any{}, "nodes": []any{}, "edges": []any{},
+			},
+		},
+		"diagrams": []any{},
+	}
+}
+
+// reviewArtifact renders the public review shape.
+func reviewArtifact(findings []changestack.Finding) map[string]any {
+	return map[string]any{"findings": findings}
+}
+
+// runCorroboration executes a second-opinion pass when the configured mode
+// asks for it. It shares the snapshot identity and prompt policy, never
+// sees the primary candidates, and can never break the primary result: a
+// timeout, failure, or invalid output only means "no corroboration".
+func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg SecondOpinionConfig, st stagedRun, primary []Candidate, trigger bool) []Candidate {
+	mode := p.opts.SecondOpinion
+	if mode == "" {
+		mode = DefaultSecondOpinionMode
+	}
+	if mode == SecondOpinionOff {
+		return nil
+	}
+	if mode != SecondOpinionAlways && !trigger {
+		return nil
+	}
+	if cfg.Bin == "" || cfg.Model == "" {
+		return nil
+	}
+	if _, err := harnessCaps(cfg.Bin); err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion unavailable: %v", pass, err))
+		return nil
+	}
+	p.opts.progress(fmt.Sprintf("running %s second opinion (%s · %s)", pass, cfg.Bin, cfg.Model))
+	runnerCfg := RunnerConfig{
+		Bin: cfg.Bin, Model: cfg.Model, Reasoning: cfg.Reasoning,
+		DiffPath: st.DiffPath, WorkspaceDir: st.InputsDir,
+		ScratchDir: st.ScratchDir, RepoPath: p.opts.RepoPath,
+		Timeout: p.opts.Timeout,
+	}
+	runner := p.execFor(pass, runnerCfg)
+	prompt := renderPrompt(reviewPrompt, map[string]string{
+		"__DIFF_PATH__":     st.DiffPath,
+		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
+	})
+	if pass == PassSecuritySecond {
+		prompt = renderPrompt(securityPrompt, map[string]string{
+			"__DIFF_PATH__":     st.DiffPath,
+			"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
+		})
+	}
+	out, err := runner.Run(ctx, prompt)
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion failed (primary findings stand): %v", pass, err))
+		return nil
+	}
+	raw, err := extractJSON(out)
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion produced no JSON (primary findings stand): %v", pass, err))
+		return nil
+	}
+	cands, err := DecodeCandidates(raw)
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion produced invalid output (primary findings stand): %v", pass, err))
+		return nil
+	}
+	keep, err := ValidateCandidatesForPass(strings.Split(string(pass), "-")[0], cands, p.reg)
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion rejected (primary findings stand): %v", pass, err))
+		return nil
+	}
+	return keep
+}
+
+// doSecurity runs the whole-diff security pass: v2 candidates are
+// validated against the evidence registry, policy-filtered, optionally
+// corroborated, and mapped into the public concern shape by Go.
+func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("security pass (AI agent)")
 	securityJSON, err := p.execPass(ctx, PassSecurity, runner, renderPrompt(securityPrompt, map[string]string{
 		"__DIFF_PATH__":     st.DiffPath,
-		"__LAYERS_PATH__":   layersPath,
 		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
 	}))
 	if err != nil {
 		return "", err
 	}
-	if err := validateSecurityResponse(securityJSON, p.reviewCtx, p.layerIDs); err != nil {
+	cands, err := DecodeCandidates(securityJSON)
+	if err != nil {
 		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
 	}
-	if _, err := changestack.LoadSecurityJSONReader(string(securityJSON)); err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid JSON: %w", err))
+	p.mu.Lock()
+	reg := p.reg
+	p.mu.Unlock()
+	kept, err := ValidateCandidatesForPass("security", cands, reg)
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
+	}
+	diag := func(msg string) { p.opts.progress(msg) }
+	kept = applyPolicyFilters(kept, diag)
+	second := p.runCorroboration(ctx, PassSecuritySecond, p.opts.SecuritySecond, st, kept, NeedsSecuritySecondOpinion(p.reviewCtx, kept))
+	kept = reconcile(kept, second, reg, diag)
+	p.mu.Lock()
+	p.securityCands = kept
+	layerByFile := p.layerByFile
+	p.mu.Unlock()
+	art, err := json.Marshal(securityArtifact(mapSecurityCandidates(kept, reg, layerByFile, diag)))
+	if err != nil {
+		return "", p.failPass(PassSecurity, err)
 	}
 	securityPath := filepath.Join(p.opts.OutDir, "security-output.json")
-	if err := writeJSONFile(securityPath, securityJSON); err != nil {
+	if err := writeJSONFile(securityPath, art); err != nil {
 		return "", p.failPass(PassSecurity, err)
 	}
 	p.finishPass(PassSecurity)
@@ -532,27 +697,45 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 	return securityPath, nil
 }
 
-// doReview runs the strict bug-hunting pass and writes review-output.json.
-// It reads only the staged diff and validated layers — never the security
-// pass's artifact; passes must not consult each other's output.
-func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
+// doReview runs the strict bug-hunting pass: v2 candidates are validated,
+// policy-filtered, optionally corroborated, and mapped into the public
+// finding shape by Go (evidence resolved to files and lines; deletion
+// findings anchored to their insertion points). It reads only the staged
+// diff and manifest — never the security pass's output.
+func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("review pass (AI agent)")
 	reviewJSON, err := p.execPass(ctx, PassReview, runner, renderPrompt(reviewPrompt, map[string]string{
 		"__DIFF_PATH__":     st.DiffPath,
-		"__LAYERS_PATH__":   layersPath,
 		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
 	}))
 	if err != nil {
 		return "", err
 	}
-	if err := validateReviewResponse(reviewJSON, p.reviewCtx, p.layerIDs); err != nil {
+	cands, err := DecodeCandidates(reviewJSON)
+	if err != nil {
 		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
 	}
-	if _, err := changestack.LoadReviewJSONReader(string(reviewJSON)); err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid JSON: %w", err))
+	p.mu.Lock()
+	reg := p.reg
+	p.mu.Unlock()
+	kept, err := ValidateCandidatesForPass("review", cands, reg)
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
+	}
+	diag := func(msg string) { p.opts.progress(msg) }
+	kept = applyPolicyFilters(kept, diag)
+	second := p.runCorroboration(ctx, PassReviewSecond, p.opts.ReviewSecond, st, kept, NeedsReviewSecondOpinion(p.reviewCtx, kept))
+	kept = reconcile(kept, second, reg, diag)
+	p.mu.Lock()
+	p.reviewCands = kept
+	layerByFile := p.layerByFile
+	p.mu.Unlock()
+	art, err := json.Marshal(reviewArtifact(mapReviewCandidates(kept, reg, layerByFile, diag)))
+	if err != nil {
+		return "", p.failPass(PassReview, err)
 	}
 	reviewPath := filepath.Join(p.opts.OutDir, "review-output.json")
-	if err := writeJSONFile(reviewPath, reviewJSON); err != nil {
+	if err := writeJSONFile(reviewPath, art); err != nil {
 		return "", p.failPass(PassReview, err)
 	}
 	p.finishPass(PassReview)

@@ -9,13 +9,17 @@ import (
 // PassName identifies one review pipeline pass.
 type PassName string
 
-// Pipeline passes. Layers runs first; security and review are independent
-// of each other (neither reads the other's output) and both consume the
-// validated layers artifact.
+// Pipeline passes. All three run concurrently from the same snapshot:
+// security and review consume the staged diff + manifest only (never the
+// grouping output), so a layer failure cannot hide validated findings.
 const (
 	PassLayers   PassName = "layers"
 	PassSecurity PassName = "security"
 	PassReview   PassName = "review"
+	// Second-opinion corroboration runners (not part of the visible
+	// pass state machine; they never veto or inflate primary findings).
+	PassSecuritySecond PassName = "security-second"
+	PassReviewSecond   PassName = "review-second"
 )
 
 // PassStatus is the lifecycle of a single pass.
@@ -102,13 +106,17 @@ type Pipeline struct {
 	diffHash  string
 	statePath string
 	// reviewCtx is the Go-built trusted manifest for the current staged
-	// diff; manifest is its grouping-enforcement projection; layerIDs is
-	// the validated layer id set once layering lands. All three gate
-	// response validation: paths, counts, anchors, and layer references
-	// that do not exist in them are rejected, never repaired.
-	reviewCtx *ReviewContext
-	manifest  DiffManifest
-	layerIDs  map[int]bool
+	// diff; manifest is its grouping-enforcement projection; reg indexes
+	// the evidence IDs candidates may cite. layerByFile is the validated
+	// grouping; securityCands/reviewCands hold validated (reconciled)
+	// candidates so findings can be re-published with final layer IDs.
+	// Anything that does not exist in these is rejected, never repaired.
+	reviewCtx     *ReviewContext
+	manifest      DiffManifest
+	reg           *evidenceRegistry
+	layerByFile   map[string]int
+	securityCands []Candidate
+	reviewCands   []Candidate
 	// snapshot is the immutable identity of the run that owns the current
 	// artifacts; retries reuse its persisted bytes instead of re-rendering
 	// a possibly-changed working tree.

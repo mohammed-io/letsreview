@@ -9,10 +9,42 @@ package layergen
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 )
+
+// span widens [min,max] to include n (0 means unset).
+func span(min, max, n int) (int, int) {
+	if n <= 0 {
+		return min, max
+	}
+	if min == 0 || n < min {
+		min = n
+	}
+	if n > max {
+		max = n
+	}
+	return min, max
+}
+
+// EvidenceRef is one Go-issued evidence ID (e-1, e-2, ...) mapped to an
+// exact snapshot range. Candidates reference these IDs; the host resolves
+// them back to paths and line ranges outside the model's response.
+// Ranges cover each hunk's contiguous old/new span; deletion-only hunks
+// carry an insertion point on the new side (where the removed lines used
+// to sit).
+type EvidenceRef struct {
+	ID     string `json:"id"`
+	FileID string `json:"fileId"`
+	Side   string `json:"side"` // old|new
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+	// InsertionPoint is the new-side anchor for deletion-only ranges
+	// (0 when the range already has new-side lines).
+	InsertionPoint int `json:"insertionPoint,omitempty"`
+}
 
 // ContextFile is one changed file in the trusted manifest.
 type ContextFile struct {
@@ -36,6 +68,8 @@ type ContextFile struct {
 	NewAnchors []int `json:"newAnchors,omitempty"`
 	// OldAnchors lists the valid old-side line numbers, ascending.
 	OldAnchors []int `json:"oldAnchors,omitempty"`
+	// Evidence lists the Go-issued evidence ranges for this file.
+	Evidence []EvidenceRef `json:"evidence,omitempty"`
 }
 
 // OmittedRange records context the byte budget excluded. Coverage must
@@ -68,7 +102,9 @@ func BuildReviewContext(rawDiff string, budget int) *ReviewContext {
 	if budget <= 0 {
 		budget = DefaultContextBudget
 	}
-	ctx := &ReviewContext{SchemaVersion: 1}
+	ctx := &ReviewContext{SchemaVersion: 2}
+	hunkNewStart := regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)`)
+	evidenceSeq := 0
 	for i, f := range gitdiff.ParseUnified(rawDiff) {
 		if f.Path == "" {
 			continue
@@ -84,24 +120,41 @@ func BuildReviewContext(rawDiff string, budget int) *ReviewContext {
 		newSeen := map[int]bool{}
 		oldSeen := map[int]bool{}
 		for _, h := range f.Hunks {
+			minNew, maxNew, minOld, maxOld := 0, 0, 0, 0
 			for _, l := range h.Lines {
 				switch l.Kind {
 				case "add":
-					if l.NewNumber > 0 {
-						newSeen[l.NewNumber] = true
-					}
+					minNew, maxNew = span(minNew, maxNew, l.NewNumber)
+					newSeen[l.NewNumber] = true
 				case "del":
-					if l.OldNumber > 0 {
-						oldSeen[l.OldNumber] = true
-					}
-				default: // context lines anchor on both sides
-					if l.NewNumber > 0 {
-						newSeen[l.NewNumber] = true
-					}
-					if l.OldNumber > 0 {
-						oldSeen[l.OldNumber] = true
+					minOld, maxOld = span(minOld, maxOld, l.OldNumber)
+					oldSeen[l.OldNumber] = true
+				default:
+					minNew, maxNew = span(minNew, maxNew, l.NewNumber)
+					minOld, maxOld = span(minOld, maxOld, l.OldNumber)
+					newSeen[l.NewNumber] = true
+					oldSeen[l.OldNumber] = true
+				}
+			}
+			if maxNew > 0 {
+				evidenceSeq++
+				cf.Evidence = append(cf.Evidence, EvidenceRef{
+					ID: fmt.Sprintf("e-%d", evidenceSeq), FileID: cf.ID,
+					Side: "new", Start: minNew, End: maxNew,
+				})
+			}
+			if maxOld > 0 {
+				evidenceSeq++
+				ev := EvidenceRef{
+					ID: fmt.Sprintf("e-%d", evidenceSeq), FileID: cf.ID,
+					Side: "old", Start: minOld, End: maxOld,
+				}
+				if maxNew == 0 && hunkNewStart.MatchString(h.Header) {
+					if m := hunkNewStart.FindStringSubmatch(h.Header); m != nil {
+						fmt.Sscanf(m[1], "%d", &ev.InsertionPoint)
 					}
 				}
+				cf.Evidence = append(cf.Evidence, ev)
 			}
 		}
 		cf.NewAnchors = sortedKeys(newSeen)
