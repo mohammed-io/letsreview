@@ -1,4 +1,7 @@
 Review the supplied diff at __DIFF_PATH__ and validated layers at __LAYERS_PATH__.
+The trusted manifest of changed files — Go-assigned file IDs, exact paths,
+statuses, counts, and valid anchor ranges — is at __MANIFEST_PATH__; its
+structure is authoritative, and file IDs may be cited in findings.
 Find actionable correctness and performance defects introduced or exposed by the
 change. Inspect immediate contracts and available guards before reporting.
 Security findings belong to the independent security pass; do not wait for or read

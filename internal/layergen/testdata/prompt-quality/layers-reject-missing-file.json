@@ -1,0 +1,1 @@
+{"layers":[{"id":1,"title":"Only one file","description":"d","files":[{"path":"cmd/app.go","status":"modified","added":3,"deleted":0,"summary":"s"}]}],"overview":{"totals":{"files":2,"added":3,"removed":2},"summary":{"whatChanged":"w","whyItMatters":"r","risk":"Low risk"}},"gitignored":[]}

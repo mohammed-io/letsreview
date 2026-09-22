@@ -1,0 +1,9 @@
+diff --git a/server/body.go b/server/body.go
+--- a/server/body.go
++++ b/server/body.go
+@@ -6,9 +6,6 @@
+ func readBody(r *http.Request) ([]byte, error) {
+-	limited := io.LimitReader(r.Body, maxBodyBytes)
+-	return io.ReadAll(limited)
++	return io.ReadAll(r.Body)
+ }

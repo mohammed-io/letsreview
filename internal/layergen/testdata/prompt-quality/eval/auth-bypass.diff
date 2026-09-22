@@ -1,0 +1,12 @@
+diff --git a/server/reviews.go b/server/reviews.go
+--- a/server/reviews.go
++++ b/server/reviews.go
+@@ -10,7 +10,6 @@
+ func (s *Server) getReview(w http.ResponseWriter, r *http.Request) {
+ 	reviewID := r.URL.Query().Get("id")
+-	if !s.ownsReview(r, reviewID) {
+-		http.Error(w, "not found", http.StatusNotFound)
+-		return
+-	}
+ 	s.writeReview(w, reviewID)
+ }

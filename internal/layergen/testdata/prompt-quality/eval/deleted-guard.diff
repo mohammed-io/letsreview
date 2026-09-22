@@ -1,0 +1,10 @@
+diff --git a/server/upload.go b/server/upload.go
+--- a/server/upload.go
++++ b/server/upload.go
+@@ -8,8 +8,6 @@
+ func (s *Server) storeUpload(name string, data []byte) error {
+-	if strings.Contains(name, "..") {
+-		return errUnsafeName
+-	}
+ 	return os.WriteFile(filepath.Join(s.uploadDir, name), data, 0o600)
+ }

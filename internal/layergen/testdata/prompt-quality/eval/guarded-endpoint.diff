@@ -1,0 +1,12 @@
+diff --git a/server/projects.go b/server/projects.go
+--- a/server/projects.go
++++ b/server/projects.go
+@@ -5,6 +5,9 @@
+ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+ 	if !s.isAdmin(r) {
+ 		http.Error(w, "forbidden", http.StatusForbidden)
+ 		return
+ 	}
++	s.auditDelete(r)
++	s.removeProject(r)
+ }

@@ -1,0 +1,1 @@
+{"findings":[{"id":"REV-1","severity":"major","file":"old.go","line":1,"title":"Deletion has no new-side anchor","detail":"The bug is triggered by deleted code; the legacy schema has no old-side anchor, so this must be omitted, not approximated.","status":"Needs author action","labels":["Correctness"],"layerId":1}]}

@@ -1,0 +1,1 @@
+{"security":{"concerns":[{"id":"SEC-1","title":"Moderate issue must not be inflated","detail":"This is a moderate-severity issue the legacy schema cannot represent.","severity":"Medium","status":"Observed","files":["cmd/app.go"],"layerId":1,"evidence":["cmd/app.go:new:L3"]}],"blast":{"stats":[],"nodes":[],"edges":[]}},"diagrams":[]}

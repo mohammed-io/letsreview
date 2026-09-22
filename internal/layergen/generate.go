@@ -233,12 +233,15 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	}
 
 	p.opts.progress("rendering diff")
-	raw, st, err := p.stageInputs(ctx)
+	raw, st, reviewCtx, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
 	defer st.remove()
 	p.diffHash = HashDiff(raw)
+	p.mu.Lock()
+	p.reviewCtx = reviewCtx
+	p.mu.Unlock()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
 
@@ -358,12 +361,15 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	}
 
 	p.opts.progress("rendering diff")
-	raw, st, err := p.stageInputs(ctx)
+	raw, st, reviewCtx, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
 	defer st.remove()
 	p.diffHash = HashDiff(raw)
+	p.mu.Lock()
+	p.reviewCtx = reviewCtx
+	p.mu.Unlock()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
 	layersPath := ""
@@ -402,8 +408,9 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	return p.outcome(), nil
 }
 
-// doLayers runs the fast grouping pass, writes layers-output.json, and
-// stages a copy of the validated JSON into the run's private inputs so the
+// doLayers runs the fast grouping pass, strictly validates the response
+// against the trusted manifest, writes layers-output.json, and stages a
+// copy of the validated JSON into the run's private inputs so the
 // downstream passes read exactly this generation. It returns the staged
 // layers path.
 func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
@@ -411,6 +418,13 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", err
 	}
+	validated, err := validateLayersResponse(layersJSON, p.reviewCtx)
+	if err != nil {
+		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid output: %w", err))
+	}
+	p.mu.Lock()
+	p.layerIDs = validated.LayerIDs()
+	p.mu.Unlock()
 	if _, err := changestack.LoadLayersJSONReader(string(layersJSON)); err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid JSON: %w", err))
 	}
@@ -433,11 +447,15 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
 	p.opts.progress("security pass (AI agent)")
 	securityJSON, err := p.execPass(ctx, PassSecurity, runner, renderPrompt(securityPrompt, map[string]string{
-		"__DIFF_PATH__":   st.DiffPath,
-		"__LAYERS_PATH__": layersPath,
+		"__DIFF_PATH__":     st.DiffPath,
+		"__LAYERS_PATH__":   layersPath,
+		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
 	}))
 	if err != nil {
 		return "", err
+	}
+	if err := validateSecurityResponse(securityJSON, p.reviewCtx, p.layerIDs); err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
 	}
 	if _, err := changestack.LoadSecurityJSONReader(string(securityJSON)); err != nil {
 		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid JSON: %w", err))
@@ -458,11 +476,15 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
 	p.opts.progress("review pass (AI agent)")
 	reviewJSON, err := p.execPass(ctx, PassReview, runner, renderPrompt(reviewPrompt, map[string]string{
-		"__DIFF_PATH__":   st.DiffPath,
-		"__LAYERS_PATH__": layersPath,
+		"__DIFF_PATH__":     st.DiffPath,
+		"__LAYERS_PATH__":   layersPath,
+		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
 	}))
 	if err != nil {
 		return "", err
+	}
+	if err := validateReviewResponse(reviewJSON, p.reviewCtx, p.layerIDs); err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
 	}
 	if _, err := changestack.LoadReviewJSONReader(string(reviewJSON)); err != nil {
 		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid JSON: %w", err))
@@ -535,23 +557,30 @@ type stagedRun struct {
 
 func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
 
-// stageInputs renders the review diff and stages it inside a private 0700
-// run directory with 0600 contents.
-func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, error) {
+// stageInputs renders the review diff, derives the trusted manifest from
+// it, and stages both inside a private 0700 run directory with 0600
+// contents. The manifest is Go-produced structure: every path, count, and
+// anchor the model may reference is defined here, outside the response.
+func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, *ReviewContext, error) {
 	raw, err := p.opts.renderDiff(ctx)
 	if err != nil {
-		return "", stagedRun{}, err
+		return "", stagedRun{}, nil, err
 	}
 	runDir, inputs, scratch, err := stageRunDir()
 	if err != nil {
-		return "", stagedRun{}, err
+		return "", stagedRun{}, nil, err
 	}
 	diffPath, err := stageFile(inputs, "review.diff", []byte(raw))
 	if err != nil {
 		os.RemoveAll(runDir)
-		return "", stagedRun{}, err
+		return "", stagedRun{}, nil, err
 	}
-	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, nil
+	reviewCtx := BuildReviewContext(raw, DefaultContextBudget)
+	if _, err := stageFile(inputs, "manifest.json", reviewCtx.JSON()); err != nil {
+		os.RemoveAll(runDir)
+		return "", stagedRun{}, nil, err
+	}
+	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, reviewCtx, nil
 }
 
 // stageLayersFile copies the validated layers artifact into the staged

@@ -11,19 +11,22 @@ import (
 	"time"
 )
 
+// cannedLayers covers exactly the diff gitRepoWithChanges produces: the
+// untracked new.txt (2 added lines, 0 deleted) and nothing else — strict
+// validation rejects anything that drifts from the manifest.
 const cannedLayers = "Some preamble from the agent.\n\n" +
 	"```json\n" +
-	`{"layers":[{"id":1,"title":"Real layer","description":"d","files":[{"path":"src/a.ts","status":"modified","added":2,"deleted":1,"summary":"s"}]}],` +
-	`"overview":{"totals":{"files":1,"added":2,"removed":1},"summary":{"whatChanged":"w","whyItMatters":"r","risk":"Low risk"}}}` +
+	`{"layers":[{"id":1,"title":"Add new file content","description":"Adds new.txt with two lines.","files":[{"path":"new.txt","status":"added","added":2,"deleted":0,"summary":"Adds the new file."}]}],` +
+	`"overview":{"totals":{"files":1,"added":2,"removed":0},"summary":{"whatChanged":"Adds new.txt.","whyItMatters":"Small content addition with no sensitive surface.","risk":"Low risk"}}}` +
 	"\n```\n\nTrailing chatter."
 
 const cannedSecurity = "```json\n" + `{
- "security":{"concerns":[],"blast":{"stats":[{"label":"Changed","count":1}],"nodes":[],"edges":[]}},
- "diagrams":[{"layerId":1,"diagrams":[{"title":"Flow","participants":["A","B"],"messages":[{"from":0,"to":1,"label":"send"}]}]}]
+ "security":{"concerns":[],"blast":{"stats":[],"nodes":[],"edges":[]}},
+ "diagrams":[]
 }` + "\n```\n"
 
 const cannedReview = "```json\n" + `{
- "findings":[{"id":"F1","severity":"major","file":"src/a.ts","line":2,"title":"t","detail":"d, e.g. when X calls Y with Z, line 2 returns nil because the error is dropped, so the caller panics.","status":"Observed","labels":["Correctness"],"layerId":1}]
+ "findings":[{"id":"REV-1","severity":"major","file":"new.txt","line":2,"title":"t","detail":"d, e.g. when the caller reads line 2, it returns stale data because the write is dropped, so the reader sees the old value.","status":"Needs author action","labels":["Correctness"],"layerId":1}]
 }` + "\n```\n"
 
 // fakeAgent writes a shell script that prints canned JSON per pass — the

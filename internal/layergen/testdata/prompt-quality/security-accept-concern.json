@@ -1,0 +1,1 @@
+{"security":{"concerns":[{"id":"SEC-1","title":"Exit status reflects unvalidated input","detail":"An attacker controlling argv influences the exit path; the guard is missing.","severity":"High","status":"Observed","files":["cmd/app.go"],"layerId":1,"evidence":["cmd/app.go:new:L3-L4"]}],"blast":{"stats":[],"nodes":[],"edges":[]}},"diagrams":[]}

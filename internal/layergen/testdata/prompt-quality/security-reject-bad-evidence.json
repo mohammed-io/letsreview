@@ -1,0 +1,1 @@
+{"security":{"concerns":[{"id":"SEC-1","title":"t","detail":"d","severity":"High","status":"Observed","files":["cmd/app.go"],"layerId":1,"evidence":["cmd/app.go:new:L999"]}],"blast":{"stats":[],"nodes":[],"edges":[]}},"diagrams":[]}

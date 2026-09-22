@@ -1,0 +1,14 @@
+diff --git a/api/respond.go b/api/respond.go
+--- a/api/respond.go
++++ b/api/respond.go
+@@ -8,12 +8,6 @@
+ func respond(w http.ResponseWriter, v any) {
+-	if b, err := json.Marshal(v); err != nil {
+-		w.WriteHeader(http.StatusInternalServerError)
+-		return
+-	} else {
+-		w.Header().Set("Content-Type", "application/json")
+-		w.Write(b)
+-	}
++	writeJSON(w, v)
+ }

@@ -201,6 +201,12 @@ shape the server consumes via `--findings-json`.
 - a pass failure stops its phase; re-running retries from the failed pass
   without redoing upstream work (the security and review passes are
   independent — neither reads the other's output)
+- stages a Go-built trusted manifest (changed files, statuses, exact
+  counts, valid anchor ranges) beside the diff and passes it to every
+  pass; model responses are strictly validated against it — unknown
+  fields, duplicate IDs, paths outside the diff, guessed line anchors,
+  secret echo, oversized text, and trailing JSON all fail the pass
+  instead of being repaired
 - validates every reply against the server's JSON schemas, then writes
   `layers-output.json` + `security-output.json` + `review-output.json` +
   `findings-output.json` to `-o` (default
