@@ -408,17 +408,21 @@ func TestGenerateReadsDiffFile(t *testing.T) {
 }
 
 func TestPassRunnersCarryDiffPath(t *testing.T) {
-	runners := Options{}.runners("/tmp/x/d.diff")
+	runners := Options{}.runners("/tmp/x/d.diff", "")
 	for _, name := range []PassName{PassLayers, PassSecurity, PassReview} {
 		if runners[name].DiffPath != "/tmp/x/d.diff" {
 			t.Fatalf("%s DiffPath = %q, want the staged diff", name, runners[name].DiffPath)
 		}
-		if args := runners[name].argsFor("PROMPT"); len(args) == 0 {
-			t.Fatalf("%s built no args", name)
+		args, err := runners[name].argsFor("PROMPT")
+		if err != nil || len(args) == 0 {
+			t.Fatalf("%s built no args (err=%v)", name, err)
 		}
 	}
 	// The default agy shape must point at the staged diff's directory.
-	args := runners[PassLayers].argsFor("PROMPT")
+	args, err := runners[PassLayers].argsFor("PROMPT")
+	if err != nil {
+		t.Fatalf("layers argsFor: %v", err)
+	}
 	found := false
 	for i, a := range args {
 		if a == "--add-dir" && i+1 < len(args) && args[i+1] == "/tmp/x" {
@@ -435,7 +439,7 @@ func TestPassRunnersDefaultToFastLayers(t *testing.T) {
 	t.Setenv("LAYER_BIN", "")
 	t.Setenv("LAYERS_MODEL", "")
 	t.Setenv("LAYER_MODEL", "")
-	runners := Options{}.runners("")
+	runners := Options{}.runners("", "")
 	if runners[PassLayers].Bin != "agy" {
 		t.Fatalf("layers harness = %q, want agy", runners[PassLayers].Bin)
 	}
