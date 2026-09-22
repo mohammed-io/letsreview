@@ -115,7 +115,7 @@ func TestResolveSecondOpinionRejectsIncompletePairs(t *testing.T) {
 }
 
 func TestResolveSecondOpinionRejectsUnknownReasoning(t *testing.T) {
-	_, err := ResolveSecondOpinion("agy", "m", "ultra", "", "", "agy", "m", "high")
+	_, err := ResolveSecondOpinion("agy", "m", "ultra", "", "", "", "agy", "m", "high")
 	if err == nil || !strings.Contains(err.Error(), "reasoning") {
 		t.Fatalf("expected reasoning error, got %v", err)
 	}
@@ -233,14 +233,18 @@ func TestSandboxProfileDeniesWritesAndBoundsReads(t *testing.T) {
 	prof := spec.profile()
 	for _, want := range []string{
 		`(deny file-write*)`,
-		`(deny file-read-data)`,
+		// Filtered denies: an unfiltered file-read-data deny crashes
+		// sandbox-exec on current macOS.
+		`(deny file-read-data (subpath "/private/var"))`,
+		`(deny file-read-data (subpath "/Users"))`,
 		`(deny process-exec*)`,
 		`(deny network-outbound)`,
 		`(deny network-bind)`,
-		`^/tmp/run/inputs`,
-		// Regex metacharacters in paths are escaped, not interpreted.
-		`^/tmp/a\.b/bin`,
-		`^/tmp/run/scratch`,
+		`(allow file-read-data (subpath "/tmp/run/inputs"))`,
+		// subpath filters are literal — regex metacharacters in paths
+		// need no escaping and cannot be misinterpreted.
+		`(allow file-read-data (subpath "/tmp/a.b/bin"))`,
+		`(allow file-write* (subpath "/tmp/run/scratch"))`,
 	} {
 		if !strings.Contains(prof, want) {
 			t.Fatalf("profile missing %q:\n%s", want, prof)
@@ -396,7 +400,10 @@ func TestBoundaryAgentCannotEscapeStagedInputs(t *testing.T) {
 	})
 
 	t.Run("read authorized diff succeeds", func(t *testing.T) {
-		bin := fakeAgy(t, `d=$(printf '%s' "$*" | grep -o '[^ ]*inputs/review\.diff' | head -1); cat "$d" | grep -q 'diff --git a/x b/x'`)
+		// The agent's only authorized input access is the staged workspace
+		// handed over via --add-dir; reading the staged diff from there
+		// must succeed.
+		bin := fakeAgy(t, `w=$(printf '%s' "$*" | grep -o '[^ ]*inputs' | head -1); cat "$w/review.diff" | grep -q 'diff --git a/x b/x'`)
 		out, err := runFakeAgent(t, bin)
 		if err != nil {
 			t.Fatalf("authorized read should succeed, got %v (out=%q)", err, out)
@@ -447,9 +454,9 @@ func TestBoundaryCanaryDeniedUnderNoNetwork(t *testing.T) {
 		exit 0
 	`, listener.Addr().(*net.TCPAddr).Port))
 	spec := sandboxSpec{
-		ReadRoots:    []string{inputs, filepath.Dir(probe)},
-		WriteRoots:   []string{scratch},
-		ExecRoots:    []string{"/bin", "/usr/bin", filepath.Dir(probe)},
+		ReadRoots:    []string{resolveRealPath(inputs), resolveRealPath(filepath.Dir(probe))},
+		WriteRoots:   []string{resolveRealPath(scratch)},
+		ExecRoots:    []string{"/bin", "/usr/bin", resolveRealPath(filepath.Dir(probe))},
 		AllowNetwork: false,
 	}
 	bin, args, err := wrapSandbox(probe, []string{}, spec, runDir)

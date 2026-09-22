@@ -92,7 +92,7 @@ func TestExtractJSONPrefersFencedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(obj), "\"Real layer\"") {
+	if !strings.Contains(string(obj), "\"Add new file content\"") {
 		t.Fatalf("unexpected object: %s", obj)
 	}
 	if _, err := extractJSON("the agent said nothing useful"); err == nil {
@@ -324,9 +324,10 @@ func failAfterLayers(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent script is unix-only")
 	}
-	path := filepath.Join(t.TempDir(), "flaky-agent.sh")
+	t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
+	path := filepath.Join(t.TempDir(), "flaky-agy.sh")
 	script := "#!/bin/sh\n" +
-		"if printf '%s' \"$*\" | grep -q 'change-stack architect'; then\n" +
+		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
 		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
 		"else\n" +
 		"  echo 'boom: agent exploded' >&2\n" +
@@ -497,7 +498,7 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(layersRaw), "\"Real layer\"") {
+	if !strings.Contains(string(layersRaw), "\"Add new file content\"") {
 		t.Fatalf("layers artifact malformed: %s", layersRaw)
 	}
 	securityRaw, err := os.ReadFile(res.SecurityPath)
@@ -511,7 +512,7 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(reviewRaw), "\"F1\"") {
+	if !strings.Contains(string(reviewRaw), "\"REV-1\"") {
 		t.Fatalf("review artifact malformed: %s", reviewRaw)
 	}
 	findingsRaw, err := os.ReadFile(res.FindingsPath)
@@ -519,7 +520,7 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The merged findings carry both the review findings and the security graph.
-	if !strings.Contains(string(findingsRaw), "\"F1\"") || !strings.Contains(string(findingsRaw), "\"blast\"") {
+	if !strings.Contains(string(findingsRaw), "\"REV-1\"") || !strings.Contains(string(findingsRaw), "\"blast\"") {
 		t.Fatalf("merged findings artifact malformed: %s", findingsRaw)
 	}
 	for _, name := range []string{"layers-output.json", "security-output.json", "review-output.json", "findings-output.json"} {
@@ -538,15 +539,24 @@ func containsArg(args []string, want string) bool {
 	return false
 }
 
-// blockRunner blocks until released, then returns canned layers output.
+// blockRunner blocks until released, then returns the canned output for
+// the pass whose prompt it sees (strict validation rejects a layers
+// object on the security/review passes).
 type blockRunner struct {
 	release chan struct{}
 }
 
 func (b blockRunner) Run(ctx context.Context, prompt string) (string, error) {
+	out := cannedReview
+	switch {
+	case strings.Contains(prompt, "attacker-controlled inputs"):
+		out = cannedSecurity
+	case strings.Contains(prompt, "coherent product capabilities"):
+		out = cannedLayers
+	}
 	select {
 	case <-b.release:
-		return cannedLayers, nil
+		return out, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}

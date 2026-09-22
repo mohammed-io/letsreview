@@ -362,15 +362,18 @@ func validateEvidenceRef(e string, rc *ReviewContext) error {
 }
 
 func parseSpan(span string) (int, int, error) {
+	trimL := func(s string) (int, error) {
+		return strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(s, "L"), "l"))
+	}
 	if i := strings.IndexByte(span, '-'); i >= 0 {
-		start, err1 := strconv.Atoi(span[:i])
-		end, err2 := strconv.Atoi(span[i+1:])
+		start, err1 := trimL(span[:i])
+		end, err2 := trimL(span[i+1:])
 		if err1 != nil || err2 != nil {
 			return 0, 0, fmt.Errorf("bad range %q", span)
 		}
 		return start, end, nil
 	}
-	n, err := strconv.Atoi(span)
+	n, err := trimL(span)
 	if err != nil {
 		return 0, 0, fmt.Errorf("bad line %q", span)
 	}

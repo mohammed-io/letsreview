@@ -372,38 +372,50 @@ func agentConfigReadRoots() []string {
 	}
 }
 
-// sbplEscape anchors and escapes a path for an SBPL regex literal.
-func sbplEscape(dir string) string {
-	re := regexp.MustCompile(`[\\^$.|?*+()\[\]{}]`)
-	return "^" + re.ReplaceAllString(filepath.Clean(dir), `\$0`)
+// darwinReadDenyRoots are the broad prefixes reads are denied under.
+// An UNFILTERED (deny file-read-data) crashes sandbox-exec on current
+// macOS (SIGABRT at apply time), but filtered denies are safe. Anything
+// outside these prefixes falls through to (allow default); everything
+// sensitive an agent could reach lives under one of them.
+var darwinReadDenyRoots = []string{
+	"/Users", "/private/var", "/var", "/private/tmp", "/tmp",
+	"/Volumes", "/opt", "/Applications", "/home",
+}
+
+// sbplPath renders a literal path filter value. Raw quotes: these are
+// plain filesystem paths, and %q would double-escape any backslash.
+func sbplPath(dir string) string {
+	return `"` + filepath.Clean(dir) + `"`
 }
 
 // profile renders the sandbox-exec profile. SBPL rules are last-match-wins,
-// so each blanket deny comes first and the allowlisted roots follow it:
+// so each filtered deny comes first and the allowlisted roots follow it:
 // the agent reads and executes only the allowed roots, writes only the
 // scratch root, binds no sockets, and reaches the network only when the
 // configured transport needs it.
 func (s sandboxSpec) profile() string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n")
-	b.WriteString("(deny file-read-data)\n")
+	for _, root := range darwinReadDenyRoots {
+		fmt.Fprintf(&b, "(deny file-read-data (subpath %s))\n", sbplPath(root))
+	}
 	for _, root := range s.ReadRoots {
-		fmt.Fprintf(&b, "(allow file-read-data (regex #%q))\n", sbplEscape(root))
+		fmt.Fprintf(&b, "(allow file-read-data (subpath %s))\n", sbplPath(resolveRealPath(root)))
 	}
 	b.WriteString("(allow file-read-metadata)\n")
 	b.WriteString("(deny file-write*)\n")
 	for _, root := range s.WriteRoots {
-		fmt.Fprintf(&b, "(allow file-write* (regex #%q))\n", sbplEscape(root))
+		fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", sbplPath(resolveRealPath(root)))
 	}
 	b.WriteString("(deny process-exec*)\n")
 	for _, root := range s.ExecRoots {
-		fmt.Fprintf(&b, "(allow process-exec (regex #%q))\n", sbplEscape(root))
+		fmt.Fprintf(&b, "(allow process-exec (subpath %s))\n", sbplPath(resolveRealPath(root)))
 	}
 	b.WriteString("(deny network-bind)\n(deny network-inbound)\n")
 	if s.AllowNetwork {
 		// Hosted inference needs the provider transport, including DNS.
 		b.WriteString("(allow network-outbound)\n")
-		b.WriteString("(allow network-outbound (remote unix-socket \"/private/var/run/mDNSResponder\"))\n")
+		b.WriteString(`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))` + "\n")
 	} else {
 		b.WriteString("(deny network-outbound)\n")
 	}

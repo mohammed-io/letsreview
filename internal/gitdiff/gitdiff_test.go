@@ -205,3 +205,20 @@ func TestRawWorkingModeSkipsSymlinks(t *testing.T) {
 		}
 	}
 }
+
+func TestParseUnifiedNoPhantomTrailingContext(t *testing.T) {
+	// The split artifact after the trailing newline must not become a
+	// phantom context line on the last hunk: it fabricated an extra
+	// anchor (and row) beyond the hunk's stated range.
+	files := ParseUnified("diff --git a/old.go b/old.go\ndeleted file mode 100644\n--- a/old.go\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n")
+	if len(files) != 1 || len(files[0].Hunks) != 1 {
+		t.Fatalf("unexpected parse: %+v", files)
+	}
+	lines := files[0].Hunks[0].Lines
+	if len(lines) != 2 {
+		t.Fatalf("phantom trailing context line: %+v", lines)
+	}
+	if files[0].Deletions != 2 {
+		t.Fatalf("deletions = %d, want 2", files[0].Deletions)
+	}
+}

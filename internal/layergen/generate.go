@@ -171,6 +171,11 @@ func (o Options) validateRunners() error {
 		}
 	}
 	for _, cfg := range []SecondOpinionConfig{o.SecuritySecond, o.ReviewSecond} {
+		if cfg == (SecondOpinionConfig{}) {
+			// Unset: main.go resolves the documented defaults before
+			// dispatch; nothing to validate here.
+			continue
+		}
 		caps, err := harnessCaps(cfg.Bin)
 		if err != nil {
 			return fmt.Errorf("second-opinion harness: %w", err)

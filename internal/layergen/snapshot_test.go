@@ -72,7 +72,15 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 	}
 
 	// The working tree moves on to generation B.
-	if err := os.AppendFile(filepath.Join(repo, "new.txt"), []byte("gamma\n"), 0o644); err != nil {
+	f, err := os.OpenFile(filepath.Join(repo, "new.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("gamma\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 

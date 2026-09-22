@@ -225,7 +225,13 @@ func ParseUnified(diff string) []File {
 		}
 	}
 
-	for _, raw := range lines {
+	for i, raw := range lines {
+		// The split artifact after a trailing newline is not a context
+		// line: without this guard every diff grew a phantom final
+		// context row on its last hunk (fabricating an extra anchor).
+		if i == len(lines)-1 && raw == "" {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(raw, "diff --git "):
 			flushFile()
@@ -325,6 +331,32 @@ func ensureGitRepo(ctx context.Context, repo string) error {
 		return fmt.Errorf("%s is not a git repository", repo)
 	}
 	return nil
+}
+
+// CheckIgnore reports which of paths match the repo's ignore rules even
+// though they are already tracked (git check-ignore --no-index). Best
+// effort: any git failure yields an empty set, so the "should be git
+// ignored" alert layer then only carries heuristic matches.
+func CheckIgnore(ctx context.Context, repo string, paths []string) map[string]bool {
+	out := map[string]bool{}
+	if repo == "" || len(paths) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "check-ignore", "--no-index", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\n"))
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	// Exit 1 means "no path is ignored" — not an error for this purpose.
+	_ = cmd.Run()
+	for _, p := range strings.Split(stdout.String(), "\x00") {
+		if p = strings.TrimSpace(p); p != "" {
+			out[p] = true
+		}
+	}
+	return out
 }
 
 func runGit(parent context.Context, repo string, args ...string) (string, error) {

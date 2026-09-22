@@ -90,7 +90,7 @@ func TestBuildContextAnchorsPerSide(t *testing.T) {
 		t.Fatalf("deleted file must have no new anchors: %v", old.NewAnchors)
 	}
 	if !old.HasOldAnchor(1) || !old.HasOldAnchor(2) || old.HasOldAnchor(3) {
-		t.Fatal("old-side anchors wrong for the deleted file")
+		t.Fatalf("old-side anchors wrong for the deleted file: %v", old.OldAnchors)
 	}
 }
 
