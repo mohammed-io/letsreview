@@ -139,7 +139,7 @@ Three passes, each its own state machine (`pending` → `running` →
 
 | Pass | Prompt | Default harness · model | Exports |
 |------|--------|-------------------------|---------|
-| `layers` | capability grouping + preliminary risk triage | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
+| `layers` | capability grouping via manifest file IDs (titles, descriptions, summaries only) | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
 | `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | `security-output.json` |
 | `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | `review-output.json` |
 
@@ -212,9 +212,17 @@ shape the server consumes via `--findings-json`.
   `findings-output.json` to `-o` (default
   `~/.local/share/letsreview/layers/<projectID>` — outside the repo so the
   artifacts never join their own diff)
-- layers runs first; security and review then run **in parallel** (both read
-  diff + layers only; a pass never consults a sibling pass's artifact, so
-  results never depend on completion timing)
+- layers runs first as a compact grouping pass: the model names
+  capabilities and assigns manifest file IDs with one-line summaries —
+  nothing else. Go computes every deterministic field (paths, statuses,
+  counts, totals, layer IDs) from the diff and hydrates the public
+  artifact; a grouping that invents an ID, duplicates a file, or omits one
+  fails the pass with an actionable error instead of a repair model call.
+  The overview risk is empty (preliminary) until the security pass lands;
+  generated/lockfile display hints come from explicit local rules
+- security and review then run **in parallel** (both read the staged diff,
+  manifest, and layers only; a pass never consults a sibling pass's
+  artifact, so results never depend on completion timing)
 - prints per-pass timings (`layers 2m28s (agy · …)`) plus the exact
   `letsreview <repo> --layers-json … --findings-json …` command to serve
   the result

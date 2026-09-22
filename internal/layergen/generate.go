@@ -233,7 +233,7 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	}
 
 	p.opts.progress("rendering diff")
-	raw, st, reviewCtx, err := p.stageInputs(ctx)
+	raw, st, reviewCtx, manifest, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
@@ -241,6 +241,7 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	p.diffHash = HashDiff(raw)
 	p.mu.Lock()
 	p.reviewCtx = reviewCtx
+	p.manifest = manifest
 	p.mu.Unlock()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
@@ -361,7 +362,7 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	}
 
 	p.opts.progress("rendering diff")
-	raw, st, reviewCtx, err := p.stageInputs(ctx)
+	raw, st, reviewCtx, manifest, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
@@ -369,6 +370,7 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.diffHash = HashDiff(raw)
 	p.mu.Lock()
 	p.reviewCtx = reviewCtx
+	p.manifest = manifest
 	p.mu.Unlock()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
@@ -408,31 +410,48 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	return p.outcome(), nil
 }
 
-// doLayers runs the fast grouping pass, strictly validates the response
-// against the trusted manifest, writes layers-output.json, and stages a
-// copy of the validated JSON into the run's private inputs so the
-// downstream passes read exactly this generation. It returns the staged
-// layers path.
+// doLayers runs the fast grouping pass, decodes the compact grouping
+// output, validates it against the manifest (one membership per file, no
+// invented IDs, nothing omitted), and hydrates the public layers artifact
+// with every deterministic field — counts, statuses, totals, and layer IDs
+// come from Go, never the model. Invalid grouping fails the pass; there is
+// no repair call. It writes layers-output.json, stages a copy into the
+// run's private inputs, and returns the staged layers path.
 func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
-	layersJSON, err := p.execPass(ctx, PassLayers, runner, renderPrompt(layeringPrompt, map[string]string{"__DIFF_PATH__": st.DiffPath}))
+	groupingJSON, err := p.execPass(ctx, PassLayers, runner, renderPrompt(layeringPrompt, map[string]string{
+		"__DIFF_PATH__":     st.DiffPath,
+		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
+	}))
 	if err != nil {
 		return "", err
 	}
-	validated, err := validateLayersResponse(layersJSON, p.reviewCtx)
+	grouping, err := DecodeGrouping(groupingJSON)
 	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid output: %w", err))
+		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid grouping output: %w", err))
 	}
-	p.mu.Lock()
-	p.layerIDs = validated.LayerIDs()
-	p.mu.Unlock()
-	if _, err := changestack.LoadLayersJSONReader(string(layersJSON)); err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid JSON: %w", err))
+	if err := ValidateGrouping(p.manifest, grouping); err != nil {
+		return "", p.failPass(PassLayers, fmt.Errorf("layering grouping disagreed with the diff: %w", err))
 	}
-	layersPath := filepath.Join(p.opts.OutDir, "layers-output.json")
-	if err := writeJSONFile(layersPath, layersJSON); err != nil {
+	hydrated, err := HydrateLayersJSON(p.manifest, grouping)
+	if err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
-	stagedLayers, err := stageLayersFile(st, layersJSON)
+	layerIDs := make(map[int]bool, len(hydrated.Layers))
+	for _, l := range hydrated.Layers {
+		layerIDs[l.ID] = true
+	}
+	p.mu.Lock()
+	p.layerIDs = layerIDs
+	p.mu.Unlock()
+	layersBytes, err := json.Marshal(hydrated)
+	if err != nil {
+		return "", p.failPass(PassLayers, fmt.Errorf("render layers output: %w", err))
+	}
+	layersPath := filepath.Join(p.opts.OutDir, "layers-output.json")
+	if err := writeJSONFile(layersPath, layersBytes); err != nil {
+		return "", p.failPass(PassLayers, err)
+	}
+	stagedLayers, err := stageLayersFile(st, layersBytes)
 	if err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
@@ -580,7 +599,12 @@ func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, *ReviewC
 		os.RemoveAll(runDir)
 		return "", stagedRun{}, nil, err
 	}
-	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, reviewCtx, nil
+	manifest, err := BuildManifest(raw)
+	if err != nil {
+		os.RemoveAll(runDir)
+		return "", stagedRun{}, nil, fmt.Errorf("build manifest: %w", err)
+	}
+	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, reviewCtx, manifest, nil
 }
 
 // stageLayersFile copies the validated layers artifact into the staged

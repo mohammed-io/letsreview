@@ -100,10 +100,12 @@ type Pipeline struct {
 	diffHash  string
 	statePath string
 	// reviewCtx is the Go-built trusted manifest for the current staged
-	// diff; layerIDs is the validated layer id set once layering lands.
-	// Both gate response validation: paths, counts, anchors, and layer
-	// references that do not exist in them are rejected, never repaired.
+	// diff; manifest is its grouping-enforcement projection; layerIDs is
+	// the validated layer id set once layering lands. All three gate
+	// response validation: paths, counts, anchors, and layer references
+	// that do not exist in them are rejected, never repaired.
 	reviewCtx *ReviewContext
+	manifest  DiffManifest
 	layerIDs  map[int]bool
 }
 

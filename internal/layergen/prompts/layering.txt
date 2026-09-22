@@ -2,23 +2,22 @@ Read the complete supplied diff at __DIFF_PATH__. Group its changed files into
 coherent product capabilities. This pass organizes the review; it does not
 establish that the code is correct or secure. Do not search the repository.
 
+The trusted manifest at __MANIFEST_PATH__ lists every changed file with its
+Go-assigned id (file-1, file-2, ...), exact path, status, and counts. The
+manifest is authoritative: reference files by id only. You do not compute
+counts, statuses, or totals — the host hydrates them and overwrites any
+duplicated value.
+
 Each changed file belongs to exactly one layer. Keep tests beside the behavior
-they verify. Keep distinct capabilities distinct without imposing a layer
-quota. Order foundations before dependent capabilities. Add a final Additional
-changes layer only if there are otherwise unassigned housekeeping files.
+they verify. Keep distinct capabilities distinct without imposing a layer quota.
+Order foundations before dependent capabilities. Add a final Additional changes
+layer only if there are otherwise unassigned housekeeping files.
 
 Use short concrete titles in domain language. Accurate technical words are
 allowed when the product is a developer tool. Describe observed changes, not
-imagined intent. One short sentence per file is sufficient.
-
-Treat the overview risk as preliminary triage, never a security verdict.
-Explain which changed surfaces deserve review, without asserting
-exploitability or safety. Machine-generated/local-only flags are suggestions
-for display only; do not omit those files. Never classify credentials,
-permission changes, or lockfile changes as safe merely because they are
-generated. You may list machine-generated, build-produced, or local-only
-files in the top-level "gitignored" array with a one-line reason each;
-flagging never removes them from layers. Emit the existing schema below.
+imagined intent. One short sentence per file is sufficient. Never classify a
+file as safe or ignorable because it looks generated — flagging is the host's
+job, and every manifest id must appear exactly once regardless.
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
@@ -28,38 +27,20 @@ text after the fence. Conform EXACTLY to this schema:
 {
   "layers": [
     {
-      "id": 1,
       "title": "string, 3-6 words, user-facing capability in domain language",
       "description": "string, 1-2 past-tense sentences enumerating what was added or updated",
       "files": [
-        {
-          "path": "string, exact path from the diff header",
-          "status": "added|modified|renamed|deleted",
-          "added": 0,
-          "deleted": 0,
-          "summary": "string, one line"
-        }
+        { "id": "file-1", "summary": "string, one line" }
       ]
     }
   ],
-  "overview": {
-    "totals": { "files": 0, "added": 0, "removed": 0 },
-    "summary": { "whatChanged": "string", "whyItMatters": "string", "risk": "Low risk|Medium risk|High risk" }
-  },
-  "gitignored": [
-    { "path": "string, diff path that looks generated or local-only", "reason": "string, one line: why it looks ignorable" }
-  ]
+  "summary": "One sentence enumerating the major areas added or updated."
 }
 ```
 
 Hard requirements:
 - The JSON must parse with JSON.parse on the first attempt.
 - Only the keys shown above. No extra keys, no comments, no trailing commas.
-- Every integer is a real count taken from the diff (hunk headers), never a guess.
-- Union of all layers[].files[].path must equal the set of files in the diff exactly — same count, no duplicates, no omissions. Every gitignored[].path must already appear in layers[].files[].path.
-- Before emitting, verify: JSON.parse passes; file set matches; per-file added/deleted sum to overview totals.
-
-QUALITY BAR
-- Derive every title, description, and summary from the diff under review; never reuse canned examples.
-- Coverage must be exact: every file in the diff appears exactly once. Re-count against the diff before answering.
-- Never invent files. Never drop files. Never write "and more".
+- Use every manifest id exactly once — same count as the manifest, no
+  duplicates, no omissions, no invented ids or paths.
+- Never emit paths, counts, statuses, totals, or risk values; ids and text only.

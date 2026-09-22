@@ -11,13 +11,12 @@ import (
 	"time"
 )
 
-// cannedLayers covers exactly the diff gitRepoWithChanges produces: the
-// untracked new.txt (2 added lines, 0 deleted) and nothing else — strict
-// validation rejects anything that drifts from the manifest.
+// cannedLayers is the compact grouping output: manifest ids and text
+// only — no paths, counts, statuses, or totals, which Go hydrates. It
+// covers exactly the diff gitRepoWithChanges produces (new.txt = file-1).
 const cannedLayers = "Some preamble from the agent.\n\n" +
 	"```json\n" +
-	`{"layers":[{"id":1,"title":"Add new file content","description":"Adds new.txt with two lines.","files":[{"path":"new.txt","status":"added","added":2,"deleted":0,"summary":"Adds the new file."}]}],` +
-	`"overview":{"totals":{"files":1,"added":2,"removed":0},"summary":{"whatChanged":"Adds new.txt.","whyItMatters":"Small content addition with no sensitive surface.","risk":"Low risk"}}}` +
+	`{"layers":[{"title":"Add new file content","description":"Adds new.txt with two lines.","files":[{"id":"file-1","summary":"Adds the new file."}]}],"summary":"Adds new.txt."}` +
 	"\n```\n\nTrailing chatter."
 
 const cannedSecurity = "```json\n" + `{
@@ -106,7 +105,11 @@ func TestExtractJSONPrefersFencedBlock(t *testing.T) {
 // policy exists for are present, and the review pass never references a
 // security artifact path (passes must not consult each other's output).
 func TestRenderPromptPrependsPolicyOnce(t *testing.T) {
-	vals := map[string]string{"__DIFF_PATH__": "/tmp/x/review.diff", "__LAYERS_PATH__": "/tmp/x/layers.json"}
+	vals := map[string]string{
+		"__DIFF_PATH__":     "/tmp/x/review.diff",
+		"__LAYERS_PATH__":   "/tmp/x/layers.json",
+		"__MANIFEST_PATH__": "/tmp/x/manifest.json",
+	}
 	for name, tmpl := range map[string]string{
 		"layering": layeringPrompt,
 		"security": securityPrompt,
@@ -129,7 +132,7 @@ func TestRenderPromptPrependsPolicyOnce(t *testing.T) {
 				t.Fatalf("%s prompt policy missing hardening line %q", name, want)
 			}
 		}
-		for _, placeholder := range []string{"__DIFF_PATH__", "__LAYERS_PATH__", "__SECURITY_PATH__"} {
+		for _, placeholder := range []string{"__DIFF_PATH__", "__LAYERS_PATH__", "__MANIFEST_PATH__", "__SECURITY_PATH__"} {
 			if strings.Contains(rendered, placeholder) {
 				t.Fatalf("%s prompt left unresolved placeholder %s", name, placeholder)
 			}
