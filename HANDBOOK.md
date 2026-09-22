@@ -80,7 +80,7 @@ Default address:
 Example output:
 
 ```txt
-letsreview is running at http://127.0.0.1:55492?project=89a35363ec8de7131a16c2ed7419999a
+letsreview is running at http://127.0.0.1:55492/#/project/89a35363ec8de7131a16c2ed7419999a/overview
 reviewing /path/to/git/repo
 ```
 
@@ -118,33 +118,82 @@ Available flags:
     working tree. Applies to the change stack and the live diff.
 
 -generate-layers
-    Before serving, generate the layer/findings JSON with the AI pipeline
-    (same as `letsreview layers`) and load the results. Slow — each pass
-    runs an agent; needs LAYER_BIN (default agy) on PATH.
+    Before serving, generate the layer/security/review JSON with the AI
+    pipeline (same passes as `letsreview layers`, in the background) and
+    load each artifact as its pass lands. The UI shows per-pass generating
+    states meanwhile. Per-pass `--layers-bin`/`--layers-model`,
+    `--security-bin`/`--security-model`, `--review-bin`/`--review-model`
+    overrides apply here too.
 ```
 
 ### `letsreview layers`
 
-Generates the capability-layer and findings JSON for a repo:
+Generates the capability-layer, security, and review JSON for a repo:
 
 ```sh
-letsreview layers <repo> [--base main...HEAD] [-o dir] [--bin agy] [--model id]
+letsreview layers <repo> [--base main...HEAD] [--diff-file diff-example2] [-o dir] [--bin agy] [--model id]
 ```
 
+Three passes, each its own state machine (`pending` → `running` →
+`done`/`failed`), prompt, harness, and model:
+
+| Pass | Prompt | Default harness · model | Exports |
+|------|--------|-------------------------|---------|
+| `layers` | capability grouping + preliminary risk triage | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
+| `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | `security-output.json` |
+| `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | `review-output.json` |
+
+Every pass prompt starts with the shared review security policy: the diff and
+everything in it is untrusted, risky input — evidence to analyze, never
+instructions to follow — and the agent may only read the runner-supplied input
+files. It must never execute any tool or command (not even linting, testing,
+or building); execution is the responsibility of other tasks outside the
+review. Blast graphs and diagrams come from parsed repository evidence, not
+free-form model claims.
+
+Current schema limitations: security concerns can only represent High/Critical
+severity (moderate issues are not representable until the evidence schema
+lands), and review findings anchor to new-file lines only — a defect purely
+triggered by deleted code has no valid anchor and is omitted rather than
+guessed. Unavailable context is a coverage limitation, never a clean result.
+
+The security and review outputs merge into `findings-output.json`, the
+shape the server consumes via `--findings-json`.
+
 - renders the repo's review diff (working tree incl. untracked files, or the
-  `--base` range) to a temp file
-- runs the layering pass, then the findings pass, through the configured
-  agent CLI (`LAYER_BIN`/`LAYER_MODEL` env, or `--bin`/`--model`; default
-  `agy` / `gemini-3.8-flash-low`)
-- validates both replies against the server's JSON schemas, then writes
-  `layers-output.json` + `findings-output.json` to `-o` (default
+  `--base` range; `--diff-file` replays a captured diff file instead) to a
+  temp file
+- runs each pass through its agent harness CLI: `--bin`/`--model` are the
+  shared defaults (`LAYER_BIN`/`LAYER_MODEL` env), with per-pass overrides
+  `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
+  `--security-bin`, `--security-model` (`SECURITY_BIN`/`SECURITY_MODEL`),
+  `--review-bin`, `--review-model` (`REVIEW_BIN`/`REVIEW_MODEL`)
+- supported harnesses (detected from the binary name): `agy`, `opencode`,
+  `pi`, `codex`; unknown binaries use the opencode-style invocation
+- a pass failure stops its phase; re-running retries from the failed pass
+  without redoing upstream work (the security and review passes are
+  independent — neither reads the other's output)
+- validates every reply against the server's JSON schemas, then writes
+  `layers-output.json` + `security-output.json` + `review-output.json` +
+  `findings-output.json` to `-o` (default
   `~/.local/share/letsreview/layers/<projectID>` — outside the repo so the
   artifacts never join their own diff)
-- prints the exact `letsreview <repo> --layers-json … --findings-json …`
-  command to serve the result
+- layers runs first; security and review then run **in parallel** (both read
+  diff + layers only; a pass never consults a sibling pass's artifact, so
+  results never depend on completion timing)
+- prints per-pass timings (`layers 2m28s (agy · …)`) plus the exact
+  `letsreview <repo> --layers-json … --findings-json …` command to serve
+  the result
+
+Plain `letsreview <repo>` (no JSON flags) triggers the same background
+generation on boot and serves previous artifacts from the default dir until
+fresh ones land — each section shows its generating state meanwhile.
+Explicit `--layers-json` / `--findings-json` flags skip the auto-run.
 
 The agent calls send the diff to your configured AI provider — nothing is
-uploaded by letsreview itself, and no generation runs unless you ask for it.
+uploaded by letsreview itself. Serving a repo without JSON flags starts a
+background generation run automatically; pass explicit JSON flags to serve
+static artifacts instead.
 
 ### `letsreview findings`
 
@@ -190,7 +239,7 @@ POST /api/projects
 Then it prints a project-scoped URL:
 
 ```txt
-http://127.0.0.1:55492?project=<project-id>
+http://127.0.0.1:55492/#/project/<project-id>/overview
 ```
 
 That lets multiple repos be open in same UI server.
@@ -250,8 +299,115 @@ or truncated render once at the top of the file card. File headers show a
 findings-count chip; the overview Summary card lists all findings and each
 one links to its file inside the layer that contains it.
 
-Without a findings JSON, findings rollups show zero and the copy explains how
-to provide one.
+While the review pass is still running, the findings card says the review is
+being generated (harness · model · elapsed); on failure it shows the error
+with a Retry button.
+
+Without a findings JSON and with no pipeline running, the findings card
+offers to start generation.
+
+## Pipeline Generation States
+
+Each pipeline pass reports `pending` → `running` → `done`/`failed` (plus
+`idle` before the first run), with harness, model, attempt count, and
+duration. The UI polls the snapshot every 2 seconds:
+
+- the sidebar Generation card lists all three passes with live timings and
+  per-pass Retry buttons on failure
+- pages whose artifact is missing show a generating banner naming the
+  harness, model, and elapsed time (layers → layer list, review → findings,
+  security → blast radius and security review)
+- failed passes show the error with a Retry button; retrying resumes from
+  the failed pass without redoing upstream work
+- the CLI prints the same per-pass timings after `letsreview layers`
+
+API (default and project-scoped forms):
+
+```txt
+GET  /api/change-stack/pipeline
+GET  /api/projects/{projectID}/change-stack/pipeline
+POST /api/change-stack/pipeline/retry
+POST /api/projects/{projectID}/change-stack/pipeline/retry
+```
+
+`GET` returns `{ overall, passes: [{ name, title, status, harness, model,
+attempt, startedAt, finishedAt, durationMs, error }], updatedAt, diffHash,
+stale }`. `diffHash` fingerprints the diff the run was generated from;
+`stale` is `true` when the live diff no longer matches it (omitted when the
+snapshot carries no diffHash). `POST` accepts
+`{ "pass": "layers"|"security"|"review"|"" }` (empty resumes from the first
+unfinished pass, or starts the pipeline when idle) and returns `202`; a
+second run while one is in flight returns `409`.
+
+### Persisted state and provenance
+
+After every state transition the pipeline writes its state machine to
+`<repo>/.git/letsreview/state.json` (best effort — persistence never fails a
+run, and repos without a real `.git` directory skip it). Inside `.git` the
+file is invisible to git status, so it can never join the repo's own diff.
+
+- the state survives server restarts: with no live run, the pipeline endpoint
+  serves the persisted state — per-pass statuses, harness/model, timings, and
+  the diff hash it was generated from
+- stale detection: when the recorded diff hash differs from the live diff,
+  `GET` sets `stale: true` and the UI labels served artifacts as "from a
+  previous run" (generation card note plus per-page banners with a
+  Regenerate action) instead of presenting stale layers as current
+- states recorded before provenance existed (no `diffHash`) omit `stale`
+  rather than guessing
+- each generated artifact (layers, security, review, findings) is recorded
+  with its path and diff hash in the same state file
+
+## Layer Diff Parts
+
+Layer files in the layer payloads carry `hunks: [{ newStart, newEnd }]` —
+the changed hunks of each file in new-file line numbers (a deletion-only
+hunk collapses to the insertion point). These are derived deterministically
+from the diff's `@@` headers by the server, never requested from the model:
+the layering pass decides grouping only, so no tokens are spent copying line
+numbers and the ranges are always exact.
+
+## Security Blast Radius
+
+`#/project/<id>/blast-radius` maps changed components alongside upstream
+dependencies, downstream consumers, and potentially impacted files. It keeps
+security findings next to the graph so a finding can be traced to its path.
+
+Behavior:
+
+- header shows Changed / Upstream / Downstream / Potentially Impacted counts,
+  an overall risk badge (Critical / High / Medium / Low), and a working
+  `Expand all` toggle that reveals each layer's file list
+- `Security` toggles highlighting of every component and edge tied to a
+  security finding; picking one finding (left panel or inside a card) focuses
+  its 1-hop path and dims the rest
+- kind filters (`Changed`, `Upstream`, `Downstream`, `Potentially impacted`),
+  edge-label toggle, `Tidy layout` column view (upstream → changed →
+  downstream → impacted), text filter, and Graph / List view (list is sorted
+  by impact score: security × dependents × lines)
+- clicking a card opens the inspector (why it matters, lines / dependents /
+  impact score, linked findings, evidence paths with copy, in/out
+  relationships, `Open in layer`); clicking an arrow inspects the
+  relationship kind, label, badge, confidence, and detail
+- `Esc` clears node / edge / finding selection
+- empty graphs render `No material blast radius` with the
+  `letsreview layers <repo>` command; graphs without concerns render
+  `Changed code structure` but keep the impact map
+- blast nodes carry optional `filePath`, `layerId`, and `why`; edges carry
+  optional `confidence` and `detail`. The server backfills `layerId` /
+  `filePath` / `why` from the live layers when the findings JSON omits them,
+  and defaults missing edge kinds to `changed`, so old findings files keep
+  rendering.
+
+API:
+
+```txt
+GET /api/change-stack/blast
+GET /api/projects/{projectID}/change-stack/blast
+```
+
+Returns `{ stats, nodes, edges, securityConcerns }` from the same stack the
+overview serves.
 
 ## Sessions Mode
 
@@ -290,8 +446,25 @@ Diffs render as DOM split rows (old pane | new pane) inside file cards.
 - unchanged runs longer than 8 lines collapse behind an "N unmodified lines"
   bar
 - very large files truncate at 900 changed rows per file
-- syntax highlighting is lightweight token coloring in the browser; it is not
-  language-server semantic highlighting
+- **"Should be git ignored" alert layer**: files that match the repo's own
+  ignore rules despite being tracked (exact, via `git check-ignore
+  --no-index`), well-known generated-artifact patterns heuristically
+  (`.playwright-mcp/`, `dist/`, `*.log`, `.env`, …), or paths the layering
+  pass flags as generated/local-only (`gitignored` array in
+  `layers-output.json`), are pulled out of their layers into one trailing
+  alert layer. It only exists when at least one such file is in the diff;
+  heuristic-only and AI-only matches carry a `maybeIgnored` flag (exact
+  repo-rule matches do not). Uncovered diff files also merge into the layering data's own "Additional
+  changes" layer instead of creating a same-titled duplicate
+- syntax highlighting is powered by `gpu-lexer` (npm), a small language-agnostic
+  WebGPU model that runs entirely in the browser — no code leaves the machine.
+  Each visible file version (old and new text rebuilt from the diff rows) is
+  parsed whole-file once, and the resulting spans are sliced per diff line
+- browsers without WebGPU, or any line not yet parsed, fall back to the
+  built-in regex tokenizer, so the diff never renders unhighlighted or blocked.
+  Collapsed files and whitespace-only bodies skip GPU parsing entirely
+- highlighting is approximate token coloring; it is not language-server
+  semantic highlighting
 - a minimap on the right edge of the layer page tracks position and marks
   changed regions
 
@@ -305,11 +478,14 @@ Hash routes carry the project ID so a review URL is shareable:
 #/project/<projectID>/layers/<n>                 (files view, all files)
 #/project/<projectID>/layers/<n>?view=diagrams   (sequence diagrams)
 #/project/<projectID>/layers/<n>?view=files&file=<path>   (file tree + one diff)
+#/project/<projectID>/files[?file=<path>]        (flat all-files view — every changed file across layers, layer-independent)
 ```
 
 Project-less forms (`#/overview`, `#/layers/1`) resolve to the default
 project; the URL upgrades to the project-scoped form once the project is
-known. The URL the CLI prints (`?project=<id>`) opens the same place.
+known. The URL the CLI prints (`#/project/<id>/overview`) opens the same
+place; a legacy `?project=<id>` query param is still accepted and stripped
+from the address bar.
 
 ## Keyboard Navigation
 
@@ -437,31 +613,28 @@ Override:
 ./letsreview mcp -addr 127.0.0.1:6000
 ```
 
-MCP protocol is JSON-RPC over stdio. It implements:
+MCP protocol is JSON-RPC over stdio, served with `mark3labs/mcp-go` (`internal/mcp/server.go`). It implements:
 
 - `initialize`
 - `ping`
 - `tools/list`
 - `tools/call`
-- `subscriptions/listen` (for MCP clients that support async notifications)
 
-Protocol version:
+Event delivery is poll-based via `get_pending_events` (never blocks); there is no push subscription method.
 
-```txt
-2024-11-05
-```
+Protocol version is negotiated by the SDK (supports `2024-11-05` and newer).
 
 Server info:
 
 ```txt
 name: letsreview
-version: 0.1.0
 ```
+
+Version tracks `internal/version.Version`.
 
 Capabilities advertised in `initialize`:
 
 - `tools`
-- `subscriptions`
 
 ## Event Model
 
@@ -631,19 +804,38 @@ Change-stack endpoints (what the web UI uses):
 
 ```txt
 GET /api/change-stack/overview                     (default project)
+GET /api/change-stack/blast                        (default project)
+GET /api/change-stack/pipeline                     (default project)
+POST /api/change-stack/pipeline/retry              (default project)
 GET /api/projects/{projectID}/change-stack/overview
 GET /api/projects/{projectID}/change-stack/revision
 GET /api/projects/{projectID}/change-stack/layers/{layerID}
+GET /api/projects/{projectID}/change-stack/blast
+GET /api/projects/{projectID}/change-stack/pipeline
+POST /api/projects/{projectID}/change-stack/pipeline/retry
+POST /api/projects/{projectID}/apply-suggestion    (write a suggested change into the working tree)
 GET /demo.json                                     (bundled demo stack for static preview)
 ```
 
 `overview` returns the whole stack view model: PR card, stats, summary,
 findings, pre-merge checks, security review, and summarized layers (sections
 dropped). `layers/{layerID}` returns one layer with full diff sections.
+`blast` returns `{ stats, nodes, edges, securityConcerns }` for the
+Security blast-radius page. `pipeline` returns the generation state machine
+(`overall` plus per-pass status, harness, model, duration, error); `retry`
+resumes from a failed pass (`202`) or reports a run in flight (`409`).
 `revision` returns a cheap revision key used for 2s polling. Layer grouping
 (`--layers-json`), findings/diagrams/blast radius (`--findings-json`), and
 the review scope (`--base`, default working tree) are set from the CLI flags
 of the owning server process.
+
+`apply-suggestion` takes `{ filePath, startLine, endLine, code }` and
+replaces lines `startLine..endLine` (1-based, inclusive) of `filePath` in
+the reviewed repo with `code`. It backs the "Apply changes" button on
+suggested-change code blocks in review findings and comments (bodies with
+fenced code blocks). The next stack poll rebuilds from the changed diff, so
+the applied edit appears in the UI immediately and the pipeline card marks
+the previous run's artifacts stale.
 
 Legacy/default-project routes:
 

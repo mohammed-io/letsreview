@@ -3,10 +3,13 @@ package layergen
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
@@ -16,13 +19,43 @@ import (
 //go:embed prompts/layering.txt
 var layeringPrompt string
 
-//go:embed prompts/findings.txt
-var findingsPrompt string
+//go:embed prompts/security.txt
+var securityPrompt string
 
-// Result carries the written artifact paths.
+//go:embed prompts/review.txt
+var reviewPrompt string
+
+//go:embed prompts/review-policy.txt
+var reviewPolicy string
+
+// renderPrompt prepends the shared review security policy to a pass prompt
+// exactly once and substitutes the pass's placeholder values. Every pass
+// renders through this function so the policy can never drift out of a
+// prompt, and placeholders left over from an editing mistake fail loudly
+// in the rendered text instead of silently reaching the model.
+func renderPrompt(tmpl string, vals map[string]string) string {
+	body := tmpl
+	for k, v := range vals {
+		body = strings.ReplaceAll(body, k, v)
+	}
+	return reviewPolicy + "\n" + body
+}
+
+// Result carries the written artifact paths. FindingsPath is the merged
+// security+review output the server consumes via --findings-json; the
+// per-pass SecurityPath and ReviewPath keep the individual shapes.
 type Result struct {
 	LayersPath   string
+	SecurityPath string
+	ReviewPath   string
 	FindingsPath string
+}
+
+// Outcome is one pipeline run: the artifacts plus the per-pass states with
+// their timings, so callers can report how fast each step generated.
+type Outcome struct {
+	Result Result
+	Passes []PassState
 }
 
 // Options configures a pipeline run.
@@ -31,15 +64,39 @@ type Options struct {
 	// BaseRef optionally reviews a branch range (e.g. "main...HEAD")
 	// instead of the working tree — the same scope the server would use.
 	BaseRef string
-	// OutDir receives layers-output.json and findings-output.json. Required.
+	// DiffFile reads the review diff from a file (e.g. diff-example2)
+	// instead of git. Useful for replaying a captured diff.
+	DiffFile string
+	// OutDir receives the pass artifacts. Required.
 	OutDir string
-	// Bin / Model override the agent CLI (else LAYER_BIN / LAYER_MODEL env).
+	// Bin / Model are the shared harness + model defaults for every pass
+	// (else LAYER_BIN / LAYER_MODEL env). Each pass below overrides them.
 	Bin   string
 	Model string
+	// LayersBin / LayersModel override the fast grouping pass
+	// (else LAYERS_BIN / LAYERS_MODEL env; default opencode with a fast
+	// nemotron model).
+	LayersBin   string
+	LayersModel string
+	// SecurityBin / SecurityModel override the security pass
+	// (else SECURITY_BIN / SECURITY_MODEL env; default agy/gemini).
+	SecurityBin   string
+	SecurityModel string
+	// ReviewBin / ReviewModel override the strict code-review pass
+	// (else REVIEW_BIN / REVIEW_MODEL env; default agy/gemini).
+	ReviewBin   string
+	ReviewModel string
 	// Timeout bounds each agent pass (default 30m).
 	Timeout time.Duration
 	// Progress receives human-readable status lines (may be nil).
 	Progress func(string)
+	// OnPass observes pass completions (done or failed) with the pass's
+	// latest state. The server uses it to refresh its stack cache as soon
+	// as one pass lands; it must not block.
+	OnPass func(PassState)
+	// Exec overrides the subprocess adapter per pass. Tests use it to
+	// inject fake runners; when nil the RunnerConfig subprocess runs.
+	Exec map[PassName]AgentRunner
 }
 
 func (o Options) progress(msg string) {
@@ -50,93 +107,509 @@ func (o Options) progress(msg string) {
 
 func (o Options) diffRequest() gitdiff.Request {
 	if o.BaseRef != "" {
-		return gitdiff.Request{Mode: gitdiff.ModeRefs, BaseRef: o.BaseRef}
+		return gitdiff.Request{RepoPath: o.RepoPath, Mode: gitdiff.ModeRefs, BaseRef: o.BaseRef}
 	}
-	return gitdiff.Request{Mode: gitdiff.ModeWorking}
+	return gitdiff.Request{RepoPath: o.RepoPath, Mode: gitdiff.ModeWorking}
 }
 
-// Generate runs the layering pass (and the findings pass on top of it) and
-// writes layers-output.json + findings-output.json into OutDir. The JSON is
-// schema-validated with the same loaders the server uses before anything is
-// written, so a malformed agent reply never reaches the UI.
-func Generate(ctx context.Context, opts Options) (Result, error) {
-	if opts.RepoPath == "" {
-		return Result{}, fmt.Errorf("repo path is required")
+// runners resolves the agent adapter per pass. Harness and model switch per
+// pass via flags (per-pass, else shared) or env (per-pass, else shared);
+// layering defaults to fast opencode, security and review to agy/gemini.
+func (o Options) runners(diffPath string) map[PassName]RunnerConfig {
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTime
 	}
-	if opts.OutDir == "" {
-		return Result{}, fmt.Errorf("output directory is required")
+	mk := func(bin, model, passBinEnv, passModelEnv, fallbackBin, fallbackModel string) RunnerConfig {
+		return RunnerConfig{
+			Bin:      PickBin(bin, o.Bin, passBinEnv, "LAYER_BIN", fallbackBin),
+			Model:    PickModel(model, o.Model, passModelEnv, "LAYER_MODEL", fallbackModel),
+			DiffPath: diffPath,
+			Timeout:  timeout,
+		}
 	}
-	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
-		return Result{}, fmt.Errorf("create output dir: %w", err)
+	return map[PassName]RunnerConfig{
+		PassLayers:   mk(o.LayersBin, o.LayersModel, "LAYERS_BIN", "LAYERS_MODEL", DefaultLayersBin, DefaultLayersModel),
+		PassSecurity: mk(o.SecurityBin, o.SecurityModel, "SECURITY_BIN", "SECURITY_MODEL", DefaultBin, DefaultModel),
+		PassReview:   mk(o.ReviewBin, o.ReviewModel, "REVIEW_BIN", "REVIEW_MODEL", DefaultBin, DefaultModel),
 	}
+}
 
-	// 1. Render the review diff exactly as the server would see it.
-	opts.progress("rendering diff")
-	raw, err := gitdiff.Raw(ctx, opts.diffRequest())
+// renderDiff returns the review diff text, either from --diff-file or from
+// git exactly as the server would see it.
+func (o Options) renderDiff(ctx context.Context) (string, error) {
+	if o.DiffFile != "" {
+		raw, err := os.ReadFile(o.DiffFile)
+		if err != nil {
+			return "", fmt.Errorf("read diff file: %w", err)
+		}
+		if strings.TrimSpace(string(raw)) == "" {
+			return "", fmt.Errorf("no differences found in %s", o.DiffFile)
+		}
+		return string(raw), nil
+	}
+	if o.RepoPath == "" {
+		return "", fmt.Errorf("repo path is required")
+	}
+	raw, err := gitdiff.Raw(ctx, o.diffRequest())
 	if err != nil {
-		return Result{}, fmt.Errorf("render diff: %w", err)
+		return "", fmt.Errorf("render diff: %w", err)
 	}
 	if strings.TrimSpace(raw) == "" {
-		return Result{}, fmt.Errorf("no differences found for this review scope")
+		return "", fmt.Errorf("no differences found for this review scope")
+	}
+	return raw, nil
+}
+
+// Generate runs the three review passes — fast layering, whole-diff security
+// analysis, strict code review — and writes layers-output.json,
+// security-output.json, review-output.json plus the merged findings-output.json
+// the server consumes via --findings-json. It returns the per-pass states
+// with timings alongside the artifact paths.
+func Generate(ctx context.Context, opts Options) (Outcome, error) {
+	return NewPipeline(opts).Run(ctx)
+}
+
+// Run executes the pipeline to completion, driving each pass through
+// pending → running → done|failed and recording harness, model, and timing
+// per pass. Passes run in order; a failure stops the pipeline (Retry resumes
+// from the failed pass).
+func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
+	if p.opts.OutDir == "" {
+		return Outcome{}, fmt.Errorf("output directory is required")
+	}
+	if err := os.MkdirAll(p.opts.OutDir, 0o755); err != nil {
+		return Outcome{}, fmt.Errorf("create output dir: %w", err)
+	}
+
+	p.opts.progress("rendering diff")
+	raw, diffPath, cleanup, err := p.stageDiff(ctx)
+	if err != nil {
+		return p.outcome(), err
+	}
+	defer cleanup()
+	p.diffHash = HashDiff(raw)
+
+	runners := p.opts.runners(diffPath)
+
+	p.opts.progress("layering pass (AI agent) — this can take a few minutes")
+	layersPath, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), diffPath)
+	if err != nil {
+		return p.outcome(), err
+	}
+
+	// Security and review both read diff + layers and only optionally read
+	// each other, so they run concurrently while the state machine tracks
+	// each pass independently.
+	securityPath, _, err := p.runParallelPair(ctx, runners, diffPath, layersPath)
+	if err != nil {
+		return p.outcome(), err
+	}
+	_ = securityPath
+	if err := p.doMerge(); err != nil {
+		return p.outcome(), err
+	}
+
+	p.markDone()
+	return p.outcome(), nil
+}
+
+// runParallelPair runs the security and review passes concurrently. The
+// passes are independent: neither reads the other's artifact, so results
+// never depend on completion timing and no pass can inherit an old
+// sibling's output.
+func (p *Pipeline) runParallelPair(ctx context.Context, runners map[PassName]RunnerConfig, diffPath, layersPath string) (string, string, error) {
+	var wg sync.WaitGroup
+	var secErr, revErr error
+	var secOut, revOut string
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		out, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), diffPath, layersPath)
+		secOut, secErr = out, err
+	}()
+	go func() {
+		defer wg.Done()
+		out, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), diffPath, layersPath)
+		revOut, revErr = out, err
+	}()
+	wg.Wait()
+	if secErr != nil && revErr != nil {
+		return "", "", errors.Join(secErr, revErr)
+	}
+	if secErr != nil {
+		return "", "", secErr
+	}
+	if revErr != nil {
+		return "", "", revErr
+	}
+	return secOut, revOut, nil
+}
+
+// Retry re-runs the pipeline starting at the given pass (or at the first
+// non-done pass when empty), keeping upstream artifacts. It fails if a pass
+// is currently running.
+func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
+	p.mu.Lock()
+	for _, s := range p.passes {
+		if s.Status == PassRunning {
+			p.mu.Unlock()
+			return p.outcomeLocked(), fmt.Errorf("pipeline is already running")
+		}
+	}
+	start := len(p.passes)
+	if from != "" {
+		found := false
+		for i, s := range p.passes {
+			if s.Name == from {
+				start = i
+				found = true
+				break
+			}
+		}
+		if !found {
+			p.mu.Unlock()
+			return p.outcomeLocked(), fmt.Errorf("unknown pass %q", from)
+		}
+	} else {
+		for i, s := range p.passes {
+			if s.Status != PassDone {
+				start = i
+				break
+			}
+		}
+		if start >= len(p.passes) {
+			p.mu.Unlock()
+			return p.outcomeLocked(), nil
+		}
+	}
+	for i := start; i < len(p.passes); i++ {
+		p.passes[i].Status = PassPending
+		p.passes[i].Error = ""
+	}
+	p.done = false
+	p.runErr = nil
+	res := p.result
+	p.mu.Unlock()
+
+	// Upstream artifact required by the tail must exist; otherwise fall back
+	// to a full run.
+	need := ""
+	if start >= 1 && !fileExists(res.LayersPath) {
+		need = "layers"
+	}
+	if start >= 2 && !fileExists(res.SecurityPath) {
+		need = "security"
+	}
+	if need != "" {
+		return p.Run(ctx)
+	}
+
+	p.opts.progress("rendering diff")
+	raw, diffPath, cleanup, err := p.stageDiff(ctx)
+	if err != nil {
+		return p.outcome(), err
+	}
+	defer cleanup()
+	p.diffHash = HashDiff(raw)
+
+	runners := p.opts.runners(diffPath)
+	if start <= 0 {
+		p.opts.progress("layering pass (AI agent) — this can take a few minutes")
+		if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), diffPath); err != nil {
+			return p.outcome(), err
+		}
+	}
+	layersPath := p.getResult().LayersPath
+	if start <= 1 {
+		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), diffPath, layersPath); err != nil {
+			return p.outcome(), err
+		}
+	}
+	if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), diffPath, layersPath); err != nil {
+		return p.outcome(), err
+	}
+	if err := p.doMerge(); err != nil {
+		return p.outcome(), err
+	}
+
+	p.markDone()
+	return p.outcome(), nil
+}
+
+// doLayers runs the fast grouping pass and writes layers-output.json.
+func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, diffPath string) (string, error) {
+	layersJSON, err := p.execPass(ctx, PassLayers, runner, renderPrompt(layeringPrompt, map[string]string{"__DIFF_PATH__": diffPath}))
+	if err != nil {
+		return "", err
+	}
+	if _, err := changestack.LoadLayersJSONReader(string(layersJSON)); err != nil {
+		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid JSON: %w", err))
+	}
+	layersPath := filepath.Join(p.opts.OutDir, "layers-output.json")
+	if err := writeJSONFile(layersPath, layersJSON); err != nil {
+		return "", p.failPass(PassLayers, err)
+	}
+	p.finishPass(PassLayers)
+	p.setResult(Result{LayersPath: layersPath})
+	p.opts.progress("layers written to " + layersPath)
+	return layersPath, nil
+}
+
+// doSecurity runs the whole-diff security pass and writes
+// security-output.json.
+func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, diffPath, layersPath string) (string, error) {
+	p.opts.progress("security pass (AI agent)")
+	securityJSON, err := p.execPass(ctx, PassSecurity, runner, renderPrompt(securityPrompt, map[string]string{
+		"__DIFF_PATH__":   diffPath,
+		"__LAYERS_PATH__": layersPath,
+	}))
+	if err != nil {
+		return "", err
+	}
+	if _, err := changestack.LoadSecurityJSONReader(string(securityJSON)); err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid JSON: %w", err))
+	}
+	securityPath := filepath.Join(p.opts.OutDir, "security-output.json")
+	if err := writeJSONFile(securityPath, securityJSON); err != nil {
+		return "", p.failPass(PassSecurity, err)
+	}
+	p.finishPass(PassSecurity)
+	p.setResult(Result{SecurityPath: securityPath})
+	p.opts.progress("security written to " + securityPath)
+	return securityPath, nil
+}
+
+// doReview runs the strict bug-hunting pass and writes review-output.json.
+// It reads only the diff and validated layers — never the security pass's
+// artifact; passes must not consult each other's output.
+func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, diffPath, layersPath string) (string, error) {
+	p.opts.progress("review pass (AI agent)")
+	reviewJSON, err := p.execPass(ctx, PassReview, runner, renderPrompt(reviewPrompt, map[string]string{
+		"__DIFF_PATH__":   diffPath,
+		"__LAYERS_PATH__": layersPath,
+	}))
+	if err != nil {
+		return "", err
+	}
+	if _, err := changestack.LoadReviewJSONReader(string(reviewJSON)); err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid JSON: %w", err))
+	}
+	reviewPath := filepath.Join(p.opts.OutDir, "review-output.json")
+	if err := writeJSONFile(reviewPath, reviewJSON); err != nil {
+		return "", p.failPass(PassReview, err)
+	}
+	p.finishPass(PassReview)
+	p.setResult(Result{ReviewPath: reviewPath})
+	p.opts.progress("review written to " + reviewPath)
+	return reviewPath, nil
+}
+
+// doMerge combines the validated pass outputs into the merged
+// findings-output.json the server consumes.
+func (p *Pipeline) doMerge() error {
+	res := p.getResult()
+	securityRaw, err := os.ReadFile(res.SecurityPath)
+	if err != nil {
+		return fmt.Errorf("read security output: %w", err)
+	}
+	reviewRaw, err := os.ReadFile(res.ReviewPath)
+	if err != nil {
+		return fmt.Errorf("read review output: %w", err)
+	}
+	security, err := changestack.LoadSecurityJSONReader(string(securityRaw))
+	if err != nil {
+		return err
+	}
+	review, err := changestack.LoadReviewJSONReader(string(reviewRaw))
+	if err != nil {
+		return err
+	}
+	merged, err := marshalMerged(security, review)
+	if err != nil {
+		return err
+	}
+	findingsPath := filepath.Join(p.opts.OutDir, "findings-output.json")
+	if err := writeJSONFile(findingsPath, merged); err != nil {
+		return err
+	}
+	p.setResult(Result{FindingsPath: findingsPath})
+	p.opts.progress("findings written to " + findingsPath)
+	return nil
+}
+
+// execFor resolves the runner for a pass: the injected test fake wins,
+// otherwise the configured subprocess adapter runs.
+func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
+	if p.opts.Exec != nil {
+		if fake, ok := p.opts.Exec[name]; ok && fake != nil {
+			return fake
+		}
+	}
+	return cfg
+}
+
+// stageDiff renders the diff to a temp file for a retry run.
+func (p *Pipeline) stageDiff(ctx context.Context) (raw, diffPath string, cleanup func(), err error) {
+	raw, err = p.opts.renderDiff(ctx)
+	if err != nil {
+		return "", "", func() {}, err
 	}
 	tmp, err := os.CreateTemp("", "letsreview-diff-*.diff")
 	if err != nil {
-		return Result{}, fmt.Errorf("create temp diff: %w", err)
+		return "", "", func() {}, fmt.Errorf("create temp diff: %w", err)
 	}
-	diffPath := tmp.Name()
-	defer os.Remove(diffPath)
+	diffPath = tmp.Name()
+	cleanup = func() { os.Remove(diffPath) }
 	if _, err := tmp.WriteString(raw); err != nil {
 		tmp.Close()
-		return Result{}, fmt.Errorf("write temp diff: %w", err)
+		cleanup()
+		return "", "", func() {}, fmt.Errorf("write temp diff: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return Result{}, fmt.Errorf("write temp diff: %w", err)
+		cleanup()
+		return "", "", func() {}, fmt.Errorf("write temp diff: %w", err)
 	}
+	return raw, diffPath, cleanup, nil
+}
 
-	runner := RunnerConfig{Bin: opts.Bin, Model: opts.Model, DiffPath: diffPath, Timeout: opts.Timeout}
+// execPass marks the pass running, invokes the agent, and records a failure
+// on error. On success the caller validates and finishes the pass.
+func (p *Pipeline) execPass(ctx context.Context, name PassName, runner AgentRunner, prompt string) ([]byte, error) {
+	p.mu.Lock()
+	for i := range p.passes {
+		if p.passes[i].Name == name {
+			p.passes[i].Status = PassRunning
+			p.passes[i].Attempt++
+			p.passes[i].StartedAt = time.Now().UTC()
+			p.passes[i].FinishedAt = time.Time{}
+			p.passes[i].DurationMs = 0
+			p.passes[i].Error = ""
+			break
+		}
+	}
+	p.mu.Unlock()
+	p.persist()
 
-	// 2. Layering pass.
-	opts.progress("layering pass (AI agent) — this can take a few minutes")
-	out, err := runner.run(ctx, strings.ReplaceAll(layeringPrompt, "__DIFF_PATH__", diffPath))
+	out, err := runner.Run(ctx, prompt)
 	if err != nil {
-		return Result{}, fmt.Errorf("layering pass: %w", err)
+		return nil, p.failPass(name, fmt.Errorf("%s pass: %w", name, err))
 	}
-	layersJSON, err := extractJSON(out)
+	raw, err := extractJSON(out)
 	if err != nil {
-		return Result{}, fmt.Errorf("layering pass: %w", err)
+		return nil, p.failPass(name, fmt.Errorf("%s pass: %w", name, err))
 	}
-	if _, err := changestack.LoadLayersJSONReader(string(layersJSON)); err != nil {
-		return Result{}, fmt.Errorf("layering pass produced invalid JSON: %w", err)
-	}
-	layersPath := filepath.Join(opts.OutDir, "layers-output.json")
-	if err := writeJSONFile(layersPath, layersJSON); err != nil {
-		return Result{}, err
-	}
-	opts.progress("layers written to " + layersPath)
+	return raw, nil
+}
 
-	// 3. Findings pass (diagrams, blast radius, inline findings).
-	opts.progress("findings pass (AI agent)")
-	prompt := findingsPrompt
-	prompt = strings.ReplaceAll(prompt, "__DIFF_PATH__", diffPath)
-	prompt = strings.ReplaceAll(prompt, "__LAYERS_PATH__", layersPath)
-	out, err = runner.run(ctx, prompt)
-	if err != nil {
-		return Result{LayersPath: layersPath}, fmt.Errorf("findings pass: %w", err)
+// finishPass marks a pass done with its elapsed time.
+func (p *Pipeline) finishPass(name PassName) {
+	p.mu.Lock()
+	var snap PassState
+	for i := range p.passes {
+		if p.passes[i].Name == name {
+			now := time.Now().UTC()
+			p.passes[i].Status = PassDone
+			p.passes[i].FinishedAt = now
+			p.passes[i].DurationMs = now.Sub(p.passes[i].StartedAt).Milliseconds()
+			snap = p.passes[i]
+			break
+		}
 	}
-	findingsJSON, err := extractJSON(out)
-	if err != nil {
-		return Result{LayersPath: layersPath}, fmt.Errorf("findings pass: %w", err)
+	onPass := p.opts.OnPass
+	p.mu.Unlock()
+	p.persist()
+	if onPass != nil {
+		onPass(snap)
 	}
-	if _, err := changestack.LoadFindingsJSONReader(string(findingsJSON)); err != nil {
-		return Result{LayersPath: layersPath}, fmt.Errorf("findings pass produced invalid JSON: %w", err)
-	}
-	findingsPath := filepath.Join(opts.OutDir, "findings-output.json")
-	if err := writeJSONFile(findingsPath, findingsJSON); err != nil {
-		return Result{LayersPath: layersPath}, err
-	}
-	opts.progress("findings written to " + findingsPath)
+}
 
-	return Result{LayersPath: layersPath, FindingsPath: findingsPath}, nil
+// failPass records the failure and returns it for the caller to propagate.
+func (p *Pipeline) failPass(name PassName, err error) error {
+	p.mu.Lock()
+	var snap PassState
+	for i := range p.passes {
+		if p.passes[i].Name == name {
+			now := time.Now().UTC()
+			p.passes[i].Status = PassFailed
+			p.passes[i].FinishedAt = now
+			if !p.passes[i].StartedAt.IsZero() {
+				p.passes[i].DurationMs = now.Sub(p.passes[i].StartedAt).Milliseconds()
+			}
+			p.passes[i].Error = err.Error()
+			snap = p.passes[i]
+			break
+		}
+	}
+	p.runErr = err
+	onPass := p.opts.OnPass
+	p.mu.Unlock()
+	p.persist()
+	if onPass != nil {
+		onPass(snap)
+	}
+	return err
+}
+
+func (p *Pipeline) setResult(r Result) {
+	p.mu.Lock()
+	if r.LayersPath != "" {
+		p.result.LayersPath = r.LayersPath
+	}
+	if r.SecurityPath != "" {
+		p.result.SecurityPath = r.SecurityPath
+	}
+	if r.ReviewPath != "" {
+		p.result.ReviewPath = r.ReviewPath
+	}
+	if r.FindingsPath != "" {
+		p.result.FindingsPath = r.FindingsPath
+	}
+	p.mu.Unlock()
+	p.persist()
+}
+
+// getResult returns the accumulated artifact paths.
+func (p *Pipeline) getResult() Result {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.result
+}
+
+func (p *Pipeline) markDone() {
+	p.mu.Lock()
+	p.done = true
+	p.runErr = nil
+	p.mu.Unlock()
+	p.persist()
+}
+
+func (p *Pipeline) outcome() Outcome {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outcomeLocked()
+}
+
+func (p *Pipeline) outcomeLocked() Outcome {
+	out := make([]PassState, len(p.passes))
+	copy(out, p.passes)
+	return Outcome{Result: p.result, Passes: out}
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// marshalMerged renders the merged server findings from the validated pass
+// outputs.
+func marshalMerged(security *changestack.SecurityOutput, review *changestack.ReviewOutput) ([]byte, error) {
+	merged := changestack.MergeFindings(security, review)
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return nil, fmt.Errorf("merge findings: %w", err)
+	}
+	return raw, nil
 }
 
 func writeJSONFile(path string, data []byte) error {

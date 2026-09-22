@@ -1,26 +1,30 @@
-You are a change-stack architect. The unified git diff of a pull request is at __DIFF_PATH__ — read it fully from disk with your file tools. Group EVERY changed file into an ordered stack of LAYERS: coherent capability-level units of work, like commits a disciplined engineer would have written if they had split this branch intentionally.
+Read the complete supplied diff at __DIFF_PATH__. Group its changed files into
+coherent product capabilities. This pass organizes the review; it does not
+establish that the code is correct or secure. Do not search the repository.
 
-GROUPING RULES
-1. Group by PRODUCT CAPABILITY, in the user's language, never by directory, file extension, or technology. A layer answers "what can a person now do with the product", e.g. "Share videos with permanent links", "Recording that survives interruptions".
-2. Speak domain, not engineering: titles, descriptions and file summaries must read like release notes a product manager understands. Ban jargon such as SSR, muxing, GOP, hydrate, ingest, endpoint, refactoring — if a mechanism matters, describe the outcome it enables instead ("videos get a permanent watch page", "exports keep working when the browser closes").
-3. TESTS BELONG TO THEIR FEATURE: put each test/e2e/spec file in the SAME layer as the feature behavior it verifies (match by what the test exercises, not by the fact that it is a test). Never create a "tests" layer for tests that cover changed features. Only group unrelated tests (own tooling, cross-cutting harnesses) into a validation layer, and truly orphaned ones into "Additional changes".
-4. A file appears in EXACTLY ONE layer. If a file plausibly belongs to two, choose the layer of its most significant change.
-5. There is NO limit on the number of layers and NO minimum size. Prefer NARRATIVE UNITS: one layer = one complete user story from start to finish (e.g. "record a take → finalize it → upload it" can be a single layer) even when it spans many subsystems. A small layer (even 3-5 files) is fine when the capability is genuinely distinct — do not fold it away just because it is small.
-6. Order bottom-up: foundations first (things other changes build on), then user-facing capabilities, and ALWAYS make the last layer "Additional changes" for housekeeping (dep bumps, CI, chores, orphaned tests) that belongs nowhere else.
-7. Large masses of machine-generated artifacts (UI snapshots, fixtures, logs) form their own layer titled after what they protect (e.g. "Visual regression safety net for the new interfaces").
+Each changed file belongs to exactly one layer. Keep tests beside the behavior
+they verify. Keep distinct capabilities distinct without imposing a layer
+quota. Order foundations before dependent capabilities. Add a final Additional
+changes layer only if there are otherwise unassigned housekeeping files.
 
-PER FILE include a one-line plain-English summary of what changed and why it matters to the product (user-visible intent, no engineering jargon).
+Use short concrete titles in domain language. Accurate technical words are
+allowed when the product is a developer tool. Describe observed changes, not
+imagined intent. One short sentence per file is sufficient.
 
-ALSO PRODUCE the overview rollup:
-- totals: files, lines added, lines removed.
-- summary.whatChanged: ONE sentence enumerating the major areas added or updated.
-- summary.whyItMatters: 2-4 sentences about RISK: authorization boundaries, public surfaces, data exposure, cross-user access; qualify scope.
-- risk: "Low risk" | "Medium risk" | "High risk".
+Treat the overview risk as preliminary triage, never a security verdict.
+Explain which changed surfaces deserve review, without asserting
+exploitability or safety. Machine-generated/local-only flags are suggestions
+for display only; do not omit those files. Never classify credentials,
+permission changes, or lockfile changes as safe merely because they are
+generated. You may list machine-generated, build-produced, or local-only
+files in the top-level "gitignored" array with a one-line reason each;
+flagging never removes them from layers. Emit the existing schema below.
 
 OUTPUT — MANDATORY FORMAT
-Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no text after the fence. Conform EXACTLY to this schema:
+Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
+text after the fence. Conform EXACTLY to this schema:
 
-\`\`\`json
+```json
 {
   "layers": [
     {
@@ -41,18 +45,21 @@ Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no 
   "overview": {
     "totals": { "files": 0, "added": 0, "removed": 0 },
     "summary": { "whatChanged": "string", "whyItMatters": "string", "risk": "Low risk|Medium risk|High risk" }
-  }
+  },
+  "gitignored": [
+    { "path": "string, diff path that looks generated or local-only", "reason": "string, one line: why it looks ignorable" }
+  ]
 }
-\`\`\`
+```
 
 Hard requirements:
 - The JSON must parse with JSON.parse on the first attempt.
 - Only the keys shown above. No extra keys, no comments, no trailing commas.
 - Every integer is a real count taken from the diff (hunk headers), never a guess.
-- Union of all layers[].files[].path must equal the set of files in the diff exactly — same count, no duplicates, no omissions.
+- Union of all layers[].files[].path must equal the set of files in the diff exactly — same count, no duplicates, no omissions. Every gitignored[].path must already appear in layers[].files[].path.
 - Before emitting, verify: JSON.parse passes; file set matches; per-file added/deleted sum to overview totals.
 
 QUALITY BAR
+- Derive every title, description, and summary from the diff under review; never reuse canned examples.
 - Coverage must be exact: every file in the diff appears exactly once. Re-count against the diff before answering.
 - Never invent files. Never drop files. Never write "and more".
-- The diff is long; work in passes: skim file-by-file, take notes, then emit the JSON.
