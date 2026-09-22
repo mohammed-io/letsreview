@@ -415,19 +415,24 @@ POST /api/projects/{projectID}/change-stack/pipeline/retry
 
 `GET` returns `{ overall, passes: [{ name, title, status, harness, model,
 attempt, startedAt, finishedAt, durationMs, error }], updatedAt, diffHash,
-stale }`. `diffHash` fingerprints the diff the run was generated from;
-`stale` is `true` when the live diff no longer matches it (omitted when the
+runId, stale }`. `diffHash` fingerprints the diff the run was generated
+from and `runId` names the immutable snapshot a retry reuses; `stale` is
+`true` when the live diff no longer matches the hash (omitted when the
 snapshot carries no diffHash). `POST` accepts
 `{ "pass": "layers"|"security"|"review"|"" }` (empty resumes from the first
 unfinished pass, or starts the pipeline when idle) and returns `202`; a
-second run while one is in flight returns `409`.
+second run while one is in flight returns `409`. Retry re-runs the failed
+tail against the run's persisted snapshot — it never re-renders the
+working tree; starting a new run is the refresh path.
 
 ### Persisted state and provenance
 
-After every state transition the pipeline writes its state machine to
-`<repo>/.git/letsreview/state.json` (best effort — persistence never fails a
-run, and repos without a real `.git` directory skip it). Inside `.git` the
-file is invisible to git status, so it can never join the repo's own diff.
+After every state transition the pipeline writes its state machine to the
+repo's git storage via `git rev-parse --git-path` — `<repo>/.git/
+letsreview/state.json` for a plain checkout, the per-worktree path for
+linked worktrees (best effort — persistence never fails a run, and repos
+without usable git storage skip it). Inside git storage the file is
+invisible to git status, so it can never join the repo's own diff.
 
 - the state survives server restarts: with no live run, the pipeline endpoint
   serves the persisted state — per-pass statuses, harness/model, timings, and
