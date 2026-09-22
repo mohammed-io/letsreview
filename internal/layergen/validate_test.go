@@ -71,7 +71,7 @@ func TestDecodeGroupingRejectsBadShapes(t *testing.T) {
 }
 
 func TestHydrateLayersJSONOverwritesDeterministicFields(t *testing.T) {
-	m, err := BuildManifest(fixtureDiff + "diff --git a/go.sum b/go.sum\n--- a/go.sum\n+++ b/go.sum\n@@ -1,1 +1,2 @@\n old\n+new\n")
+	m, err := BuildManifest(fixtureDiff + "diff --git a/go.sum b/go.sum\n--- a/go.sum\n+++ b/go.sum\n@@ -1,1 +1,1 @@\n-old\n+new\n")
 	if err != nil {
 		t.Fatal(err)
 	}

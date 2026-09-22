@@ -271,6 +271,20 @@ func execBounded(ctx context.Context, bin string, args []string, dir string) (st
 	return stdout.String(), nil
 }
 
+// resolveRealPath returns the symlink-resolved form of dir so profile
+// regexes match kernel-resolved paths (/var/... is a symlink to
+// /private/var/... on macOS; a mismatched prefix silently denies
+// everything). Falls back to the cleaned input when resolution fails.
+func resolveRealPath(dir string) string {
+	if dir == "" {
+		return dir
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
 // sandboxSpec builds the OS containment profile for this launch. Reads:
 // staged inputs, the harness binary's own directory, agent config roots,
 // and system paths. Writes: the per-run scratch directory only. Exec: /bin,
@@ -283,18 +297,18 @@ func (c RunnerConfig) sandboxSpec(caps HarnessCaps) (sandboxSpec, error) {
 	if resolved, err := filepath.Abs(c.Bin); err == nil {
 		binDir = filepath.Dir(resolved)
 	}
-	readRoots := append([]string{c.WorkspaceDir, c.ScratchDir}, darwinSystemReadRoots...)
+	readRoots := append([]string{resolveRealPath(c.WorkspaceDir), resolveRealPath(c.ScratchDir)}, darwinSystemReadRoots...)
 	readRoots = append(readRoots, agentConfigReadRoots()...)
 	if binDir != "" {
-		readRoots = append(readRoots, binDir)
+		readRoots = append(readRoots, resolveRealPath(binDir))
 	}
 	writeRoots := []string{}
 	if c.ScratchDir != "" {
-		writeRoots = append(writeRoots, c.ScratchDir)
+		writeRoots = append(writeRoots, resolveRealPath(c.ScratchDir))
 	}
 	execRoots := []string{"/bin", "/usr/bin"}
 	if binDir != "" {
-		execRoots = append(execRoots, binDir)
+		execRoots = append(execRoots, resolveRealPath(binDir))
 	}
 	return sandboxSpec{
 		ReadRoots:    readRoots,
