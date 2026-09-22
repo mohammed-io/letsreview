@@ -151,25 +151,53 @@ or building); execution is the responsibility of other tasks outside the
 review. Blast graphs and diagrams come from parsed repository evidence, not
 free-form model claims.
 
+The security pass selects checks from the application surfaces evidenced in the
+diff: web/API, Android/iOS and hybrid mobile, infrastructure/cloud, desktop/CLI,
+native code, libraries/devices, and AI/tool integrations. It checks common attack
+paths and removed protections across all changed files, including generated code
+and dependency-only changes. Supply-chain review covers direct, transitive and
+dev/build dependencies; package identity and registry resolution; lockfiles and
+integrity; lifecycle hooks; CI trust boundaries; signing and release artifacts.
+Each reported concern requires a concrete attacker action, prerequisites, a
+changed cause, verified evidence, impact, and a targeted mitigation. Advisory
+claims require trusted data supplied by the runner; this pass does not fetch
+packages, query vulnerability services, or execute suspicious code.
+
 Current schema limitations: security concerns can only represent High/Critical
 severity (moderate issues are not representable until the evidence schema
 lands), and review findings anchor to new-file lines only — a defect purely
 triggered by deleted code has no valid anchor and is omitted rather than
 guessed. Unavailable context is a coverage limitation, never a clean result.
+The prompt does not certify security or complete dependency coverage; an empty
+concerns list means no supported High/Critical finding was emitted from the
+supplied evidence. These review instructions are not a runtime sandbox.
 
 The security and review outputs merge into `findings-output.json`, the
 shape the server consumes via `--findings-json`.
 
 - renders the repo's review diff (working tree incl. untracked files, or the
-  `--base` range; `--diff-file` replays a captured diff file instead) to a
-  temp file
+  `--base` range; `--diff-file` replays a captured diff file instead) into
+  a private per-run staging directory
 - runs each pass through its agent harness CLI: `--bin`/`--model` are the
   shared defaults (`LAYER_BIN`/`LAYER_MODEL` env), with per-pass overrides
   `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
   `--security-bin`, `--security-model` (`SECURITY_BIN`/`SECURITY_MODEL`),
   `--review-bin`, `--review-model` (`REVIEW_BIN`/`REVIEW_MODEL`)
-- supported harnesses (detected from the binary name): `agy`, `opencode`,
-  `pi`, `codex`; unknown binaries use the opencode-style invocation
+- supported harnesses are only those whose installed CLI can enforce
+  read-only review: `agy` (`--sandbox`) and `codex` (`exec -s read-only`).
+  Every other binary — including `opencode` and `pi`, whose run modes only
+  offer auto-approval — fails closed with a configuration error before
+  anything launches. No invocation ever carries a bypass flag
+  (`--dangerously-skip-permissions`,
+  `--dangerously-bypass-approvals-and-sandbox`, `--auto`)
+- second-opinion corroboration is configured (not yet executed) with
+  `--second-opinion off|auto|always` (`SECOND_OPINION`, default `auto`)
+  and per-pass `--security-second-{bin,model,reasoning}` /
+  `--review-second-{bin,model,reasoning}`
+  (`SECURITY_SECOND_*` / `REVIEW_SECOND_*` env; defaults `agy` +
+  `gpt-6-astra` + `high` for security, `agy` + `gpt-5.6-terra` + `medium`
+  for review). Bin and model must be configured together; reasoning
+  accepts low/medium/high where the harness supports it
 - a pass failure stops its phase; re-running retries from the failed pass
   without redoing upstream work (the security and review passes are
   independent — neither reads the other's output)
@@ -194,6 +222,38 @@ The agent calls send the diff to your configured AI provider — nothing is
 uploaded by letsreview itself. Serving a repo without JSON flags starts a
 background generation run automatically; pass explicit JSON flags to serve
 static artifacts instead.
+
+### Review-only execution (enforced)
+
+The diff under review is untrusted input, so agent subprocesses never get
+broad access to your machine. Enforcement happens outside the prompt, in
+three layers:
+
+1. **Staged inputs.** Each run stages the diff (and the validated layers
+   copy for downstream passes) in a private `0700` directory with `0600`
+   contents. The agent is never pointed at the repository, your home
+   directory, or a broad temp directory, and the child process runs with
+   the staging directory as its working directory so harness project
+   config (AGENTS.md, MCP config, hooks) cannot be discovered in the
+   reviewed repo. Agent binaries resolved from inside the reviewed
+   repository are rejected outright.
+2. **Harness facilities.** Supported harnesses launch with their own
+   enforcement flags (`agy --sandbox --disable-slash-commands`, `codex exec
+   -s read-only --ephemeral --ignore-rules`) and never with bypass flags.
+3. **OS containment (macOS).** The subprocess and everything it spawns run
+   under `sandbox-exec`: reads limited to the staged inputs plus harness
+   and system paths, writes limited to a per-run scratch directory, no
+   listening sockets, and outbound network only for the configured
+   inference transport (a hosted model needs it; local-only runners get no
+   network). On other platforms the launch fails closed with a
+   configuration error rather than running unsandboxed;
+   `LETREVIEW_DISABLE_OS_SANDBOX=1` is an explicit operator override for
+   machines you control, never a default.
+
+Cancellation kills the agent's whole process group, captured output is
+size-bounded, and error messages are secret-redacted before display. The
+prompt-level policy (untrusted diff, never execute tools) is defense in
+depth — never a claim of a sandbox.
 
 ### `letsreview findings`
 

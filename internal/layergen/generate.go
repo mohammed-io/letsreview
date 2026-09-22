@@ -74,18 +74,24 @@ type Options struct {
 	Bin   string
 	Model string
 	// LayersBin / LayersModel override the fast grouping pass
-	// (else LAYERS_BIN / LAYERS_MODEL env; default opencode with a fast
-	// nemotron model).
+	// (else LAYERS_BIN / LAYERS_MODEL env).
 	LayersBin   string
 	LayersModel string
 	// SecurityBin / SecurityModel override the security pass
-	// (else SECURITY_BIN / SECURITY_MODEL env; default agy/gemini).
+	// (else SECURITY_BIN / SECURITY_MODEL env).
 	SecurityBin   string
 	SecurityModel string
 	// ReviewBin / ReviewModel override the strict code-review pass
-	// (else REVIEW_BIN / REVIEW_MODEL env; default agy/gemini).
+	// (else REVIEW_BIN / REVIEW_MODEL env).
 	ReviewBin   string
 	ReviewModel string
+	// SecondOpinion selects when corroborating second-opinion passes run
+	// (off|auto|always; empty means auto). The per-pass second-opinion
+	// models are parsed and validated now; their execution arrives with
+	// the corroboration work in a later task.
+	SecondOpinion  SecondOpinionMode
+	SecuritySecond SecondOpinionConfig
+	ReviewSecond   SecondOpinionConfig
 	// Timeout bounds each agent pass (default 30m).
 	Timeout time.Duration
 	// Progress receives human-readable status lines (may be nil).
@@ -114,8 +120,9 @@ func (o Options) diffRequest() gitdiff.Request {
 
 // runners resolves the agent adapter per pass. Harness and model switch per
 // pass via flags (per-pass, else shared) or env (per-pass, else shared);
-// layering defaults to fast opencode, security and review to agy/gemini.
-func (o Options) runners(diffPath string) map[PassName]RunnerConfig {
+// every pass defaults to agy/gemini. scratchDir is the agent-writable
+// per-run directory (empty before staging / for display-only use).
+func (o Options) runners(diffPath, scratchDir string) map[PassName]RunnerConfig {
 	timeout := o.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTime
@@ -125,7 +132,15 @@ func (o Options) runners(diffPath string) map[PassName]RunnerConfig {
 			Bin:      PickBin(bin, o.Bin, passBinEnv, "LAYER_BIN", fallbackBin),
 			Model:    PickModel(model, o.Model, passModelEnv, "LAYER_MODEL", fallbackModel),
 			DiffPath: diffPath,
-			Timeout:  timeout,
+			WorkspaceDir: func() string {
+				if diffPath == "" {
+					return ""
+				}
+				return filepath.Dir(diffPath)
+			}(),
+			ScratchDir: scratchDir,
+			RepoPath:   o.RepoPath,
+			Timeout:    timeout,
 		}
 	}
 	return map[PassName]RunnerConfig{
@@ -133,6 +148,38 @@ func (o Options) runners(diffPath string) map[PassName]RunnerConfig {
 		PassSecurity: mk(o.SecurityBin, o.SecurityModel, "SECURITY_BIN", "SECURITY_MODEL", DefaultBin, DefaultModel),
 		PassReview:   mk(o.ReviewBin, o.ReviewModel, "REVIEW_BIN", "REVIEW_MODEL", DefaultBin, DefaultModel),
 	}
+}
+
+// validateRunners enforces the review-only policy before any launch: every
+// configured harness (primary and second-opinion) must be one whose
+// installed CLI can actually enforce read-only execution, the
+// second-opinion mode must be known, and second-opinion reasoning must be
+// supported by its harness. Unsupported configuration fails closed here.
+func (o Options) validateRunners() error {
+	if _, err := ParseSecondOpinionMode(string(o.SecondOpinion)); err != nil {
+		return err
+	}
+	runners := o.runners("", "")
+	seen := map[string]bool{}
+	for _, r := range runners {
+		if seen[r.Bin] {
+			continue
+		}
+		seen[r.Bin] = true
+		if _, err := harnessCaps(r.Bin); err != nil {
+			return err
+		}
+	}
+	for _, cfg := range []SecondOpinionConfig{o.SecuritySecond, o.ReviewSecond} {
+		caps, err := harnessCaps(cfg.Bin)
+		if err != nil {
+			return fmt.Errorf("second-opinion harness: %w", err)
+		}
+		if !caps.SupportsReasoning(cfg.Reasoning) {
+			return fmt.Errorf("second-opinion harness %s does not support reasoning %q", caps.Name, cfg.Reasoning)
+		}
+	}
+	return nil
 }
 
 // renderDiff returns the review diff text, either from --diff-file or from
@@ -181,31 +228,32 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	if err := os.MkdirAll(p.opts.OutDir, 0o755); err != nil {
 		return Outcome{}, fmt.Errorf("create output dir: %w", err)
 	}
+	if err := p.opts.validateRunners(); err != nil {
+		return p.outcome(), err
+	}
 
 	p.opts.progress("rendering diff")
-	raw, diffPath, cleanup, err := p.stageDiff(ctx)
+	raw, st, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
-	defer cleanup()
+	defer st.remove()
 	p.diffHash = HashDiff(raw)
 
-	runners := p.opts.runners(diffPath)
+	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
 
 	p.opts.progress("layering pass (AI agent) — this can take a few minutes")
-	layersPath, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), diffPath)
+	layersPath, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st)
 	if err != nil {
 		return p.outcome(), err
 	}
 
-	// Security and review both read diff + layers and only optionally read
-	// each other, so they run concurrently while the state machine tracks
-	// each pass independently.
-	securityPath, _, err := p.runParallelPair(ctx, runners, diffPath, layersPath)
-	if err != nil {
+	// Security and review run concurrently: both read the staged diff and
+	// layers, and neither reads the other's output, so results never
+	// depend on completion timing.
+	if _, _, err := p.runParallelPair(ctx, runners, st, layersPath); err != nil {
 		return p.outcome(), err
 	}
-	_ = securityPath
 	if err := p.doMerge(); err != nil {
 		return p.outcome(), err
 	}
@@ -218,19 +266,19 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 // passes are independent: neither reads the other's artifact, so results
 // never depend on completion timing and no pass can inherit an old
 // sibling's output.
-func (p *Pipeline) runParallelPair(ctx context.Context, runners map[PassName]RunnerConfig, diffPath, layersPath string) (string, string, error) {
+func (p *Pipeline) runParallelPair(ctx context.Context, runners map[PassName]RunnerConfig, st stagedRun, layersPath string) (string, string, error) {
 	var wg sync.WaitGroup
 	var secErr, revErr error
 	var secOut, revOut string
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		out, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), diffPath, layersPath)
+		out, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st, layersPath)
 		secOut, secErr = out, err
 	}()
 	go func() {
 		defer wg.Done()
-		out, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), diffPath, layersPath)
+		out, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st, layersPath)
 		revOut, revErr = out, err
 	}()
 	wg.Wait()
@@ -305,28 +353,45 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 		return p.Run(ctx)
 	}
 
+	if err := p.opts.validateRunners(); err != nil {
+		return p.outcome(), err
+	}
+
 	p.opts.progress("rendering diff")
-	raw, diffPath, cleanup, err := p.stageDiff(ctx)
+	raw, st, err := p.stageInputs(ctx)
 	if err != nil {
 		return p.outcome(), err
 	}
-	defer cleanup()
+	defer st.remove()
 	p.diffHash = HashDiff(raw)
 
-	runners := p.opts.runners(diffPath)
+	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	layersPath := ""
 	if start <= 0 {
 		p.opts.progress("layering pass (AI agent) — this can take a few minutes")
-		if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), diffPath); err != nil {
+		layersPath, err = p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st)
+		if err != nil {
+			return p.outcome(), err
+		}
+	} else {
+		// Restage the upstream layers artifact from the output directory
+		// into this retry's private inputs so the tail passes read the
+		// same generation they were produced from.
+		rawLayers, err := os.ReadFile(p.getResult().LayersPath)
+		if err != nil {
+			return p.outcome(), fmt.Errorf("read layers output for staging: %w", err)
+		}
+		layersPath, err = stageLayersFile(st, rawLayers)
+		if err != nil {
 			return p.outcome(), err
 		}
 	}
-	layersPath := p.getResult().LayersPath
 	if start <= 1 {
-		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), diffPath, layersPath); err != nil {
+		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st, layersPath); err != nil {
 			return p.outcome(), err
 		}
 	}
-	if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), diffPath, layersPath); err != nil {
+	if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st, layersPath); err != nil {
 		return p.outcome(), err
 	}
 	if err := p.doMerge(); err != nil {
@@ -337,9 +402,12 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	return p.outcome(), nil
 }
 
-// doLayers runs the fast grouping pass and writes layers-output.json.
-func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, diffPath string) (string, error) {
-	layersJSON, err := p.execPass(ctx, PassLayers, runner, renderPrompt(layeringPrompt, map[string]string{"__DIFF_PATH__": diffPath}))
+// doLayers runs the fast grouping pass, writes layers-output.json, and
+// stages a copy of the validated JSON into the run's private inputs so the
+// downstream passes read exactly this generation. It returns the staged
+// layers path.
+func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
+	layersJSON, err := p.execPass(ctx, PassLayers, runner, renderPrompt(layeringPrompt, map[string]string{"__DIFF_PATH__": st.DiffPath}))
 	if err != nil {
 		return "", err
 	}
@@ -350,18 +418,22 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, diffPath st
 	if err := writeJSONFile(layersPath, layersJSON); err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
+	stagedLayers, err := stageLayersFile(st, layersJSON)
+	if err != nil {
+		return "", p.failPass(PassLayers, err)
+	}
 	p.finishPass(PassLayers)
 	p.setResult(Result{LayersPath: layersPath})
 	p.opts.progress("layers written to " + layersPath)
-	return layersPath, nil
+	return stagedLayers, nil
 }
 
 // doSecurity runs the whole-diff security pass and writes
 // security-output.json.
-func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, diffPath, layersPath string) (string, error) {
+func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
 	p.opts.progress("security pass (AI agent)")
 	securityJSON, err := p.execPass(ctx, PassSecurity, runner, renderPrompt(securityPrompt, map[string]string{
-		"__DIFF_PATH__":   diffPath,
+		"__DIFF_PATH__":   st.DiffPath,
 		"__LAYERS_PATH__": layersPath,
 	}))
 	if err != nil {
@@ -381,12 +453,12 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, diffPath,
 }
 
 // doReview runs the strict bug-hunting pass and writes review-output.json.
-// It reads only the diff and validated layers — never the security pass's
-// artifact; passes must not consult each other's output.
-func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, diffPath, layersPath string) (string, error) {
+// It reads only the staged diff and validated layers — never the security
+// pass's artifact; passes must not consult each other's output.
+func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun, layersPath string) (string, error) {
 	p.opts.progress("review pass (AI agent)")
 	reviewJSON, err := p.execPass(ctx, PassReview, runner, renderPrompt(reviewPrompt, map[string]string{
-		"__DIFF_PATH__":   diffPath,
+		"__DIFF_PATH__":   st.DiffPath,
 		"__LAYERS_PATH__": layersPath,
 	}))
 	if err != nil {
@@ -449,28 +521,44 @@ func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
 	return cfg
 }
 
-// stageDiff renders the diff to a temp file for a retry run.
-func (p *Pipeline) stageDiff(ctx context.Context) (raw, diffPath string, cleanup func(), err error) {
-	raw, err = p.opts.renderDiff(ctx)
+// stagedRun is the private per-run workspace handed to agent subprocesses:
+// inputs/ holds the only review bytes the agent may read (diff, validated
+// layers), scratch/ is the only place it may write. The whole tree is
+// removed when the run finishes; agent-facing inputs never live in a broad
+// temp directory, the home directory, or the repository.
+type stagedRun struct {
+	Dir        string
+	InputsDir  string
+	ScratchDir string
+	DiffPath   string
+}
+
+func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
+
+// stageInputs renders the review diff and stages it inside a private 0700
+// run directory with 0600 contents.
+func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, error) {
+	raw, err := p.opts.renderDiff(ctx)
 	if err != nil {
-		return "", "", func() {}, err
+		return "", stagedRun{}, err
 	}
-	tmp, err := os.CreateTemp("", "letsreview-diff-*.diff")
+	runDir, inputs, scratch, err := stageRunDir()
 	if err != nil {
-		return "", "", func() {}, fmt.Errorf("create temp diff: %w", err)
+		return "", stagedRun{}, err
 	}
-	diffPath = tmp.Name()
-	cleanup = func() { os.Remove(diffPath) }
-	if _, err := tmp.WriteString(raw); err != nil {
-		tmp.Close()
-		cleanup()
-		return "", "", func() {}, fmt.Errorf("write temp diff: %w", err)
+	diffPath, err := stageFile(inputs, "review.diff", []byte(raw))
+	if err != nil {
+		os.RemoveAll(runDir)
+		return "", stagedRun{}, err
 	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return "", "", func() {}, fmt.Errorf("write temp diff: %w", err)
-	}
-	return raw, diffPath, cleanup, nil
+	return raw, stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath}, nil
+}
+
+// stageLayersFile copies the validated layers artifact into the staged
+// inputs so downstream passes read it from the private run directory
+// rather than the shared output directory.
+func stageLayersFile(st stagedRun, layersJSON []byte) (string, error) {
+	return stageFile(st.InputsDir, "layers.json", layersJSON)
 }
 
 // execPass marks the pass running, invokes the agent, and records a failure

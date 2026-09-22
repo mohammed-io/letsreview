@@ -38,10 +38,10 @@ letsreview /path/to/repo
 
 Opens a browser showing your working tree diff as a change stack — overview, per-layer diffs, blast radius. Click lines, write comments, submit. Your agent picks up the feedback through MCP.
 
-Review a branch instead of the working tree, with AI-generated layers and findings:
+Review a branch instead of the working tree, with AI-generated layers, security analysis, and findings:
 
 ```sh
-letsreview layers /path/to/repo --base main...HEAD   # generate layers-output.json + findings-output.json
+letsreview layers /path/to/repo --base main...HEAD   # layers + security + review outputs, merged into findings-output.json
 letsreview /path/to/repo --layers-json layers-output.json --findings-json findings-output.json
 ```
 
@@ -91,12 +91,13 @@ letsreview <repo>
 -addr string            listen address (default "127.0.0.1:55492")
 -open                   open browser automatically (opt-in; default silent)
 -layers-json string     layer grouping JSON — groups the diff into capability layers
--findings-json string   findings JSON — inline findings, diagrams, blast radius
+-findings-json string   findings JSON (merged security + review) — inline findings, diagrams, blast radius
 -base string            base ref or range to review (e.g. main...HEAD) instead of the working tree
--generate-layers        generate the JSONs with the AI pipeline at startup before serving
+-generate-layers        generate the JSONs with the AI pipeline in the background while serving
+-second-opinion string  when corroborating second-opinion models run: off|auto|always (default auto)
 ```
 
-A repo path is required. Running without arguments shows help.
+`letsreview layers` runs three passes (layering, security, strict review — all on agy/gemini by default), each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they never execute tools, tests, or builds. Only enforcement-capable harnesses are supported (agy, codex); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
 
 ### Multiple repos in one server
 

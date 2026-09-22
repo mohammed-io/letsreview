@@ -30,15 +30,19 @@ const cannedReview = "```json\n" + `{
 // layering prompt contains "coherent product capabilities", the security
 // prompt contains "attacker-controlled inputs", anything else gets the
 // review shape — and captures the diff file the runner was pointed at, so
-// the test can verify the pipeline rendered the right repo's diff.
+// the test can verify the pipeline rendered the right repo's diff. The
+// script's name carries "agy" so the capability check accepts it; these
+// tests exercise pipeline plumbing, not isolation, so they disable the OS
+// sandbox wrapper (the boundary tests exercise it).
 func fakeAgent(t *testing.T, captureDir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent script is unix-only")
 	}
-	path := filepath.Join(t.TempDir(), "fake-agent.sh")
+	t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
+	path := filepath.Join(t.TempDir(), "fake-agy")
 	script := "#!/bin/sh\n" +
-		"diffpath=$(printf '%s' \"$*\" | grep -o '[^ ]*letsreview-diff[^ ]*\\.diff' | head -1)\n" +
+		"diffpath=$(printf '%s' \"$*\" | grep -o '[^ ]*letsreview-run-[^ ]*/inputs/review\\.diff' | head -1)\n" +
 		"[ -n \"$diffpath\" ] && cp \"$diffpath\" " + captureDir + "/captured.diff\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
 		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
@@ -133,45 +137,94 @@ func TestRenderPromptPrependsPolicyOnce(t *testing.T) {
 	}
 }
 
+// bypassFlags are the auto-approval/bypass options the review-only policy
+// forbids in any harness argv. Their presence in a constructed command
+// line is a security defect, not a style issue.
+var bypassFlags = []string{
+	"--dangerously-skip-permissions",
+	"--dangerously-bypass-approvals-and-sandbox",
+	"--dangerously-bypass-hook-trust",
+	"--auto",
+	"--approve-for-me",
+}
+
+// assertNoBypassFlags fails the test if any bypass/auto-approval option
+// appears in argv.
+func assertNoBypassFlags(t *testing.T, bin string, args []string) {
+	t.Helper()
+	for _, a := range args {
+		for _, bad := range bypassFlags {
+			if a == bad || strings.HasPrefix(a, bad+"=") {
+				t.Fatalf("%s argv contains forbidden bypass flag %q: %v", bin, bad, args)
+			}
+		}
+	}
+}
+
 func TestRunnerArgsMatchPipelineShapes(t *testing.T) {
-	agy := RunnerConfig{Bin: "agy", Model: "m1", DiffPath: "/tmp/x/d.diff", Timeout: 30 << 20}.withDefaults()
-	args := agy.argsFor("PROMPT")
-	for _, want := range []string{"-p", "PROMPT", "--model", "m1", "--add-dir", "/tmp/x", "--dangerously-skip-permissions"} {
+	agy := RunnerConfig{Bin: "agy", Model: "m1", DiffPath: "/tmp/x/inputs/review.diff", WorkspaceDir: "/tmp/x/inputs", Timeout: 30 << 20}.withDefaults()
+	args, err := agy.argsFor("PROMPT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-p", "PROMPT", "--model", "m1", "--sandbox", "--disable-slash-commands", "--add-dir", "/tmp/x/inputs"} {
 		if !containsArg(args, want) {
 			t.Fatalf("agy args missing %q: %v", want, args)
 		}
 	}
+	assertNoBypassFlags(t, "agy", args)
 
-	oc := RunnerConfig{Bin: "opencode2", Model: "m2", DiffPath: "/tmp/x/d.diff"}.withDefaults()
-	args = oc.argsFor("PROMPT")
-	if !containsArg(args, "run") || !containsArg(args, "--auto") || !containsArg(args, "-f") || args[len(args)-1] != "PROMPT" {
-		t.Fatalf("unexpected opencode args: %v", args)
+	// Harnesses without a real permission-restriction facility fail closed
+	// instead of falling back to an auto-approved invocation shape.
+	for _, unsupported := range []string{"opencode2", "pi", "my-custom-agent"} {
+		cfg := RunnerConfig{Bin: unsupported, Model: "m2", DiffPath: "/tmp/x/inputs/review.diff"}.withDefaults()
+		if _, err := cfg.argsFor("PROMPT"); err == nil {
+			t.Fatalf("%s should fail closed without an enforcement-capable harness", unsupported)
+		}
 	}
 }
 
 func TestRunnerArgsMatchHarnessShapes(t *testing.T) {
 	cases := []struct {
-		bin  string
-		want []string
+		bin      string
+		reason   string
+		want     []string
+		wantErr  bool
+		wantNone []string
 	}{
-		{"pi", []string{"-p", "-m", "m", "PROMPT"}},
-		{"/usr/local/bin/pi", []string{"-p", "-m", "m", "PROMPT"}},
-		{"codex", []string{"exec", "--dangerously-bypass-approvals-and-sandbox", "-m", "m", "PROMPT"}},
-		{"/opt/codex", []string{"exec", "--dangerously-bypass-approvals-and-sandbox", "-m", "m", "PROMPT"}},
-		{"opencode", []string{"run", "--auto", "-m", "m", "-f", "/tmp/x/d.diff", "PROMPT"}},
-		{"my-custom-agent", []string{"run", "--auto", "-m", "m", "-f", "/tmp/x/d.diff", "PROMPT"}},
+		{"codex", "", []string{"exec", "-s", "read-only", "--ephemeral", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp/x/inputs", "-m", "m", "PROMPT"}, false, nil},
+		{"/opt/codex", "", []string{"exec", "-s", "read-only"}, false, nil},
+		{"codex", "high", nil, true, nil},                         // codex has no reasoning flag
+		{"agy", "high", []string{"--effort", "high"}, false, nil}, // agy reasoning plumbed
+		{"agy", "bogus", nil, true, nil},                          // unknown effort rejected
+		{"pi", "", nil, true, nil},                                // no enforcement facility
+		{"/usr/local/bin/pi", "", nil, true, nil},
+		{"opencode", "", nil, true, nil}, // --auto is exactly what we must not do
+		{"my-custom-agent", "", nil, true, nil},
 	}
 	for _, tc := range cases {
-		cfg := RunnerConfig{Bin: tc.bin, Model: "m", DiffPath: "/tmp/x/d.diff"}.withDefaults()
-		args := cfg.argsFor("PROMPT")
+		cfg := RunnerConfig{Bin: tc.bin, Model: "m", DiffPath: "/tmp/x/inputs/review.diff", WorkspaceDir: "/tmp/x/inputs", Reasoning: tc.reason}.withDefaults()
+		args, err := cfg.argsFor("PROMPT")
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("%s: expected error, got %v", tc.bin, args)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", tc.bin, err)
+		}
 		for _, want := range tc.want {
 			if !containsArg(args, want) {
 				t.Fatalf("%s args missing %q: %v", tc.bin, want, args)
 			}
 		}
-		if args[len(args)-1] != "PROMPT" {
-			t.Fatalf("%s should pass the prompt last: %v", tc.bin, args)
+		for _, none := range tc.wantNone {
+			if containsArg(args, none) {
+				t.Fatalf("%s args must not contain %q: %v", tc.bin, none, args)
+			}
 		}
+		assertNoBypassFlags(t, tc.bin, args)
 	}
 }
 

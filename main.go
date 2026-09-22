@@ -50,6 +50,49 @@ func main() {
 	}
 }
 
+// addSecondOpinionFlags registers the corroborating-model flags shared by
+// every command that runs the pipeline. CLI flags override the per-pass
+// environment variables, which override the documented defaults.
+func addSecondOpinionFlags(cmd *cobra.Command) {
+	cmd.Flags().String("second-opinion", "", "when corroborating second-opinion models run: off|auto|always (default SECOND_OPINION or auto)")
+	cmd.Flags().String("security-second-bin", "", "second-opinion harness for the security pass (default SECURITY_SECOND_BIN or agy)")
+	cmd.Flags().String("security-second-model", "", "second-opinion model for the security pass (default SECURITY_SECOND_MODEL or gpt-6-astra)")
+	cmd.Flags().String("security-second-reasoning", "", "security second-opinion reasoning: low|medium|high (default SECURITY_SECOND_REASONING or high)")
+	cmd.Flags().String("review-second-bin", "", "second-opinion harness for the review pass (default REVIEW_SECOND_BIN or agy)")
+	cmd.Flags().String("review-second-model", "", "second-opinion model for the review pass (default REVIEW_SECOND_MODEL or gpt-5.6-terra)")
+	cmd.Flags().String("review-second-reasoning", "", "review second-opinion reasoning: low|medium|high (default REVIEW_SECOND_REASONING or medium)")
+}
+
+// resolveSecondOpinions applies the documented precedence for the
+// second-opinion configuration: flag, then env, then default. Bin/model
+// pairs arrive complete or not at all; anything else is an error.
+func resolveSecondOpinions(cmd *cobra.Command) (layergen.SecondOpinionMode, layergen.SecondOpinionConfig, layergen.SecondOpinionConfig, error) {
+	modeRaw, _ := cmd.Flags().GetString("second-opinion")
+	if modeRaw == "" {
+		modeRaw = os.Getenv("SECOND_OPINION")
+	}
+	mode, err := layergen.ParseSecondOpinionMode(modeRaw)
+	if err != nil {
+		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
+	}
+	flagStr := func(name string) string { v, _ := cmd.Flags().GetString(name); return v }
+	sec, err := layergen.ResolveSecondOpinion(
+		flagStr("security-second-bin"), flagStr("security-second-model"), flagStr("security-second-reasoning"),
+		os.Getenv("SECURITY_SECOND_BIN"), os.Getenv("SECURITY_SECOND_MODEL"), os.Getenv("SECURITY_SECOND_REASONING"),
+		layergen.DefaultSecuritySecond.Bin, layergen.DefaultSecuritySecond.Model, layergen.DefaultSecuritySecond.Reasoning)
+	if err != nil {
+		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
+	}
+	rev, err := layergen.ResolveSecondOpinion(
+		flagStr("review-second-bin"), flagStr("review-second-model"), flagStr("review-second-reasoning"),
+		os.Getenv("REVIEW_SECOND_BIN"), os.Getenv("REVIEW_SECOND_MODEL"), os.Getenv("REVIEW_SECOND_REASONING"),
+		layergen.DefaultReviewSecond.Bin, layergen.DefaultReviewSecond.Model, layergen.DefaultReviewSecond.Reasoning)
+	if err != nil {
+		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
+	}
+	return mode, sec, rev, nil
+}
+
 func newRootCmd(ctx context.Context) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "letsreview <repo>",
@@ -65,7 +108,19 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			findingsJSON, _ := cmd.Flags().GetString("findings-json")
 			baseRef, _ := cmd.Flags().GetString("base")
 			generate, _ := cmd.Flags().GetBool("generate-layers")
-			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate)
+			gen := layergen.Options{}
+			gen.LayersBin, _ = cmd.Flags().GetString("layers-bin")
+			gen.LayersModel, _ = cmd.Flags().GetString("layers-model")
+			gen.SecurityBin, _ = cmd.Flags().GetString("security-bin")
+			gen.SecurityModel, _ = cmd.Flags().GetString("security-model")
+			gen.ReviewBin, _ = cmd.Flags().GetString("review-bin")
+			gen.ReviewModel, _ = cmd.Flags().GetString("review-model")
+			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
+			if err != nil {
+				return err
+			}
+			gen.SecondOpinion, gen.SecuritySecond, gen.ReviewSecond = mode, secSecond, revSecond
+			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, gen)
 		},
 	}
 
@@ -75,15 +130,33 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	rootCmd.Flags().String("findings-json", "", "findings JSON (findings-output.json) — findings, diagrams and blast radius")
 	rootCmd.Flags().String("base", "", "base ref or range to review (e.g. main...HEAD) instead of the working tree")
 	rootCmd.Flags().Bool("generate-layers", false, "generate layers+findings with the AI pipeline at startup (slow; needs LAYER_BIN)")
+	rootCmd.Flags().String("layers-bin", "", "harness CLI for the fast layering pass (default: LAYERS_BIN or --bin)")
+	rootCmd.Flags().String("layers-model", "", "model id for the fast layering pass (default: LAYERS_MODEL or --model)")
+	rootCmd.Flags().String("security-bin", "", "harness CLI for the security pass (default: SECURITY_BIN or --bin)")
+	rootCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
+	rootCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
+	rootCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
+	addSecondOpinionFlags(rootCmd)
 
 	layersCmd := &cobra.Command{
 		Use:   "layers <repo>",
-		Short: "Generate capability layers + findings for a repo with the AI pipeline",
-		Long: "Renders the repo's review diff (working tree, or --base range) and asks the\n" +
-			"configured AI agent CLI (LAYER_BIN, default agy; LAYER_MODEL selects the model)\n" +
-			"to group it into capability layers and audit findings.\n\n" +
-			"Writes layers-output.json and findings-output.json, ready for\n" +
-			"`letsreview <repo> --layers-json ... --findings-json ...`.",
+		Short: "Generate capability layers + security + review findings for a repo",
+		Long: "Renders the repo's review diff (working tree, or --base range) and runs\n" +
+			"the three review passes through the configured agent harnesses:\n\n" +
+			"  1. layering  (fast model) — capability grouping + preliminary risk triage\n" +
+			"  2. security  — whole-diff security analysis (High/Critical concerns)\n" +
+			"  3. review    — correctness defects + up to three optional simplifications\n\n" +
+			"Each pass takes a prompt and exports its object shape (layers-output.json,\n" +
+			"security-output.json, review-output.json); the passes merge into\n" +
+			"findings-output.json for `letsreview <repo> --findings-json ...`.\n\n" +
+			"Harness and model switch per pass: --bin/--model are the shared\n" +
+			"defaults (LAYER_BIN/LAYER_MODEL env, default agy/gemini-3.8-flash-low),\n" +
+			"with per-pass --layers-bin/--security-bin/--review-bin and\n" +
+			"--layers-model/--security-model/--review-model overrides\n" +
+			"(LAYERS_BIN/SECURITY_BIN/REVIEW_BIN, LAYERS_MODEL/SECURITY_MODEL/\n" +
+			"REVIEW_MODEL env). Supported harnesses: agy (--sandbox) and codex\n" +
+			"(exec -s read-only); others fail closed. Agents run read-only against\n" +
+			"staged inputs — they never execute tools, tests, or builds.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			absRepo, err := filepath.Abs(args[0])
@@ -97,13 +170,41 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			}
 			bin, _ := cmd.Flags().GetString("bin")
 			model, _ := cmd.Flags().GetString("model")
-			return runLayers(ctx, cmd.OutOrStdout(), absRepo, baseRef, outDir, bin, model)
+			layersBin, _ := cmd.Flags().GetString("layers-bin")
+			layersModel, _ := cmd.Flags().GetString("layers-model")
+			securityBin, _ := cmd.Flags().GetString("security-bin")
+			securityModel, _ := cmd.Flags().GetString("security-model")
+			reviewBin, _ := cmd.Flags().GetString("review-bin")
+			reviewModel, _ := cmd.Flags().GetString("review-model")
+			diffFile, _ := cmd.Flags().GetString("diff-file")
+			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
+			if err != nil {
+				return err
+			}
+			return runLayers(ctx, cmd.OutOrStdout(), absRepo, baseRef, outDir, layergen.Options{
+				Bin: bin, Model: model,
+				LayersBin: layersBin, LayersModel: layersModel,
+				SecurityBin: securityBin, SecurityModel: securityModel,
+				ReviewBin: reviewBin, ReviewModel: reviewModel,
+				DiffFile:       diffFile,
+				SecondOpinion:  mode,
+				SecuritySecond: secSecond,
+				ReviewSecond:   revSecond,
+			})
 		},
 	}
 	layersCmd.Flags().String("base", "", "base ref or range to review (e.g. main...HEAD) instead of the working tree")
 	layersCmd.Flags().StringP("out", "o", "", "output directory (default: ~/.local/share/letsreview/layers/<projectID>)")
-	layersCmd.Flags().String("bin", "", "agent CLI to run (default: LAYER_BIN or agy)")
-	layersCmd.Flags().String("model", "", "model id (default: LAYER_MODEL or gemini-3.8-flash-low)")
+	layersCmd.Flags().String("bin", "", "shared agent harness CLI (default: LAYER_BIN or agy)")
+	layersCmd.Flags().String("model", "", "shared model id (default: LAYER_MODEL or gemini-3.8-flash-low)")
+	layersCmd.Flags().String("layers-bin", "", "harness CLI for the fast layering pass (default: LAYERS_BIN or --bin)")
+	layersCmd.Flags().String("layers-model", "", "model id for the fast layering pass (default: LAYERS_MODEL or --model)")
+	layersCmd.Flags().String("security-bin", "", "harness CLI for the security pass (default: SECURITY_BIN or --bin)")
+	layersCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
+	layersCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
+	layersCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
+	layersCmd.Flags().String("diff-file", "", "read the review diff from a file (e.g. diff-example2) instead of git")
+	addSecondOpinionFlags(layersCmd)
 
 	findingsCmd := &cobra.Command{
 		Use:   "findings <repo>",
@@ -172,7 +273,7 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	return rootCmd
 }
 
-func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool) error {
+func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, genOpts layergen.Options) error {
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve repo path: %w", err)
@@ -188,26 +289,20 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		return heartbeatLoop(ctx, addr, project.ID)
 	}
 
-	// Startup generation runs only in the owning process, after the listener
-	// is bound; joining processes never trigger the pipeline.
-	if generate && layersJSON == "" {
+	opts := []server.Option{}
+	// Previous artifacts in the default dir are served until fresh ones
+	// land (plain `letsreview <repo>` regenerates in the background).
+	// Explicit flags always win.
+	explicitFlags := layersJSON != "" || findingsJSON != ""
+	if !explicitFlags {
 		outDir := defaultLayersDir(absRepo)
-		fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
-		res, genErr := layergen.Generate(ctx, layergen.Options{
-			RepoPath: absRepo,
-			BaseRef:  baseRef,
-			OutDir:   outDir,
-			Progress: func(msg string) { fmt.Fprintln(stdout, msg) },
-		})
-		if genErr != nil {
-			fmt.Fprintf(stdout, "layer generation failed — serving without layers: %v\n", genErr)
-		} else {
-			layersJSON = res.LayersPath
-			findingsJSON = res.FindingsPath
+		if p := filepath.Join(outDir, "layers-output.json"); fileExists(p) {
+			layersJSON = p
+		}
+		if p := filepath.Join(outDir, "findings-output.json"); fileExists(p) {
+			findingsJSON = p
 		}
 	}
-
-	opts := []server.Option{}
 	if layersJSON != "" {
 		opts = append(opts, server.WithLayersJSON(layersJSON))
 	}
@@ -217,10 +312,32 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	if baseRef != "" {
 		opts = append(opts, server.WithBaseRef(baseRef))
 	}
+	opts = append(opts, server.WithPipelineOptions(genOpts))
 	app, err := server.New(absRepo, opts...)
 	if err != nil {
 		listener.Close()
 		return fmt.Errorf("start letsreview: %w", err)
+	}
+
+	// Plain `letsreview <repo>` (no JSON flags) triggers background
+	// generation of all three passes; the UI shows per-pass generating
+	// states meanwhile. Explicit flags skip the auto-run; joining processes
+	// never trigger the pipeline (only the owning process).
+	project := projectResponse{ID: projectID(absRepo), RepoPath: absRepo, Repo: filepath.Base(absRepo)}
+	if !explicitFlags {
+		fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
+		genOpts.RepoPath = absRepo
+		genOpts.BaseRef = baseRef
+		genOpts.OutDir = defaultLayersDir(absRepo)
+		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
+		app.StartPipeline(ctx, project.ID, genOpts)
+	} else if generate && layersJSON == "" {
+		fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
+		genOpts.RepoPath = absRepo
+		genOpts.BaseRef = baseRef
+		genOpts.OutDir = defaultLayersDir(absRepo)
+		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
+		app.StartPipeline(ctx, project.ID, genOpts)
 	}
 
 	pidPath := pidFilePath()
@@ -229,7 +346,6 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		return fmt.Errorf("write pid file: %w", err)
 	}
 
-	project := projectResponse{ID: projectID(absRepo), RepoPath: absRepo, Repo: filepath.Base(absRepo)}
 	printProject(stdout, listener.Addr().String(), project, open)
 
 	err = app.ServeWithShutdown(ctx, listener)
@@ -237,32 +353,46 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	return err
 }
 
-func runLayers(ctx context.Context, stdout io.Writer, absRepo string, baseRef string, outDir string, bin string, model string) error {
-	res, err := layergen.Generate(ctx, layergen.Options{
-		RepoPath: absRepo,
-		BaseRef:  baseRef,
-		OutDir:   outDir,
-		Bin:      bin,
-		Model:    model,
-		Progress: func(msg string) { fmt.Fprintln(stdout, msg) },
-	})
+func runLayers(ctx context.Context, stdout io.Writer, absRepo string, baseRef string, outDir string, passOpts layergen.Options) error {
+	passOpts.RepoPath = absRepo
+	passOpts.BaseRef = baseRef
+	passOpts.OutDir = outDir
+	passOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
+	outcome, err := layergen.Generate(ctx, passOpts)
+	res := outcome.Result
 	if err != nil {
+		printPassTimings(stdout, outcome.Passes)
 		if res.LayersPath != "" {
-			fmt.Fprintf(stdout, "layers ready, but findings failed: %v\n", err)
+			fmt.Fprintf(stdout, "layers ready, but a later pass failed: %v\n", err)
 			fmt.Fprintf(stdout, "serve with:\n  letsreview %s --layers-json %s\n", absRepo, res.LayersPath)
 			return errSilent
 		}
 		return err
 	}
-	fmt.Fprintf(stdout, "generated:\n  %s\n  %s\n", res.LayersPath, res.FindingsPath)
+	fmt.Fprintf(stdout, "generated:\n  %s\n  %s\n  %s\n  %s\n", res.LayersPath, res.SecurityPath, res.ReviewPath, res.FindingsPath)
+	printPassTimings(stdout, outcome.Passes)
 	fmt.Fprintf(stdout, "serve with:\n  letsreview %s --layers-json %s --findings-json %s\n", absRepo, res.LayersPath, res.FindingsPath)
 	return nil
+}
+
+// printPassTimings reports how fast each pipeline step generated.
+func printPassTimings(stdout io.Writer, passes []layergen.PassState) {
+	fmt.Fprintln(stdout, "pass timings:")
+	for _, ps := range passes {
+		fmt.Fprintf(stdout, "  %-8s %-7s %s (%s · %s)\n",
+			ps.Name, ps.Status, layergen.FormatDuration(time.Duration(ps.DurationMs)*time.Millisecond), ps.Harness, ps.Model)
+	}
 }
 
 // defaultLayersDir keeps generated review artifacts out of the repo they
 // describe (a layers-output.json inside the repo would join its own diff).
 func defaultLayersDir(absRepo string) string {
 	return filepath.Join(homeDataDir(), "letsreview", "layers", projectID(absRepo))
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 // ---- reading review data back (findings + comments) ----
@@ -508,7 +638,7 @@ func heartbeat(ctx context.Context, addr string, projectID string) error {
 }
 
 func printProject(stdout io.Writer, addr string, project projectResponse, open bool) {
-	url := fmt.Sprintf("http://%s?project=%s", addr, project.ID)
+	url := fmt.Sprintf("http://%s/#/project/%s/overview", addr, project.ID)
 	fmt.Fprintf(stdout, "letsreview is running at %s\n", url)
 	fmt.Fprintf(stdout, "reviewing %s\n", project.RepoPath)
 	if open {
