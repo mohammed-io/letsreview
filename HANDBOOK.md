@@ -370,6 +370,83 @@ Examples:
 ./letsreview -open .
 ```
 
+## Configuration
+
+Two optional TOML files configure letsreview:
+
+```txt
+~/.letsreview/config.toml          global defaults
+<repo>/.letsreview/config.toml     per-project overrides
+```
+
+The files merge field by field: a project value replaces the global one,
+and an empty field inherits the global value. The merged config slots into
+the precedence chain between flags and environment variables:
+
+```txt
+CLI flag > project file > global file > env > built-in default
+```
+
+In practice: a flag only applies when you explicitly pass it; a config
+value beats the `LAYER_BIN`/`SECURITY_MODEL`/… environment variables;
+a missing file is not an error. A malformed file is a hard error naming
+the path and line, and unknown keys are rejected (typos fail loudly).
+A leading `~` in `[db] path` expands to your home directory.
+
+Default file — the full key reference (`letsreview init` writes it
+verbatim):
+
+```toml
+[server]
+addr = "127.0.0.1:55492"
+
+[db]
+path = "~/.letsreview/letsreview.db"
+
+[harness]
+name      = "agy"
+model     = "gemini-3.8-flash-low"
+reasoning = ""
+timeout   = "30m"
+
+[harness.layers]
+[harness.describe]
+[harness.security]
+[harness.review]
+
+[second_opinion]
+mode           = "off"
+security_name  = "agy"
+security_model = "gpt-5.6-terra"
+review_name    = "agy"
+review_model   = "gpt-5.6-terra"
+```
+
+Key reference:
+
+| Key | Applies to | Meaning |
+| --- | --- | --- |
+| `server.addr` | `letsreview <repo>`, `mcp`, `findings`, `comments` | Listen/connect address. Empty keeps `127.0.0.1:55492`. A `--addr` flag wins. |
+| `db.path` | review store | SQLite file; `~` expands, `:memory:` gives an ephemeral database. Parsed and precedence-resolved today; it takes effect when the persistent store lands. An empty value keeps the current default (`LETSREVIEW_DB` env, then `~/.letsreview/letsreview.db`). |
+| `harness.name` / `harness.model` | all four pipeline passes | Shared harness + model default. Harness must be one the pipeline can sandbox (`agy`, `codex`, `opencode`); anything else fails closed at launch, exactly like an unsupported flag value. |
+| `harness.reasoning` | all four passes | Reasoning effort; empty means the harness default. Validated per harness like `--reasoning`. |
+| `harness.timeout` | all four passes | Per-pass bound as a Go duration (`"30m"`). Invalid durations are rejected. |
+| `harness.layers` / `harness.describe` / `harness.security` / `harness.review` | one pass each | Optional per-pass `name` / `model` overrides of the shared values. A config-set harness shows up in the pass timings, the UI pipeline states, and the generated artifacts. |
+| `second_opinion.mode` | corroborating passes | `off` / `auto` / `always`, same values as `--second-opinion` / `SECOND_OPINION`. |
+| `second_opinion.security_name` + `security_model`, `review_name` + `review_model` | security / review corroboration | Harness + model pairs, same pairing rule as the flags: configure both or neither. |
+
+Example — codex for everything, agy only for the fast layering pass:
+
+```toml
+[harness]
+name  = "codex"
+model = "gpt-5.6-terra"
+
+[harness.layers]
+name  = "agy"
+model = "gemini-3.8-flash-low"
+```
+
 ## Multiple Repos
 
 First `letsreview` process starts HTTP server.

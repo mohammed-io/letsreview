@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mohammed-io/letsreview/internal/config"
 	"github.com/mohammed-io/letsreview/internal/layergen"
 	"github.com/mohammed-io/letsreview/internal/mcp"
 	"github.com/mohammed-io/letsreview/internal/server"
@@ -52,23 +53,28 @@ func main() {
 }
 
 // addSecondOpinionFlags registers the corroborating-model flags shared by
-// every command that runs the pipeline. CLI flags override the per-pass
-// environment variables, which override the documented defaults.
+// every command that runs the pipeline. CLI flags override the config
+// files, which override the per-pass environment variables, which override
+// the documented defaults.
 func addSecondOpinionFlags(cmd *cobra.Command) {
-	cmd.Flags().String("second-opinion", "", "when corroborating second-opinion models run: off|auto|always (default SECOND_OPINION or off)")
-	cmd.Flags().String("security-second-bin", "", "second-opinion harness for the security pass (default SECURITY_SECOND_BIN or agy)")
-	cmd.Flags().String("security-second-model", "", "second-opinion model for the security pass (default SECURITY_SECOND_MODEL or gpt-5.6-terra)")
+	cmd.Flags().String("second-opinion", "", "when corroborating second-opinion models run: off|auto|always (default SECOND_OPINION, config [second_opinion] mode, or off)")
+	cmd.Flags().String("security-second-bin", "", "second-opinion harness for the security pass (default SECURITY_SECOND_BIN, config, or agy)")
+	cmd.Flags().String("security-second-model", "", "second-opinion model for the security pass (default SECURITY_SECOND_MODEL, config, or gpt-5.6-terra)")
 	cmd.Flags().String("security-second-reasoning", "", "security second-opinion reasoning: low|medium|high (default SECURITY_SECOND_REASONING or medium)")
-	cmd.Flags().String("review-second-bin", "", "second-opinion harness for the review pass (default REVIEW_SECOND_BIN or agy)")
-	cmd.Flags().String("review-second-model", "", "second-opinion model for the review pass (default REVIEW_SECOND_MODEL or gpt-5.6-terra)")
+	cmd.Flags().String("review-second-bin", "", "second-opinion harness for the review pass (default REVIEW_SECOND_BIN, config, or agy)")
+	cmd.Flags().String("review-second-model", "", "second-opinion model for the review pass (default REVIEW_SECOND_MODEL, config, or gpt-5.6-terra)")
 	cmd.Flags().String("review-second-reasoning", "", "review second-opinion reasoning: low|medium|high (default REVIEW_SECOND_REASONING or medium)")
 }
 
 // resolveSecondOpinions applies the documented precedence for the
-// second-opinion configuration: flag, then env, then default. Bin/model
-// pairs arrive complete or not at all; anything else is an error.
-func resolveSecondOpinions(cmd *cobra.Command) (layergen.SecondOpinionMode, layergen.SecondOpinionConfig, layergen.SecondOpinionConfig, error) {
-	modeRaw, _ := cmd.Flags().GetString("second-opinion")
+// second-opinion configuration: flag, then config file, then env, then
+// default. Bin/model pairs arrive complete or not at all; anything else is
+// an error.
+func resolveSecondOpinions(cmd *cobra.Command, cfg *config.Config) (layergen.SecondOpinionMode, layergen.SecondOpinionConfig, layergen.SecondOpinionConfig, error) {
+	modeRaw := flagString(cmd, "second-opinion")
+	if modeRaw == "" {
+		modeRaw = cfg.SecondOpinion.Mode
+	}
 	if modeRaw == "" {
 		modeRaw = os.Getenv("SECOND_OPINION")
 	}
@@ -76,22 +82,113 @@ func resolveSecondOpinions(cmd *cobra.Command) (layergen.SecondOpinionMode, laye
 	if err != nil {
 		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
 	}
-	flagStr := func(name string) string { v, _ := cmd.Flags().GetString(name); return v }
 	sec, err := layergen.ResolveSecondOpinion(
-		flagStr("security-second-bin"), flagStr("security-second-model"), flagStr("security-second-reasoning"),
-		os.Getenv("SECURITY_SECOND_BIN"), os.Getenv("SECURITY_SECOND_MODEL"), os.Getenv("SECURITY_SECOND_REASONING"),
+		flagString(cmd, "security-second-bin"), flagString(cmd, "security-second-model"), flagString(cmd, "security-second-reasoning"),
+		configOrEnv(cfg.SecondOpinion.SecurityName, "SECURITY_SECOND_BIN"),
+		configOrEnv(cfg.SecondOpinion.SecurityModel, "SECURITY_SECOND_MODEL"),
+		os.Getenv("SECURITY_SECOND_REASONING"),
 		layergen.DefaultSecuritySecond.Bin, layergen.DefaultSecuritySecond.Model, layergen.DefaultSecuritySecond.Reasoning)
 	if err != nil {
 		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
 	}
 	rev, err := layergen.ResolveSecondOpinion(
-		flagStr("review-second-bin"), flagStr("review-second-model"), flagStr("review-second-reasoning"),
-		os.Getenv("REVIEW_SECOND_BIN"), os.Getenv("REVIEW_SECOND_MODEL"), os.Getenv("REVIEW_SECOND_REASONING"),
+		flagString(cmd, "review-second-bin"), flagString(cmd, "review-second-model"), flagString(cmd, "review-second-reasoning"),
+		configOrEnv(cfg.SecondOpinion.ReviewName, "REVIEW_SECOND_BIN"),
+		configOrEnv(cfg.SecondOpinion.ReviewModel, "REVIEW_SECOND_MODEL"),
+		os.Getenv("REVIEW_SECOND_REASONING"),
 		layergen.DefaultReviewSecond.Bin, layergen.DefaultReviewSecond.Model, layergen.DefaultReviewSecond.Reasoning)
 	if err != nil {
 		return "", layergen.SecondOpinionConfig{}, layergen.SecondOpinionConfig{}, err
 	}
 	return mode, sec, rev, nil
+}
+
+// configOrEnv prefers a configured value over the named environment
+// variable — config outranks env in the precedence chain.
+func configOrEnv(cfgVal, envKey string) string {
+	if cfgVal != "" {
+		return cfgVal
+	}
+	return os.Getenv(envKey)
+}
+
+// flagString returns a string flag's value only when the user explicitly
+// set it; otherwise "" so the config/env/default tiers apply.
+func flagString(cmd *cobra.Command, name string) string {
+	if !cmd.Flags().Changed(name) {
+		return ""
+	}
+	v, _ := cmd.Flags().GetString(name)
+	return v
+}
+
+// pickTier resolves one pipeline setting across the flag and config tiers:
+// per-pass flag, then shared flag, then per-pass config, then shared
+// config. An empty result defers to the env/default tiers inside layergen
+// (PickBin/PickModel read the pass env, shared env, then compiled default),
+// which is what keeps flag > config > env > default intact without
+// layergen knowing about config files.
+func pickTier(cmd *cobra.Command, passFlag, sharedFlag, cfgPass, cfgShared string) string {
+	if v := flagString(cmd, passFlag); v != "" {
+		return v
+	}
+	if sharedFlag != "" {
+		if v := flagString(cmd, sharedFlag); v != "" {
+			return v
+		}
+	}
+	if cfgPass != "" {
+		return cfgPass
+	}
+	return cfgShared
+}
+
+// pipelineOptions resolves the layergen options for a pipeline command with
+// the config file tier slotted underneath explicitly-set flags. Shared
+// flag values are collapsed into the per-pass fields so a per-pass config
+// value can never overtake a shared --bin/--model flag.
+func pipelineOptions(cmd *cobra.Command, cfg *config.Config) (layergen.Options, error) {
+	gen := layergen.Options{
+		Bin:   flagString(cmd, "bin"),
+		Model: flagString(cmd, "model"),
+		// Reasoning has no per-pass flag: flag > config, then layergen
+		// falls back to REASONING env and the harness default.
+		Reasoning: pickTier(cmd, "reasoning", "", cfg.Harness.Reasoning, ""),
+
+		LayersBin:     pickTier(cmd, "layers-bin", "bin", cfg.Harness.Layers.Name, cfg.Harness.Name),
+		LayersModel:   pickTier(cmd, "layers-model", "model", cfg.Harness.Layers.Model, cfg.Harness.Model),
+		DescribeBin:   pickTier(cmd, "describe-bin", "bin", cfg.Harness.Describe.Name, cfg.Harness.Name),
+		DescribeModel: pickTier(cmd, "describe-model", "model", cfg.Harness.Describe.Model, cfg.Harness.Model),
+		SecurityBin:   pickTier(cmd, "security-bin", "bin", cfg.Harness.Security.Name, cfg.Harness.Name),
+		SecurityModel: pickTier(cmd, "security-model", "model", cfg.Harness.Security.Model, cfg.Harness.Model),
+		ReviewBin:     pickTier(cmd, "review-bin", "bin", cfg.Harness.Review.Name, cfg.Harness.Name),
+		ReviewModel:   pickTier(cmd, "review-model", "model", cfg.Harness.Review.Model, cfg.Harness.Model),
+	}
+	if t := cfg.Harness.Timeout; t != "" {
+		d, err := time.ParseDuration(t)
+		if err != nil {
+			return layergen.Options{}, fmt.Errorf("invalid [harness] timeout %q (want a duration like 30m): %w", t, err)
+		}
+		gen.Timeout = d
+	}
+	mode, secSecond, revSecond, err := resolveSecondOpinions(cmd, cfg)
+	if err != nil {
+		return layergen.Options{}, err
+	}
+	gen.SecondOpinion, gen.SecuritySecond, gen.ReviewSecond = mode, secSecond, revSecond
+	return gen, nil
+}
+
+// resolveAddr applies the config file tier under an explicitly-set --addr
+// flag: flag > config [server] addr > default.
+func resolveAddr(cmd *cobra.Command, cfg *config.Config) string {
+	if v := flagString(cmd, "addr"); v != "" {
+		return v
+	}
+	if cfg.Server.Addr != "" {
+		return cfg.Server.Addr
+	}
+	return defaultAddr
 }
 
 // versionString renders the root --version output: the release version plus
@@ -113,26 +210,25 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			"Use `letsreview layers <repo>` to generate capability layers with the AI pipeline.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			addr, _ := cmd.Flags().GetString("addr")
+			absRepo, err := filepath.Abs(args[0])
+			if err != nil {
+				return fmt.Errorf("resolve repo path: %w", err)
+			}
+			cfg, err := config.Load(absRepo)
+			if err != nil {
+				return err
+			}
+			addr := resolveAddr(cmd, &cfg)
 			open, _ := cmd.Flags().GetBool("open")
 			layersJSON, _ := cmd.Flags().GetString("layers-json")
 			findingsJSON, _ := cmd.Flags().GetString("findings-json")
 			baseRef, _ := cmd.Flags().GetString("base")
 			generate, _ := cmd.Flags().GetBool("generate-layers")
 			clearCache, _ := cmd.Flags().GetBool("clear-cache")
-			gen := layergen.Options{}
-			gen.LayersBin, _ = cmd.Flags().GetString("layers-bin")
-			gen.LayersModel, _ = cmd.Flags().GetString("layers-model")
-			gen.SecurityBin, _ = cmd.Flags().GetString("security-bin")
-			gen.SecurityModel, _ = cmd.Flags().GetString("security-model")
-			gen.ReviewBin, _ = cmd.Flags().GetString("review-bin")
-			gen.ReviewModel, _ = cmd.Flags().GetString("review-model")
-			gen.Reasoning, _ = cmd.Flags().GetString("reasoning")
-			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
+			gen, err := pipelineOptions(cmd, &cfg)
 			if err != nil {
 				return err
 			}
-			gen.SecondOpinion, gen.SecuritySecond, gen.ReviewSecond = mode, secSecond, revSecond
 			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, gen)
 		},
 	}
@@ -175,7 +271,9 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			"with per-pass --layers-bin/--describe-bin/--security-bin/--review-bin and\n" +
 			"--layers-model/--describe-model/--security-model/--review-model overrides\n" +
 			"(LAYERS_BIN/DESCRIBE_BIN/SECURITY_BIN/REVIEW_BIN, LAYERS_MODEL/DESCRIBE_MODEL/\n" +
-			"SECURITY_MODEL/REVIEW_MODEL env). Supported harnesses: agy (--sandbox) and codex\n" +
+			"SECURITY_MODEL/REVIEW_MODEL env). Configuration files\n" +
+			"(~/.letsreview/config.toml, <repo>/.letsreview/config.toml) sit underneath\n" +
+			"these flags and above the environment. Supported harnesses: agy (--sandbox) and codex\n" +
 			"(exec -s read-only); others fail closed. Agents run read-only against\n" +
 			"staged inputs — they never execute tools, tests, or builds.",
 		Args: cobra.ExactArgs(1),
@@ -196,33 +294,17 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "cleared cached review artifacts for %s\n", absRepo)
 			}
-			bin, _ := cmd.Flags().GetString("bin")
-			model, _ := cmd.Flags().GetString("model")
-			layersBin, _ := cmd.Flags().GetString("layers-bin")
-			layersModel, _ := cmd.Flags().GetString("layers-model")
-			describeBin, _ := cmd.Flags().GetString("describe-bin")
-			describeModel, _ := cmd.Flags().GetString("describe-model")
-			securityBin, _ := cmd.Flags().GetString("security-bin")
-			securityModel, _ := cmd.Flags().GetString("security-model")
-			reviewBin, _ := cmd.Flags().GetString("review-bin")
-			reviewModel, _ := cmd.Flags().GetString("review-model")
 			diffFile, _ := cmd.Flags().GetString("diff-file")
-			reasoning, _ := cmd.Flags().GetString("reasoning")
-			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
+			cfg, err := config.Load(absRepo)
 			if err != nil {
 				return err
 			}
-			return runLayers(ctx, cmd.OutOrStdout(), absRepo, baseRef, outDir, layergen.Options{
-				Bin: bin, Model: model, Reasoning: reasoning,
-				LayersBin: layersBin, LayersModel: layersModel,
-				DescribeBin: describeBin, DescribeModel: describeModel,
-				SecurityBin: securityBin, SecurityModel: securityModel,
-				ReviewBin: reviewBin, ReviewModel: reviewModel,
-				DiffFile:       diffFile,
-				SecondOpinion:  mode,
-				SecuritySecond: secSecond,
-				ReviewSecond:   revSecond,
-			})
+			gen, err := pipelineOptions(cmd, &cfg)
+			if err != nil {
+				return err
+			}
+			gen.DiffFile = diffFile
+			return runLayers(ctx, cmd.OutOrStdout(), absRepo, baseRef, outDir, gen)
 		},
 	}
 	layersCmd.Flags().String("base", "", "base ref or range to review (e.g. main...HEAD) instead of the working tree")
@@ -255,7 +337,11 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve repo path: %w", err)
 			}
-			addr, _ := cmd.Flags().GetString("addr")
+			cfg, err := config.Load(absRepo)
+			if err != nil {
+				return err
+			}
+			addr := resolveAddr(cmd, &cfg)
 			asJSON, _ := cmd.Flags().GetBool("json")
 			severity, _ := cmd.Flags().GetString("severity")
 			return runFindings(cmd.Context(), cmd.OutOrStdout(), addr, absRepo, severity, asJSON)
@@ -277,7 +363,11 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve repo path: %w", err)
 			}
-			addr, _ := cmd.Flags().GetString("addr")
+			cfg, err := config.Load(absRepo)
+			if err != nil {
+				return err
+			}
+			addr := resolveAddr(cmd, &cfg)
 			asJSON, _ := cmd.Flags().GetBool("json")
 			return runComments(cmd.Context(), cmd.OutOrStdout(), addr, absRepo, asJSON)
 		},
@@ -289,7 +379,12 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 		Use:   "mcp",
 		Short: "Run as MCP server over stdio",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			addr, _ := cmd.Flags().GetString("addr")
+			// MCP mode has no repo, so only the global config file applies.
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			addr := resolveAddr(cmd, &cfg)
 			srv := mcp.NewMCPServer(addr)
 			srv.Run(ctx, os.Stdin, cmd.OutOrStdout())
 			return nil

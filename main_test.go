@@ -11,6 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mohammed-io/letsreview/internal/config"
+	"github.com/mohammed-io/letsreview/internal/layergen"
 )
 
 func init() {
@@ -447,4 +453,321 @@ func TestClearReviewCache(t *testing.T) {
 			t.Fatalf("second clear must not error: %v", err)
 		}
 	})
+}
+
+// ---- config tier wiring (flag > config file > env > default) ----
+
+// writeConfig writes a config.toml (creating the .letsreview dir).
+func writeConfig(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// layersCommand returns the registered `layers` subcommand for flag-level
+// tests (ParseFlags + pipelineOptions without running the pipeline).
+func layersCommand(t *testing.T) *cobra.Command {
+	t.Helper()
+	root := newRootCmd(context.Background())
+	for _, c := range root.Commands() {
+		if c.Name() == "layers" {
+			return c
+		}
+	}
+	t.Fatal("layers command not found")
+	return nil
+}
+
+const (
+	globalConfigTOML = `
+[harness]
+name      = "g-bin"
+model     = "g-model"
+reasoning = "g-reasoning"
+timeout   = "45m"
+
+[second_opinion]
+mode           = "auto"
+security_name  = "g-sec2-bin"
+security_model = "g-sec2-model"
+review_name    = "g-rev2-bin"
+review_model   = "g-rev2-model"
+
+[server]
+addr = "127.0.0.1:40001"
+`
+	projectConfigTOML = `
+[harness]
+name  = "p-bin"
+model = "p-model"
+
+[harness.layers]
+name  = "p-layers-bin"
+model = "p-layers-model"
+
+[harness.review]
+name  = "p-rev-bin"
+model = "p-rev-model"
+
+[server]
+addr = "127.0.0.1:40002"
+
+[db]
+path = "~/p.db"
+`
+)
+
+// configFixture sets HOME (global file), a project config file, and the
+// env tier, then returns the loaded config and repo path. Every tier is
+// populated so each precedence row proves one tier beat the one below it.
+func configFixture(t *testing.T) (cfg *config.Config, repo string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, filepath.Join(home, ".letsreview", "config.toml"), globalConfigTOML)
+	repo = t.TempDir()
+	writeConfig(t, filepath.Join(repo, ".letsreview", "config.toml"), projectConfigTOML)
+	t.Setenv("LAYERS_BIN", "e-layers-bin")
+	t.Setenv("LAYERS_MODEL", "e-layers-model")
+	t.Setenv("DESCRIBE_BIN", "e-desc-bin")
+	t.Setenv("SECURITY_BIN", "e-sec-bin")
+	t.Setenv("REVIEW_BIN", "e-rev-bin")
+	t.Setenv("LAYER_BIN", "e-shared-bin")
+	t.Setenv("LAYER_MODEL", "e-shared-model")
+	t.Setenv("REASONING", "e-reasoning")
+	t.Setenv("SECOND_OPINION", "always")
+	t.Setenv("SECURITY_SECOND_BIN", "e-sec2-bin")
+
+	loaded, err := config.Load(repo)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return &loaded, repo
+}
+
+// TestPipelineOptionsConfigOverEnv pins the heart of the feature: with no
+// flags set, a config value displaces the environment variables, and
+// per-pass config beats shared config. Pass timings display comes from
+// these same Options fields, so a config-set harness surfaces there.
+func TestPipelineOptionsConfigOverEnv(t *testing.T) {
+	cfg, _ := configFixture(t)
+	gen, err := pipelineOptions(layersCommand(t), cfg)
+	if err != nil {
+		t.Fatalf("pipelineOptions: %v", err)
+	}
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		// Per-pass config beats shared env (LAYERS_BIN) and shared config.
+		{"layers bin", gen.LayersBin, "p-layers-bin"},
+		{"layers model", gen.LayersModel, "p-layers-model"},
+		// Project shared config beats per-pass env (DESCRIBE_BIN).
+		{"describe bin", gen.DescribeBin, "p-bin"},
+		{"describe model", gen.DescribeModel, "p-model"},
+		{"security bin", gen.SecurityBin, "p-bin"},
+		{"security model", gen.SecurityModel, "p-model"},
+		// Project per-pass config beats project shared config.
+		{"review bin", gen.ReviewBin, "p-rev-bin"},
+		{"review model", gen.ReviewModel, "p-rev-model"},
+		// Config reasoning beats REASONING env.
+		{"reasoning", gen.Reasoning, "g-reasoning"},
+	}
+	for _, tc := range cases {
+		if tc.got != tc.want {
+			t.Errorf("%s = %q, want %q (flag > project file > global file > env > default)", tc.name, tc.got, tc.want)
+		}
+	}
+	if gen.Timeout != 45*time.Minute {
+		t.Errorf("timeout = %v, want 45m from config", gen.Timeout)
+	}
+	// Second opinion: config mode beats SECOND_OPINION env; config
+	// name/model beat SECURITY_SECOND_* env.
+	if gen.SecondOpinion != layergen.SecondOpinionAuto {
+		t.Errorf("second-opinion mode = %q, want auto from config", gen.SecondOpinion)
+	}
+	if gen.SecuritySecond.Bin != "g-sec2-bin" || gen.SecuritySecond.Model != "g-sec2-model" {
+		t.Errorf("security second = %+v, want config values over env", gen.SecuritySecond)
+	}
+	if gen.ReviewSecond.Bin != "g-rev2-bin" || gen.ReviewSecond.Model != "g-rev2-model" {
+		t.Errorf("review second = %+v, want config values", gen.ReviewSecond)
+	}
+}
+
+// TestPipelineOptionsFlagsBeatConfig walks the top of the matrix: every
+// explicitly-set flag wins over both the project and global files.
+func TestPipelineOptionsFlagsBeatConfig(t *testing.T) {
+	cases := []struct {
+		name  string
+		flags []string
+		check func(t *testing.T, gen layergen.Options)
+	}{
+		{
+			name:  "per-pass flag beats per-pass config",
+			flags: []string{"--layers-bin", "f-layers-bin"},
+			check: func(t *testing.T, gen layergen.Options) {
+				if gen.LayersBin != "f-layers-bin" {
+					t.Errorf("layers bin = %q, want flag value", gen.LayersBin)
+				}
+			},
+		},
+		{
+			name:  "shared flag beats per-pass config",
+			flags: []string{"--bin", "f-shared-bin"},
+			check: func(t *testing.T, gen layergen.Options) {
+				for _, got := range []string{gen.LayersBin, gen.DescribeBin, gen.SecurityBin, gen.ReviewBin} {
+					if got != "f-shared-bin" {
+						t.Errorf("shared --bin must win every pass, got %q", got)
+					}
+				}
+			},
+		},
+		{
+			name:  "model flag beats config model",
+			flags: []string{"--security-model", "f-sec-model"},
+			check: func(t *testing.T, gen layergen.Options) {
+				if gen.SecurityModel != "f-sec-model" {
+					t.Errorf("security model = %q, want flag value", gen.SecurityModel)
+				}
+			},
+		},
+		{
+			name:  "reasoning flag beats config reasoning",
+			flags: []string{"--reasoning", "f-reasoning"},
+			check: func(t *testing.T, gen layergen.Options) {
+				if gen.Reasoning != "f-reasoning" {
+					t.Errorf("reasoning = %q, want flag value", gen.Reasoning)
+				}
+			},
+		},
+		{
+			name:  "second-opinion flag beats config mode",
+			flags: []string{"--second-opinion", "always"},
+			check: func(t *testing.T, gen layergen.Options) {
+				if gen.SecondOpinion != layergen.SecondOpinionAlways {
+					t.Errorf("second-opinion mode = %q, want always", gen.SecondOpinion)
+				}
+			},
+		},
+		{
+			name:  "second-opinion bin flag beats config name, config model fills pair",
+			flags: []string{"--security-second-bin", "f-sec2-bin"},
+			check: func(t *testing.T, gen layergen.Options) {
+				if gen.SecuritySecond.Bin != "f-sec2-bin" || gen.SecuritySecond.Model != "g-sec2-model" {
+					t.Errorf("security second = %+v, want flag bin with config model", gen.SecuritySecond)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := configFixture(t)
+			cmd := layersCommand(t)
+			if err := cmd.ParseFlags(tc.flags); err != nil {
+				t.Fatalf("parse flags %v: %v", tc.flags, err)
+			}
+			gen, err := pipelineOptions(cmd, cfg)
+			if err != nil {
+				t.Fatalf("pipelineOptions: %v", err)
+			}
+			tc.check(t, gen)
+		})
+	}
+}
+
+// TestConfigHarnessShowsInPassTimings closes the acceptance loop: a
+// config-set harness surfaces in the pass states that `letsreview layers`
+// prints (printPassTimings renders these same Harness/Model fields), using
+// the real NewPipeline state machine so no harness CLIs need installing.
+func TestConfigHarnessShowsInPassTimings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, filepath.Join(home, ".letsreview", "config.toml"), `
+[harness]
+name  = "agy"
+model = "cfg-shared-model"
+
+[harness.security]
+name  = "codex"
+model = "cfg-security-model"
+`)
+	repo := t.TempDir()
+	loaded, err := config.Load(repo)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	gen, err := pipelineOptions(layersCommand(t), &loaded)
+	if err != nil {
+		t.Fatalf("pipelineOptions: %v", err)
+	}
+
+	states := layergen.NewPipeline(gen).Snapshot().Passes
+	if len(states) != 4 {
+		t.Fatalf("expected 4 pass states, got %d", len(states))
+	}
+	for _, ps := range states {
+		wantHarness, wantModel := "agy", "cfg-shared-model"
+		if ps.Name == layergen.PassSecurity {
+			wantHarness, wantModel = "codex", "cfg-security-model"
+		}
+		if ps.Harness != wantHarness || ps.Model != wantModel {
+			t.Errorf("pass %s shows %s/%s, want %s/%s from config", ps.Name, ps.Harness, ps.Model, wantHarness, wantModel)
+		}
+	}
+}
+
+func TestPipelineOptionsInvalidTimeoutFromConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, filepath.Join(home, ".letsreview", "config.toml"), "[harness]\ntimeout = \"soon\"\n")
+	repo := t.TempDir()
+	loaded, err := config.Load(repo)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	_, err = pipelineOptions(layersCommand(t), &loaded)
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("expected invalid [harness] timeout error, got %v", err)
+	}
+}
+
+func TestResolveAddrPrecedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeConfig(t, filepath.Join(home, ".letsreview", "config.toml"), globalConfigTOML)
+	repo := t.TempDir()
+	writeConfig(t, filepath.Join(repo, ".letsreview", "config.toml"), projectConfigTOML)
+	loaded, err := config.Load(repo)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	// The fixture also pins the db-path config tier (~ expanded); the env
+	// and default tiers for [db] live in internal/store's own resolution.
+	if loaded.DB.Path != filepath.Join(home, "p.db") {
+		t.Errorf("db path = %q, want expanded project value", loaded.DB.Path)
+	}
+
+	root := newRootCmd(context.Background())
+	if got := resolveAddr(root, &loaded); got != "127.0.0.1:40002" {
+		t.Errorf("addr = %q, want project config value", got)
+	}
+	if err := root.ParseFlags([]string{"--addr", "127.0.0.1:40003"}); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	if got := resolveAddr(root, &loaded); got != "127.0.0.1:40003" {
+		t.Errorf("addr = %q, want explicit flag over config", got)
+	}
+
+	// No config anywhere: the built-in default applies. Fresh command so
+	// the --addr parsed above does not count as set.
+	t.Setenv("HOME", t.TempDir())
+	var zero config.Config
+	if got := resolveAddr(newRootCmd(context.Background()), &zero); got != defaultAddr {
+		t.Errorf("addr = %q, want built-in default %s", got, defaultAddr)
+	}
 }

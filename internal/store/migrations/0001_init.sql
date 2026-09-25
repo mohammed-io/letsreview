@@ -36,3 +36,83 @@ CREATE TABLE pipeline_runs (
 );
 CREATE INDEX idx_pipeline_runs_project ON pipeline_runs(project_id, created_at DESC);
 CREATE INDEX idx_pipeline_runs_branch ON pipeline_runs(branch_id, created_at DESC);
+
+CREATE TABLE sessions (
+  id         TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  branch_id  INTEGER NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL DEFAULT '',
+  mode       TEXT NOT NULL DEFAULT 'working',  -- working|staged|refs
+  base_ref   TEXT NOT NULL DEFAULT '',
+  head_ref   TEXT NOT NULL DEFAULT '',
+  diff       TEXT NOT NULL DEFAULT '',         -- raw unified diff (gitdiff Request.Raw())
+  summary    TEXT NOT NULL DEFAULT '',
+  stats      TEXT NOT NULL DEFAULT '{}',       -- JSON map[string]int
+  meta       TEXT NOT NULL DEFAULT '{}',       -- JSON map[string]string
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE summaries (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  pipeline_run_id INTEGER NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+  project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  file_name       TEXT NOT NULL,
+  from_line       INTEGER NOT NULL,
+  to_line         INTEGER NOT NULL,
+  severity        TEXT NOT NULL DEFAULT 'info'
+                  CHECK (severity IN ('info','trivial','minor','major','critical')),
+  text            TEXT NOT NULL,
+  kind            TEXT NOT NULL DEFAULT 'hunk' CHECK (kind IN ('file','hunk','overview')),
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_summaries_run    ON summaries(pipeline_run_id);
+CREATE INDEX idx_summaries_anchor ON summaries(project_id, file_name, from_line);
+
+CREATE TABLE comments (
+  id              TEXT PRIMARY KEY,
+  session_id      TEXT REFERENCES sessions(id) ON DELETE SET NULL,  -- history survives branch/session cleanup
+  branch_id       INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+  branch_name     TEXT NOT NULL DEFAULT '',                          -- snapshot for history display
+  pipeline_run_id INTEGER REFERENCES pipeline_runs(id) ON DELETE SET NULL,
+  project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  file_name       TEXT NOT NULL,
+  from_line       INTEGER NOT NULL,
+  to_line         INTEGER NOT NULL,
+  body            TEXT NOT NULL,
+  source          TEXT NOT NULL DEFAULT 'human' CHECK (source IN ('human','agent')),
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+  resolved        INTEGER NOT NULL DEFAULT 0,
+  resolved_at     INTEGER
+);
+CREATE INDEX idx_comments_session   ON comments(session_id, created_at);
+CREATE INDEX idx_comments_unresolved ON comments(project_id, resolved) WHERE resolved = 0;
+
+CREATE TABLE explanations (
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  file_name  TEXT NOT NULL,
+  from_line  INTEGER NOT NULL,
+  to_line    INTEGER NOT NULL,
+  body       TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE explanation_requests (
+  id         TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  file_name  TEXT NOT NULL,
+  from_line  INTEGER NOT NULL,
+  to_line    INTEGER NOT NULL,
+  resolved   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE events (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT, -- global, replaces nextEventSeq
+  type       TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  payload    TEXT NOT NULL,                     -- JSON review|explanation_request|explanation
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_events_project ON events(project_id, seq);

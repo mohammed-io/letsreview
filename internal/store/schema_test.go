@@ -92,6 +92,17 @@ func TestSchemaAppliedFromEmbeddedFS(t *testing.T) {
 		{"table", "pipeline_runs"},
 		{"index", "idx_pipeline_runs_project"},
 		{"index", "idx_pipeline_runs_branch"},
+		{"table", "sessions"},
+		{"table", "summaries"},
+		{"table", "comments"},
+		{"table", "explanations"},
+		{"table", "explanation_requests"},
+		{"table", "events"},
+		{"index", "idx_summaries_run"},
+		{"index", "idx_summaries_anchor"},
+		{"index", "idx_comments_session"},
+		{"index", "idx_comments_unresolved"},
+		{"index", "idx_events_project"},
 	} {
 		var n int64
 		if err := db.QueryRow(

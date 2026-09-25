@@ -102,6 +102,8 @@ letsreview <repo>
 
 `letsreview layers` runs four passes (lean layering, then summaries/diagrams, security, and strict review in parallel — all on agy/gemini by default), each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they never execute tools, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
 
+Harness, model, server address, and second-opinion settings can also live in TOML config files (`~/.letsreview/config.toml`, `<repo>/.letsreview/config.toml`); explicit flags win over config, config wins over environment variables — the full key reference is in the [HANDBOOK](./HANDBOOK.md#configuration).
+
 ### Multiple repos in one server
 
 The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects drop their in-memory review state (review history stays in the repo).
