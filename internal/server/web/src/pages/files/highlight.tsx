@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useGpuLine, type SideName } from "../../lib/gpu-highlight";
 
 // ---------- tiny regex tokenizer (JSX spans only, no raw HTML) ----------
 
@@ -60,8 +61,22 @@ function renderText(text: string, highlightWs: boolean, key: string): ReactNode[
   return out;
 }
 
-export function Code({ code, highlightWs = false }: { code: string; highlightWs?: boolean }) {
+export function Code({
+  code,
+  highlightWs = false,
+  side,
+  no,
+}: {
+  code: string;
+  highlightWs?: boolean;
+  side?: SideName;
+  no?: number;
+}) {
+  // Hook runs unconditionally; whitespace mode ignores the GPU result —
+  // whitespace-only files don't benefit from semantic highlighting.
+  const gpu = useGpuLine(side, no, code);
   if (code.length === 0) return null;
+  if (!highlightWs && gpu) return <>{gpu}</>;
   const tokens = tokenize(code);
   return (
     <>

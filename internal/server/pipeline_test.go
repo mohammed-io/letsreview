@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,13 +53,13 @@ func TestPipelineStatusIdleWhenNeverRun(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	status := pipelineStatus(t, app.Handler(), "/api/change-stack/pipeline")
+	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "idle" {
 		t.Fatalf("expected idle overall, got %v", status)
 	}
 	passes, _ := status["passes"].([]any)
-	if len(passes) != 3 {
-		t.Fatalf("expected 3 pending passes, got %v", status)
+	if len(passes) != 4 {
+		t.Fatalf("expected 4 pending passes, got %v", status)
 	}
 	layers := passByName(status, "layers")
 	if layers["status"] != "pending" {
@@ -80,7 +81,7 @@ func TestPipelineRetryRejectsUnknownPass(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/change-stack/pipeline/retry", strings.NewReader(`{"pass":"nope"}`))
+	req := httptest.NewRequest(http.MethodPost, scopedPath(onlyProjectID(t, app), "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"nope"}`))
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -97,20 +98,23 @@ func cannedAgent(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent script is unix-only")
 	}
-	t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
 	path := filepath.Join(t.TempDir(), "canned-agy.sh")
 	script := "#!/bin/sh\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
 		"  cat <<'LAYERS'\n```json\n" +
-		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1","summary":"s"}]}],"summary":"w"}` +
+		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
 		"\n```\nLAYERS\n" +
+		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
+		"  cat <<'DESCRIBE'\n```json\n" +
+		`{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}` +
+		"\n```\nDESCRIBE\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  cat <<'SEC'\n```json\n" +
-		`{"security":{"concerns":[],"blast":{"stats":[],"nodes":[],"edges":[]}},"diagrams":[]}` +
+		`{"schemaVersion":2,"candidates":[]}` +
 		"\n```\nSEC\n" +
 		"else\n" +
 		"  cat <<'REV'\n```json\n" +
-		`{"findings":[]}` +
+		`{"schemaVersion":2,"candidates":[]}` +
 		"\n```\nREV\n" +
 		"fi\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -125,7 +129,7 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	projectID := app.defaultProjectID
+	projectID := onlyProjectID(t, app)
 
 	out := filepath.Join(t.TempDir(), "pipe")
 	app.StartPipeline(context.Background(), projectID, layergen.Options{
@@ -134,8 +138,8 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 		Timeout: 30 * time.Second,
 	})
 
-	status := waitForOverall(t, app.Handler(), "/api/change-stack/pipeline", "done", 30*time.Second)
-	for _, name := range []string{"layers", "security", "review"} {
+	status := waitForOverall(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"), "done", 30*time.Second)
+	for _, name := range []string{"layers", "describe", "security", "review"} {
 		p := passByName(status, name)
 		if p["status"] != "done" {
 			t.Fatalf("expected %s done, got %v", name, p)
@@ -143,7 +147,7 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	}
 
 	// The generated layers artifact flows into the stack overview.
-	overview := getStack[map[string]any](t, app.Handler(), "/api/change-stack/overview")
+	overview := getStack[map[string]any](t, app.Handler(), scopedPath(projectID, "/change-stack/overview"))
 	layers, _ := overview["layers"].([]any)
 	if len(layers) != 1 {
 		t.Fatalf("expected 1 generated layer, got %d", len(layers))
@@ -163,22 +167,25 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	projectID := app.defaultProjectID
+	projectID := onlyProjectID(t, app)
 
 	out := filepath.Join(t.TempDir(), "pipe")
 	failingAgent := filepath.Join(t.TempDir(), "failing-agy.sh")
 	if err := os.WriteFile(failingAgent, []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pipe := app.StartPipeline(context.Background(), projectID, layergen.Options{
+	pipe, err := app.StartPipeline(context.Background(), projectID, layergen.Options{
 		OutDir:  out,
 		Bin:     failingAgent,
 		Timeout: 5 * time.Second,
 	})
+	if err != nil {
+		t.Fatalf("start pipeline: %v", err)
+	}
 	if pipe == nil {
 		t.Fatal("expected pipeline to start")
 	}
-	status := waitForOverall(t, app.Handler(), "/api/change-stack/pipeline", "failed", 15*time.Second)
+	status := waitForOverall(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"), "failed", 15*time.Second)
 	layers := passByName(status, "layers")
 	if layers["status"] != "failed" || layers["error"] == "" {
 		t.Fatalf("expected failed layers with error, got %v", layers)
@@ -187,7 +194,7 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	// Retry while failed is accepted and re-attempts the pass. The retry runs
 	// in the background, so wait for the second attempt to fail rather than
 	// matching the stale first-attempt snapshot.
-	req := httptest.NewRequest(http.MethodPost, "/api/change-stack/pipeline/retry", strings.NewReader(`{"pass":"layers"}`))
+	req := httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"layers"}`))
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
@@ -195,7 +202,7 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		status = pipelineStatus(t, app.Handler(), "/api/change-stack/pipeline")
+		status = pipelineStatus(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"))
 		layers = passByName(status, "layers")
 		if status["overall"] == "failed" && layers["attempt"] == float64(2) {
 			break
@@ -206,23 +213,118 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// A retry for a running pipeline is rejected with 409.
-	sleepPath := filepath.Join(t.TempDir(), "sleep-agy.sh")
-	if err := os.WriteFile(sleepPath, []byte("#!/bin/sh\nsleep 15\n"), 0o755); err != nil {
+	// A named retry while a *different* pass runs is accepted and re-runs
+	// only that pass: security sleeps, review returns immediately, so
+	// retrying review must reach attempt 2 while security never restarts.
+	hangSecurity := filepath.Join(t.TempDir(), "hang-security-agy.sh")
+	hangScript := "#!/bin/sh\n" +
+		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
+		"  cat <<'LAYERS'\n```json\n" +
+		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
+		"\n```\nLAYERS\n" +
+		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
+		"  cat <<'DESCRIBE'\n```json\n" +
+		`{"files":[{"id":"file-1","summary":"s"}],"summary":"Pipe changes. Nothing risky."}` +
+		"\n```\nDESCRIBE\n" +
+		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
+		"  sleep 12\n" +
+		"else\n" +
+		"  cat <<'REV'\n```json\n" +
+		`{"schemaVersion":2,"candidates":[]}` +
+		"\n```\nREV\n" +
+		"fi\n"
+	if err := os.WriteFile(hangSecurity, []byte(hangScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out2 := filepath.Join(t.TempDir(), "pipe2")
+	out3 := filepath.Join(t.TempDir(), "pipe3")
 	app.StartPipeline(context.Background(), projectID, layergen.Options{
-		OutDir:  out2,
-		Bin:     sleepPath,
+		OutDir:  out3,
+		Bin:     hangSecurity,
 		Timeout: 60 * time.Second,
 	})
-	waitForOverall(t, app.Handler(), "/api/change-stack/pipeline", "running", 10*time.Second)
-	req = httptest.NewRequest(http.MethodPost, "/api/change-stack/pipeline/retry", strings.NewReader(`{}`))
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		status = pipelineStatus(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"))
+		sec := passByName(status, "security")
+		rev := passByName(status, "review")
+		if sec["status"] == "running" && rev["status"] == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for running security + done review, last: %v", status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	req = httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"review"}`))
+	rec = httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 lone review retry, got %d: %s", rec.Code, rec.Body.String())
+	}
+	deadline = time.Now().Add(15 * time.Second)
+	for {
+		status = pipelineStatus(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"))
+		sec := passByName(status, "security")
+		rev := passByName(status, "review")
+		if rev["attempt"] == float64(2) && rev["status"] == "done" {
+			if sec["attempt"] != float64(1) || sec["status"] != "running" {
+				t.Fatalf("security must stay on attempt 1 running, got %v", sec)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for lone review retry, last: %v", status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// An empty (resume-tail) retry while anything runs is still rejected.
+	req = httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{}`))
 	rec = httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 while running, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 409 for tail resume while running, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestStartPipelineSkipsEmptyScope verifies a clean working tree starts no
+// pipeline at all: StartPipeline returns ErrEmptyDiff, registers nothing,
+// and the retry endpoint reports empty instead of launching a run.
+func TestStartPipelineSkipsEmptyScope(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "git", "init")
+	run(t, dir, "git", "config", "user.email", "test@example.com")
+	run(t, dir, "git", "config", "user.name", "Test User")
+	run(t, dir, "git", "config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "git", "add", "main.go")
+	run(t, dir, "git", "commit", "-m", "initial")
+	app, err := New(dir)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	projectID := onlyProjectID(t, app)
+
+	pipe, err := app.StartPipeline(context.Background(), projectID, layergen.Options{
+		OutDir: filepath.Join(t.TempDir(), "pipe"),
+	})
+	if !errors.Is(err, layergen.ErrEmptyDiff) {
+		t.Fatalf("expected ErrEmptyDiff, got pipe=%v err=%v", pipe, err)
+	}
+	if pipe != nil {
+		t.Fatal("expected no pipeline for an empty scope")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 empty, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"empty"`) {
+		t.Fatalf("expected empty status, got %s", rec.Body.String())
 	}
 }
 
@@ -253,7 +355,7 @@ func TestPipelineSnapshotFromPersistedState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	status := pipelineStatus(t, app.Handler(), "/api/change-stack/pipeline")
+	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "done" {
 		t.Fatalf("expected persisted overall done, got %v", status["overall"])
 	}
@@ -291,11 +393,88 @@ func TestPipelineSnapshotLegacyStateHasNoStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	status := pipelineStatus(t, app.Handler(), "/api/change-stack/pipeline")
+	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "done" {
 		t.Fatalf("expected persisted overall done, got %v", status["overall"])
 	}
 	if _, present := status["stale"]; present {
 		t.Fatalf("legacy state must not carry a stale key, got %v", status["stale"])
+	}
+}
+
+// onlyProjectID returns the single project a fresh New(repo) server holds.
+func onlyProjectID(t *testing.T, app *Server) string {
+	t.Helper()
+	projects := app.Store().ListProjects()
+	if len(projects) != 1 {
+		t.Fatalf("expected exactly 1 project, got %d", len(projects))
+	}
+	return projects[0].ID
+}
+
+// onlyProjectIDForRepo returns the registered project backing repoPath.
+func onlyProjectIDForRepo(t *testing.T, app *Server, repoPath string) string {
+	t.Helper()
+	for _, p := range app.Store().ListProjects() {
+		if p.RepoPath == repoPath {
+			return p.ID
+		}
+	}
+	t.Fatalf("no project registered for %s", repoPath)
+	return ""
+}
+
+// scopedPath builds a project-scoped API path for tests.
+func scopedPath(projectID, suffix string) string {
+	return "/api/projects/" + projectID + suffix
+}
+
+func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
+	state := &layergen.PersistedState{
+		Overall: layergen.PassDone,
+		Passes: []layergen.PassState{
+			{Name: layergen.PassLayers, Title: "Layering", Status: layergen.PassDone},
+			{Name: layergen.PassSecurity, Title: "Security analysis", Status: layergen.PassDone},
+			{Name: layergen.PassReview, Title: "Code review", Status: layergen.PassDone},
+		},
+	}
+	normalizePersistedPasses(state)
+	if len(state.Passes) != 4 {
+		t.Fatalf("expected 4 passes after normalization, got %d", len(state.Passes))
+	}
+	if state.Passes[1].Name != layergen.PassDescribe || state.Passes[1].Status != layergen.PassPending {
+		t.Fatalf("describe should be pending at index 1, got %+v", state.Passes[1])
+	}
+	// History is not rewritten: a completed old run stays completed, with
+	// the pending describe row inviting regeneration.
+	if state.Overall != layergen.PassDone {
+		t.Fatalf("done pre-split state should stay done, got %s", state.Overall)
+	}
+	// Failed states keep their overall; states that already have describe
+	// are untouched.
+	failed := &layergen.PersistedState{
+		Overall: layergen.PassFailed,
+		Passes: []layergen.PassState{
+			{Name: layergen.PassLayers, Status: layergen.PassDone},
+			{Name: layergen.PassSecurity, Status: layergen.PassFailed},
+			{Name: layergen.PassReview, Status: layergen.PassPending},
+		},
+	}
+	normalizePersistedPasses(failed)
+	if failed.Overall != layergen.PassFailed || len(failed.Passes) != 4 {
+		t.Fatalf("failed state should keep overall with 4 passes, got %+v", failed)
+	}
+	withDescribe := &layergen.PersistedState{
+		Overall: layergen.PassDone,
+		Passes: []layergen.PassState{
+			{Name: layergen.PassLayers, Status: layergen.PassDone},
+			{Name: layergen.PassDescribe, Status: layergen.PassDone},
+			{Name: layergen.PassSecurity, Status: layergen.PassDone},
+			{Name: layergen.PassReview, Status: layergen.PassDone},
+		},
+	}
+	normalizePersistedPasses(withDescribe)
+	if len(withDescribe.Passes) != 4 || withDescribe.Overall != layergen.PassDone {
+		t.Fatalf("current states must be untouched: %+v", withDescribe)
 	}
 }

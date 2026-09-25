@@ -54,10 +54,10 @@ func main() {
 // every command that runs the pipeline. CLI flags override the per-pass
 // environment variables, which override the documented defaults.
 func addSecondOpinionFlags(cmd *cobra.Command) {
-	cmd.Flags().String("second-opinion", "", "when corroborating second-opinion models run: off|auto|always (default SECOND_OPINION or auto)")
+	cmd.Flags().String("second-opinion", "", "when corroborating second-opinion models run: off|auto|always (default SECOND_OPINION or off)")
 	cmd.Flags().String("security-second-bin", "", "second-opinion harness for the security pass (default SECURITY_SECOND_BIN or agy)")
-	cmd.Flags().String("security-second-model", "", "second-opinion model for the security pass (default SECURITY_SECOND_MODEL or gpt-6-astra)")
-	cmd.Flags().String("security-second-reasoning", "", "security second-opinion reasoning: low|medium|high (default SECURITY_SECOND_REASONING or high)")
+	cmd.Flags().String("security-second-model", "", "second-opinion model for the security pass (default SECURITY_SECOND_MODEL or gpt-5.6-terra)")
+	cmd.Flags().String("security-second-reasoning", "", "security second-opinion reasoning: low|medium|high (default SECURITY_SECOND_REASONING or medium)")
 	cmd.Flags().String("review-second-bin", "", "second-opinion harness for the review pass (default REVIEW_SECOND_BIN or agy)")
 	cmd.Flags().String("review-second-model", "", "second-opinion model for the review pass (default REVIEW_SECOND_MODEL or gpt-5.6-terra)")
 	cmd.Flags().String("review-second-reasoning", "", "review second-opinion reasoning: low|medium|high (default REVIEW_SECOND_REASONING or medium)")
@@ -108,6 +108,7 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			findingsJSON, _ := cmd.Flags().GetString("findings-json")
 			baseRef, _ := cmd.Flags().GetString("base")
 			generate, _ := cmd.Flags().GetBool("generate-layers")
+			clearCache, _ := cmd.Flags().GetBool("clear-cache")
 			gen := layergen.Options{}
 			gen.LayersBin, _ = cmd.Flags().GetString("layers-bin")
 			gen.LayersModel, _ = cmd.Flags().GetString("layers-model")
@@ -115,12 +116,13 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			gen.SecurityModel, _ = cmd.Flags().GetString("security-model")
 			gen.ReviewBin, _ = cmd.Flags().GetString("review-bin")
 			gen.ReviewModel, _ = cmd.Flags().GetString("review-model")
+			gen.Reasoning, _ = cmd.Flags().GetString("reasoning")
 			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
 			if err != nil {
 				return err
 			}
 			gen.SecondOpinion, gen.SecuritySecond, gen.ReviewSecond = mode, secSecond, revSecond
-			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, gen)
+			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, gen)
 		},
 	}
 
@@ -130,31 +132,38 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	rootCmd.Flags().String("findings-json", "", "findings JSON (findings-output.json) — findings, diagrams and blast radius")
 	rootCmd.Flags().String("base", "", "base ref or range to review (e.g. main...HEAD) instead of the working tree")
 	rootCmd.Flags().Bool("generate-layers", false, "generate layers+findings with the AI pipeline at startup (slow; needs LAYER_BIN)")
+	rootCmd.Flags().Bool("clear-cache", false, "delete cached review artifacts (generated JSONs, run snapshots, pipeline state) before serving")
 	rootCmd.Flags().String("layers-bin", "", "harness CLI for the fast layering pass (default: LAYERS_BIN or --bin)")
 	rootCmd.Flags().String("layers-model", "", "model id for the fast layering pass (default: LAYERS_MODEL or --model)")
+	rootCmd.Flags().String("describe-bin", "", "harness CLI for the summaries & diagrams pass (default: DESCRIBE_BIN or --bin)")
+	rootCmd.Flags().String("describe-model", "", "model id for the summaries & diagrams pass (default: DESCRIBE_MODEL or --model)")
 	rootCmd.Flags().String("security-bin", "", "harness CLI for the security pass (default: SECURITY_BIN or --bin)")
 	rootCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
 	rootCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
 	rootCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
+	rootCmd.Flags().String("reasoning", "", "reasoning effort for all passes (default: REASONING or harness default; agy --effort, codex -c model_reasoning_effort)")
 	addSecondOpinionFlags(rootCmd)
 
 	layersCmd := &cobra.Command{
 		Use:   "layers <repo>",
 		Short: "Generate capability layers + security + review findings for a repo",
 		Long: "Renders the repo's review diff (working tree, or --base range) and runs\n" +
-			"the three review passes through the configured agent harnesses:\n\n" +
-			"  1. layering  (fast model) — capability grouping + preliminary risk triage\n" +
-			"  2. security  — whole-diff security analysis (High/Critical concerns)\n" +
-			"  3. review    — correctness defects + up to three optional simplifications\n\n" +
+			"the four review passes through the configured agent harnesses:\n\n" +
+			"  1. layering  (fast model) — capability grouping only\n" +
+			"  2. describe  — per-hunk summaries, file one-liners, overview summary, diagrams\n" +
+			"  3. security  — whole-diff security analysis (High/Critical concerns)\n" +
+			"  4. review    — correctness defects + up to three optional simplifications\n\n" +
+			"Layering runs first; describe, security and review run concurrently\n" +
+			"once grouping lands.\n\n" +
 			"Each pass takes a prompt and exports its object shape (layers-output.json,\n" +
 			"security-output.json, review-output.json); the passes merge into\n" +
 			"findings-output.json for `letsreview <repo> --findings-json ...`.\n\n" +
 			"Harness and model switch per pass: --bin/--model are the shared\n" +
 			"defaults (LAYER_BIN/LAYER_MODEL env, default agy/gemini-3.8-flash-low),\n" +
-			"with per-pass --layers-bin/--security-bin/--review-bin and\n" +
-			"--layers-model/--security-model/--review-model overrides\n" +
-			"(LAYERS_BIN/SECURITY_BIN/REVIEW_BIN, LAYERS_MODEL/SECURITY_MODEL/\n" +
-			"REVIEW_MODEL env). Supported harnesses: agy (--sandbox) and codex\n" +
+			"with per-pass --layers-bin/--describe-bin/--security-bin/--review-bin and\n" +
+			"--layers-model/--describe-model/--security-model/--review-model overrides\n" +
+			"(LAYERS_BIN/DESCRIBE_BIN/SECURITY_BIN/REVIEW_BIN, LAYERS_MODEL/DESCRIBE_MODEL/\n" +
+			"SECURITY_MODEL/REVIEW_MODEL env). Supported harnesses: agy (--sandbox) and codex\n" +
 			"(exec -s read-only); others fail closed. Agents run read-only against\n" +
 			"staged inputs — they never execute tools, tests, or builds.",
 		Args: cobra.ExactArgs(1),
@@ -168,22 +177,33 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			if outDir == "" {
 				outDir = defaultLayersDir(absRepo)
 			}
+			clearCache, _ := cmd.Flags().GetBool("clear-cache")
+			if clearCache {
+				if err := clearReviewCache(outDir, layergen.DefaultStatePath(absRepo)); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "cleared cached review artifacts for %s\n", absRepo)
+			}
 			bin, _ := cmd.Flags().GetString("bin")
 			model, _ := cmd.Flags().GetString("model")
 			layersBin, _ := cmd.Flags().GetString("layers-bin")
 			layersModel, _ := cmd.Flags().GetString("layers-model")
+			describeBin, _ := cmd.Flags().GetString("describe-bin")
+			describeModel, _ := cmd.Flags().GetString("describe-model")
 			securityBin, _ := cmd.Flags().GetString("security-bin")
 			securityModel, _ := cmd.Flags().GetString("security-model")
 			reviewBin, _ := cmd.Flags().GetString("review-bin")
 			reviewModel, _ := cmd.Flags().GetString("review-model")
 			diffFile, _ := cmd.Flags().GetString("diff-file")
+			reasoning, _ := cmd.Flags().GetString("reasoning")
 			mode, secSecond, revSecond, err := resolveSecondOpinions(cmd)
 			if err != nil {
 				return err
 			}
 			return runLayers(ctx, cmd.OutOrStdout(), absRepo, baseRef, outDir, layergen.Options{
-				Bin: bin, Model: model,
+				Bin: bin, Model: model, Reasoning: reasoning,
 				LayersBin: layersBin, LayersModel: layersModel,
+				DescribeBin: describeBin, DescribeModel: describeModel,
 				SecurityBin: securityBin, SecurityModel: securityModel,
 				ReviewBin: reviewBin, ReviewModel: reviewModel,
 				DiffFile:       diffFile,
@@ -197,13 +217,17 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	layersCmd.Flags().StringP("out", "o", "", "output directory (default: ~/.local/share/letsreview/layers/<projectID>)")
 	layersCmd.Flags().String("bin", "", "shared agent harness CLI (default: LAYER_BIN or agy)")
 	layersCmd.Flags().String("model", "", "shared model id (default: LAYER_MODEL or gemini-3.8-flash-low)")
+	layersCmd.Flags().String("reasoning", "", "reasoning effort for all passes (default: REASONING or harness default)")
 	layersCmd.Flags().String("layers-bin", "", "harness CLI for the fast layering pass (default: LAYERS_BIN or --bin)")
 	layersCmd.Flags().String("layers-model", "", "model id for the fast layering pass (default: LAYERS_MODEL or --model)")
+	layersCmd.Flags().String("describe-bin", "", "harness CLI for the summaries & diagrams pass (default: DESCRIBE_BIN or --bin)")
+	layersCmd.Flags().String("describe-model", "", "model id for the summaries & diagrams pass (default: DESCRIBE_MODEL or --model)")
 	layersCmd.Flags().String("security-bin", "", "harness CLI for the security pass (default: SECURITY_BIN or --bin)")
 	layersCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
 	layersCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
 	layersCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
 	layersCmd.Flags().String("diff-file", "", "read the review diff from a file (e.g. diff-example2) instead of git")
+	layersCmd.Flags().Bool("clear-cache", false, "delete cached review artifacts (generated JSONs, run snapshots, pipeline state) before generating")
 	addSecondOpinionFlags(layersCmd)
 
 	findingsCmd := &cobra.Command{
@@ -273,10 +297,21 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	return rootCmd
 }
 
-func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, genOpts layergen.Options) error {
+func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, genOpts layergen.Options) error {
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve repo path: %w", err)
+	}
+
+	// --clear-cache wipes the generated JSONs, per-run snapshots, and the
+	// persisted pipeline state before anything reads them, so this process
+	// serves (and regenerates) from scratch. Explicit --layers-json /
+	// --findings-json files are the user's own and are never touched.
+	if clearCache {
+		if err := clearReviewCache(defaultLayersDir(absRepo), layergen.DefaultStatePath(absRepo)); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "cleared cached review artifacts for %s\n", absRepo)
 	}
 
 	listener, err := net.Listen("tcp", addr)
@@ -320,24 +355,30 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	}
 
 	// Plain `letsreview <repo>` (no JSON flags) triggers background
-	// generation of all three passes; the UI shows per-pass generating
+	// generation of all four passes; the UI shows per-pass generating
 	// states meanwhile. Explicit flags skip the auto-run; joining processes
 	// never trigger the pipeline (only the owning process).
 	project := projectResponse{ID: projectID(absRepo), RepoPath: absRepo, Repo: filepath.Base(absRepo)}
+	// startPipeline launches the background AI run, printing what happened.
+	// An empty review scope starts nothing: the UI simply shows the diff
+	// with no generation states.
+	startPipeline := func() {
+		genOpts.RepoPath = absRepo
+		genOpts.BaseRef = baseRef
+		genOpts.OutDir = defaultLayersDir(absRepo)
+		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
+		if _, err := app.StartPipeline(ctx, project.ID, genOpts); errors.Is(err, layergen.ErrEmptyDiff) {
+			fmt.Fprintln(stdout, "no differences to review — skipping the AI pipeline")
+		} else if err != nil {
+			fmt.Fprintf(stdout, "could not start the AI pipeline: %v\n", err)
+		} else {
+			fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
+		}
+	}
 	if !explicitFlags {
-		fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
-		genOpts.RepoPath = absRepo
-		genOpts.BaseRef = baseRef
-		genOpts.OutDir = defaultLayersDir(absRepo)
-		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
-		app.StartPipeline(ctx, project.ID, genOpts)
+		startPipeline()
 	} else if generate && layersJSON == "" {
-		fmt.Fprintf(stdout, "generating layers with the AI pipeline (this can take a few minutes)…\n")
-		genOpts.RepoPath = absRepo
-		genOpts.BaseRef = baseRef
-		genOpts.OutDir = defaultLayersDir(absRepo)
-		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
-		app.StartPipeline(ctx, project.ID, genOpts)
+		startPipeline()
 	}
 
 	pidPath := pidFilePath()
@@ -347,6 +388,16 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	}
 
 	printProject(stdout, listener.Addr().String(), project, open)
+
+	// Keep this project alive: the server expires projects whose CLI
+	// process stopped heartbeating, so the owner heartbeats like joiners.
+	// When the project is closed from the UI this stops and the process
+	// keeps hosting the server for any remaining projects.
+	go func() {
+		if err := heartbeatLoop(ctx, listener.Addr().String(), project.ID); err != nil {
+			fmt.Fprintf(stdout, "owner heartbeat stopped (%v) — hosting server for remaining projects\n", err)
+		}
+	}()
 
 	err = app.ServeWithShutdown(ctx, listener)
 	removePIDEntry(pidPath, os.Getpid())
@@ -359,6 +410,10 @@ func runLayers(ctx context.Context, stdout io.Writer, absRepo string, baseRef st
 	passOpts.OutDir = outDir
 	passOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
 	outcome, err := layergen.Generate(ctx, passOpts)
+	if errors.Is(err, layergen.ErrEmptyDiff) {
+		fmt.Fprintln(stdout, "no differences to review — nothing to generate")
+		return nil
+	}
 	res := outcome.Result
 	if err != nil {
 		printPassTimings(stdout, outcome.Passes)
@@ -388,6 +443,23 @@ func printPassTimings(stdout io.Writer, passes []layergen.PassState) {
 // describe (a layers-output.json inside the repo would join its own diff).
 func defaultLayersDir(absRepo string) string {
 	return filepath.Join(homeDataDir(), "letsreview", "layers", projectID(absRepo))
+}
+
+// clearReviewCache deletes the cached review artifacts for a repo: the
+// generated JSONs and per-run snapshots under the artifact directory, plus
+// the persisted pipeline state in the repo's git storage. Missing paths
+// are fine (a fresh repo has no cache); explicit --layers-json /
+// --findings-json / --out files are the user's own and are never touched.
+func clearReviewCache(paths ...string) error {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if err := os.RemoveAll(p); err != nil {
+			return fmt.Errorf("clear cache %s: %w", p, err)
+		}
+	}
+	return nil
 }
 
 func fileExists(path string) bool {

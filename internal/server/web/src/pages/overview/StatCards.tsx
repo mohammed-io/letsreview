@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { useStack } from "../../lib/api";
+import type { Layer } from "../../types";
 import { Dot } from "../../ui/kit";
 
 const BAR_GRAY = "#3f3f46";
-const SEG_PINK = "#f9a8d4";
 const SEG_RED = "#f16a5f";
 const SEG_ORANGE = "#fb923c";
 const SEG_YELLOW = "#eab308";
@@ -34,16 +34,18 @@ function SegmentedBar({ children }: { children: ReactNode }) {
   );
 }
 
-function LayersBar({ count }: { count: number }) {
+function LayersBar({ layers }: { layers: Layer[] }) {
+  // One segment per layer, in stack order. A segment lights up when that
+  // layer carries findings — red for critical/major, yellow for minor — and
+  // stays gray when the layer is clean, so the bar "fills" with findings.
   return (
     <SegmentedBar>
-      {Array.from({ length: count }, (_, i) => (
-        <div
-          key={i}
-          className="h-full flex-1"
-          style={{ background: i === 0 ? SEG_PINK : BAR_GRAY }}
-        />
-      ))}
+      {layers.map((l) => {
+        const serious = (l.critical ?? 0) + (l.major ?? 0);
+        const mild = (l.minor ?? 0) + (l.trivial ?? 0);
+        const color = serious > 0 ? SEG_RED : mild > 0 ? SEG_YELLOW : BAR_GRAY;
+        return <div key={l.id} className="h-full flex-1" style={{ background: color }} />;
+      })}
     </SegmentedBar>
   );
 }
@@ -89,11 +91,12 @@ export default function StatCards() {
   const entry = useStack();
   if (entry.status !== "ready") return null;
   const { layers, files, severity } = entry.stack.overviewStats;
+  const stackLayers = entry.stack.layers;
   return (
-    <div className="mt-6 grid grid-cols-3 gap-4">
+    <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
       <StatCard title="Layers">
         <BigNumber value={layers.count} unit="layers" />
-        <LayersBar count={layers.count} />
+        <LayersBar layers={stackLayers} />
         <div className="mt-2 text-2xs text-txt-lo">{layers.note}</div>
       </StatCard>
 
@@ -115,7 +118,7 @@ export default function StatCards() {
           trivial={severity.trivial}
           total={severity.count}
         />
-        <div className="mt-2 flex items-center gap-3 text-2xs text-txt-lo">
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-txt-lo">
           <span className="flex items-center gap-1.5">
             <Dot color={SEG_RED} />
             {severity.critical} Critical

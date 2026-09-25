@@ -4,6 +4,7 @@ coverage.out
 .kilo
 .opencode
 .DS_Store
+/tmp/
 coderabit-change-stack-ui-clone/
 diff-example
 diff-example2

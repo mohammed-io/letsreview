@@ -1,9 +1,17 @@
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { navigate, useRoute } from "../router";
 import { routeToHash } from "../types";
 import { setUi, useUi } from "../store";
 import { useStack } from "../lib/api";
+import { allChangedFiles } from "../lib/layer-api";
 import { unresolvedCount, useReview } from "../lib/feedback";
+import { PipelineCard } from "./PipelineStatus";
 import { Dot, IconBtn, Popover, SectionTitle } from "../ui/kit";
 import {
   IconChevronDown,
@@ -22,6 +30,20 @@ import {
 
 const MIN_W = 256;
 const MAX_W = 420;
+
+/** Below this width the sidebar becomes a collapsible overlay drawer. */
+function useIsNarrow() {
+  const [narrow, setNarrow] = useState(
+    () => window.matchMedia("(max-width: 1023px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
+}
 
 function pillCls(selected: boolean) {
   return `flex h-8 items-center gap-1.5 rounded-lg border px-3 text-sm transition-colors ${
@@ -45,6 +67,84 @@ function MenuItem({ label, onClick }: { label: string; onClick: () => void }) {
     >
       {label}
     </button>
+  );
+}
+
+/** Flat list of every changed file — the sidebar body for the Files tab. */
+function SidebarFileList() {
+  const route = useRoute();
+  const entry = useStack();
+  const [query, setQuery] = useState("");
+  const layers = entry.status === "ready" ? entry.stack.layers : [];
+  const files = useMemo(() => allChangedFiles(layers), [layers]);
+  // Word-by-word ordered match: every whitespace-separated token must match
+  // the START of a path segment, and tokens are consumed left to right.
+  // "frontend foobar" matches frontend/foobar and frontend/x/foobar, but not
+  // foobar/frontend — the order of the words is the order of the segments.
+  const matchesQuery = (path: string): boolean => {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const segs = path.toLowerCase().split("/");
+    let i = 0;
+    for (const t of tokens) {
+      let j = i;
+      while (j < segs.length && !segs[j].startsWith(t)) j++;
+      if (j >= segs.length) return false;
+      i = j + 1;
+    }
+    return true;
+  };
+  const visible = useMemo(
+    () => (query.trim() ? files.filter((f) => matchesQuery(f.path)) : files),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [files, query],
+  );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search files…"
+        className="sticky top-0 z-10 mb-0.5 w-full rounded-md border border-ink-700 bg-ink-900 px-2 py-1 text-xs text-txt-hi outline-none placeholder:text-txt-faint focus:border-ink-500"
+      />
+      {visible.map((f) => {
+        const selected = route.name === "files" && route.file === f.path;
+        const badge =
+          f.status === "added"
+            ? { text: "A", cls: "border-acc-green/40 text-acc-green" }
+            : f.status === "modified"
+              ? { text: "M", cls: "border-major/40 text-major" }
+              : f.status === "renamed"
+                ? { text: "R", cls: "border-acc-blue/40 text-acc-blue" }
+                : f.status === "deleted"
+                  ? { text: "D", cls: "border-crit/40 text-crit" }
+                  : null;
+        return (
+          <button
+            key={f.path}
+            onClick={() =>
+              navigate(routeToHash({ name: "files", file: f.path, projectID: route.projectID }))
+            }
+            title={`${f.path} — ${f.layerTitle}`}
+            className={`flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left ${
+              selected ? "bg-ink-800 text-txt-hi" : "text-txt-mid hover:bg-ink-850"
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate text-[12.5px]">{f.path}</span>
+            {badge ? (
+              <span
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-semibold ${badge.cls}`}
+              >
+                {badge.text}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
+      {visible.length === 0 ? (
+        <div className="px-2 py-4 text-2xs text-txt-faint">No matching files</div>
+      ) : null}
+    </div>
   );
 }
 
@@ -92,10 +192,30 @@ export default function Sidebar() {
   const route = useRoute();
   const entry = useStack();
   const review = useReview();
+  const isNarrow = useIsNarrow();
+  // On narrow screens the sidebar is closed by default and opens as an
+  // overlay drawer; on desktop the persisted ui.sidebarOpen applies.
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const open = isNarrow ? mobileOpen : sidebarOpen;
+  const toggle = () =>
+    isNarrow ? setMobileOpen((v) => !v) : setUi({ sidebarOpen: !sidebarOpen });
+  // Navigate + dismiss the drawer, even when the target equals the current
+  // route (the routeKey effect only fires on real route changes).
+  const go = (hash: string) => {
+    if (isNarrow) setMobileOpen(false);
+    navigate(hash);
+  };
+
+  // Close the overlay after any navigation so it never covers the content
+  // the user just asked for. Primitive deps: useRoute returns a fresh route
+  // object per render, so depending on it would fire every time.
+  const routeKey = route.name === "layer" ? `layer:${route.layerId}` : route.name;
+  useEffect(() => {
+    if (isNarrow) setMobileOpen(false);
+  }, [routeKey, isNarrow]);
 
   const layers = entry.status === "ready" ? entry.stack.layers : [];
-  const currentLayerId =
-    route.name === "layer" || route.name === "files" ? route.layerId : 1;
+  const currentLayerId = route.name === "layer" ? route.layerId : 1;
   const filesSelected = route.name === "files";
   const layersSelected = route.name === "layer";
   const pending = unresolvedCount(review.feedback);
@@ -118,28 +238,40 @@ export default function Sidebar() {
     window.addEventListener("pointerup", onUp);
   };
 
-  if (!sidebarOpen) {
+  if (!open) {
     return (
-      <div className="flex h-full w-12 shrink-0 flex-col items-center gap-1 border-r border-ink-700 bg-ink-950 py-2">
-        <IconBtn label="Expand sidebar" onClick={() => setUi({ sidebarOpen: true })}>
+      <aside className="flex h-full w-12 shrink-0 flex-col items-center gap-1 border-r border-ink-700 bg-ink-950 py-2">
+        <IconBtn label="Expand sidebar" onClick={toggle}>
           <IconPanel />
         </IconBtn>
         <IconBtn label="Search" onClick={() => setUi({ searchOpen: true })}>
           <IconSearch />
         </IconBtn>
-      </div>
+      </aside>
     );
   }
 
   return (
-    <div
-      className="relative flex h-full shrink-0 flex-col border-r border-ink-700 bg-ink-950"
-      style={{ width: sidebarWidth }}
-    >
+    <>
+      {isNarrow ? (
+        <div
+          onClick={toggle}
+          className="fixed inset-0 z-[55] bg-black/50"
+          aria-hidden
+        />
+      ) : null}
+      <aside
+        className={
+          isNarrow
+            ? "fixed inset-y-0 left-0 z-[60] flex h-full flex-col border-r border-ink-700 bg-ink-950 shadow-pop"
+            : "relative flex h-full shrink-0 flex-col border-r border-ink-700 bg-ink-950"
+        }
+        style={{ width: isNarrow ? `min(${sidebarWidth}px, 85vw)` : sidebarWidth }}
+      >
       <div className="flex items-center gap-2 p-2">
         <button
           onClick={() =>
-            navigate(routeToHash({ name: "layer", layerId: currentLayerId }))
+            go(routeToHash({ name: "layer", layerId: currentLayerId, projectID: route.projectID }))
           }
           className={pillCls(layersSelected)}
         >
@@ -147,9 +279,7 @@ export default function Sidebar() {
           Layers
         </button>
         <button
-          onClick={() =>
-            navigate(routeToHash({ name: "files", layerId: currentLayerId }))
-          }
+          onClick={() => go(routeToHash({ name: "files", projectID: route.projectID }))}
           className={pillCls(filesSelected)}
         >
           <IconFile size={14} />
@@ -160,8 +290,8 @@ export default function Sidebar() {
             <IconSearch />
           </IconBtn>
           <IconBtn
-            label="Collapse sidebar"
-            onClick={() => setUi({ sidebarOpen: false })}
+            label={isNarrow ? "Close sidebar" : "Collapse sidebar"}
+            onClick={toggle}
           >
             <IconPanel />
           </IconBtn>
@@ -170,7 +300,7 @@ export default function Sidebar() {
 
       <nav className="flex flex-col gap-0.5 px-2">
         <button
-          onClick={() => navigate(routeToHash({ name: "overview" }))}
+          onClick={() => go(routeToHash({ name: "overview", projectID: route.projectID }))}
           className={navRowCls(route.name === "overview")}
         >
           <IconHome size={15} className="shrink-0" />
@@ -182,31 +312,56 @@ export default function Sidebar() {
           ) : null}
         </button>
         <button
-          onClick={() => navigate(routeToHash({ name: "blast" }))}
+          onClick={() => go(routeToHash({ name: "blast", projectID: route.projectID }))}
           className={navRowCls(route.name === "blast")}
         >
-          <IconPulse size={15} className="shrink-0" />
+          <IconPulse
+            size={15}
+            className={`shrink-0 ${
+              entry.status === "ready" && entry.stack.securityConcerns.length > 0
+                ? "animate-pulse text-crit"
+                : ""
+            }`}
+          />
           <span>Security blast radius</span>
         </button>
       </nav>
 
       <div className="mt-3 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2">
-        {layers.map((layer) => {
-          const active =
-            (route.name === "layer" || route.name === "files") &&
-            route.layerId === layer.id;
+        <PipelineCard />
+        {route.name === "files" ? (
+          <SidebarFileList />
+        ) : (
+          layers.map((layer) => {
+          const active = route.name === "layer" && route.layerId === layer.id;
+          // Severity tone for the whole entry: red when the layer carries
+          // critical/major findings, yellow for minor/trivial ones, and the
+          // default gray look when it carries none.
+          const serious = (layer.critical ?? 0) + (layer.major ?? 0);
+          const mild = (layer.minor ?? 0) + (layer.trivial ?? 0);
+          const tone = serious > 0 ? "#f16a5f" : mild > 0 ? "#e3b341" : null;
           return (
             <button
               key={layer.id}
               onClick={() =>
-                navigate(routeToHash({ name: "layer", layerId: layer.id }))
+                go(routeToHash({ name: "layer", layerId: layer.id, projectID: route.projectID }))
               }
-              className={`w-full rounded-lg px-2 py-1.5 text-left transition-colors ${
+              className={`w-full rounded-lg border-l-2 px-2 py-1.5 text-left transition-colors ${
                 active ? "bg-ink-800" : "hover:bg-ink-850"
               }`}
+              style={tone ? { borderLeftColor: tone } : undefined}
             >
               <div className="flex items-center gap-2">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-ink-500 text-2xs text-txt-lo">
+                <span
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border text-2xs ${
+                    tone ? "" : "border-ink-500 text-txt-lo"
+                  }`}
+                  style={
+                    tone
+                      ? { borderColor: tone, color: tone, background: `${tone}14` }
+                      : undefined
+                  }
+                >
                   {layer.id}
                 </span>
                 <span className="truncate text-[13.5px] text-txt-hi">
@@ -215,8 +370,21 @@ export default function Sidebar() {
               </div>
               <div className="mt-1 flex items-center gap-1.5 pl-7 text-2xs">
                 <span className="whitespace-nowrap rounded border border-ink-600 bg-ink-800 px-1.5 py-px text-txt-lo">
-                  {layer.files.length} files touched
+                  {layer.files.length} files
                 </span>
+                {(() => {
+                  const added = layer.files.reduce((s, f) => s + (f.added ?? 0), 0);
+                  const deleted = layer.files.reduce((s, f) => s + (f.deleted ?? 0), 0);
+                  return (
+                    <span
+                      className="whitespace-nowrap font-mono"
+                      title={`${added} additions, ${deleted} deletions`}
+                    >
+                      <span className="text-acc-green">+{added}</span>{" "}
+                      <span className="text-crit">−{deleted}</span>
+                    </span>
+                  );
+                })()}
                 {(() => {
                   const serious = (layer.critical ?? 0) + (layer.major ?? 0);
                   const minor = layer.minor ?? 0;
@@ -248,43 +416,47 @@ export default function Sidebar() {
               </div>
             </button>
           );
-        })}
+          })
+        )}
       </div>
 
       <div className="border-t border-ink-800 px-2 pb-2">
         <SectionTitle>Review Tools</SectionTitle>
         <div className="flex flex-col gap-0.5">
-          <ToolRow
-            icon={<IconComment size={15} />}
-            label="Your comments"
-            sub={
-              review.status === "ready"
-                ? `${pending} unresolved · ${review.feedback.length} total`
-                : "No session"
-            }
-            chevron={<IconChevronRight size={12} className="text-txt-faint" />}
+          <button
+            onClick={() => go(routeToHash({ name: "comments", projectID: route.projectID }))}
+            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-ink-850 ${
+              route.name === "comments" ? "bg-ink-800" : ""
+            }`}
           >
-            {() => (
-              <div className="px-2.5 py-1.5 text-2xs text-txt-lo">
-                Click a diff line to comment. Submit review sends unresolved
-                comments to the agent, which resolves each one after applying
-                the fix.
-              </div>
-            )}
-          </ToolRow>
-          <ToolRow
-            icon={<IconClock size={15} />}
-            label="Review history"
-            sub="This session"
-            chevron={<IconChevronRight size={12} className="text-txt-faint" />}
+            <span className="shrink-0 text-txt-lo">
+              <IconComment size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] text-txt-hi">Your comments</span>
+              <span className="block text-2xs text-txt-faint">
+                {review.status === "ready"
+                  ? `${pending} unresolved · ${review.feedback.length} total`
+                  : "No session"}
+              </span>
+            </span>
+            <IconChevronRight size={12} className="shrink-0 text-txt-faint" />
+          </button>
+          <button
+            onClick={() => go(routeToHash({ name: "history", projectID: route.projectID }))}
+            className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-ink-850 ${
+              route.name === "history" ? "bg-ink-800" : ""
+            }`}
           >
-            {(close) => (
-              <>
-                <MenuItem label="Latest review" onClick={close} />
-                <MenuItem label="Initial review" onClick={close} />
-              </>
-            )}
-          </ToolRow>
+            <span className="shrink-0 text-txt-lo">
+              <IconClock size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] text-txt-hi">Review history</span>
+              <span className="block text-2xs text-txt-faint">Saved in .git/letsreview</span>
+            </span>
+            <IconChevronRight size={12} className="shrink-0 text-txt-faint" />
+          </button>
           <ToolRow
             icon={<IconGear size={15} />}
             label="Settings"
@@ -311,10 +483,13 @@ export default function Sidebar() {
         </div>
       </div>
 
-      <div
-        onPointerDown={startDrag}
-        className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize hover:bg-ink-600"
-      />
-    </div>
+      {!isNarrow ? (
+        <div
+          onPointerDown={startDrag}
+          className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize hover:bg-ink-600"
+        />
+      ) : null}
+      </aside>
+    </>
   );
 }

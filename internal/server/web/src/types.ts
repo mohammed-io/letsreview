@@ -55,6 +55,16 @@ export type DiffSection =
   | { type: "collapsed"; count: number }
   | { type: "rows"; rows: DiffRow[] };
 
+/** One per-hunk change summary from the layering pass. */
+export interface HunkSummary {
+  /** New-file line range this summary describes (start === end: one line). */
+  start: number;
+  end: number;
+  /** Attention-worthiness for a human reviewer. */
+  severity: "high" | "medium" | "low" | string;
+  text: string;
+}
+
 export interface LayerFile {
   path: string;
   lang: string;
@@ -64,7 +74,17 @@ export interface LayerFile {
   binary?: boolean;
   whitespaceOnly?: boolean;
   summary?: string;
-  sections: DiffSection[];
+  /** Changed hunks of this file in new-file line numbers (server-derived). */
+  hunks?: Array<{ newStart: number; newEnd: number }>;
+  /** Heuristic-only gitignore match inside the "Should be git ignored" layer. */
+  maybeIgnored?: boolean;
+  /** Raw unified diff for this file — the frontend parses and renders it. */
+  diff: string;
+  /**
+   * Per-hunk change summaries from the layering pass (attention severity +
+   * new-file line range each). Absent until the layers artifact lands.
+   */
+  hunkSummaries?: HunkSummary[];
 }
 
 export interface DiagramParticipant {
@@ -94,6 +114,8 @@ export interface Layer {
   major?: number;
   minor?: number;
   trivial?: number;
+  additions: number; // lines added across the layer's files
+  deletions: number; // lines removed across the layer's files
   files: LayerFile[];
   diagrams: Diagram[];
 }
@@ -129,6 +151,9 @@ export interface BlastNode {
   security?: string[];
   impact?: "changed" | "upstream" | "downstream" | "impacted";
   stack?: number;
+  filePath?: string;
+  layerId?: number;
+  why?: string;
 }
 
 export interface BlastEdge {
@@ -137,6 +162,8 @@ export interface BlastEdge {
   kind: "changed" | "upstream" | "downstream" | "impacted";
   label?: string;
   badge?: string;
+  confidence?: string;
+  detail?: string;
 }
 
 // ---------- overview payload (GET /api/.../change-stack/overview) ----------
@@ -219,6 +246,33 @@ export interface Stack {
   blastEdges: BlastEdge[];
 }
 
+// ---------- review pipeline (POST /api/.../change-stack/pipeline) ----------
+
+export type PipelinePassStatus = "idle" | "pending" | "running" | "done" | "failed";
+
+export interface PipelinePass {
+  name: "layers" | "describe" | "security" | "review";
+  title: string;
+  status: Exclude<PipelinePassStatus, "idle">;
+  harness: string;
+  model: string;
+  attempt: number;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface PipelineSnapshot {
+  overall: PipelinePassStatus;
+  passes: PipelinePass[];
+  updatedAt: string;
+  /** Hash of the diff this run was generated from (provenance). */
+  diffHash?: string;
+  /** True when the live diff no longer matches diffHash — artifacts are from a previous run. */
+  stale?: boolean;
+}
+
 // ---------- review feedback (server sessions + comments) ----------
 
 export interface Feedback {
@@ -241,34 +295,35 @@ export interface ReviewSession {
 
 // ---------- app routes (hash based, per project) ----------
 // Hashes carry the project ID so a review session is a shareable URL:
+//   #/projects
 //   #/project/<id>/overview
 //   #/project/<id>/blast-radius
 //   #/project/<id>/layers/<n>[?view=files|diagrams][&fileIndex=<i> | &file=<path>]
-// Project-less forms (#/overview, #/layers/1) resolve to the default project.
+// Project-less forms (#/overview, #/layers/1) only exist in static demo
+// preview; with a server the app redirects them to #/projects.
 
 export type Route =
+  | { name: "projects"; projectID?: string }
   | { name: "overview"; projectID?: string }
   | { name: "blast"; projectID?: string }
   | { name: "layer"; layerId: number; view?: "files" | "diagrams"; fileIndex?: number; projectID?: string }
-  | { name: "files"; layerId: number; file?: string; projectID?: string };
+  | { name: "files"; file?: string; projectID?: string }
+  | { name: "comments"; projectID?: string }
+  | { name: "history"; projectID?: string };
 
-// Fallback project used by routeToHash when a route doesn't carry one; set by
-// the data layer once the server's default project is known.
-let fallbackProjectID = "";
-
-export function setDefaultProjectID(id: string) {
-  if (id) fallbackProjectID = id;
-}
-
-function projectSegment(projectID?: string): string {
-  const id = projectID || fallbackProjectID;
-  return id ? `project/${id}` : "";
-}
-
+/**
+ * A route that always renders a project-scoped hash — what navigation uses.
+ * Server-side pages pass their route's projectID explicitly: there is NO
+ * fallback lookup, so a missing ID can only produce a project-less hash,
+ * which on a server redirects to the projects list. Demo preview (no server)
+ * navigates with project-less hashes by design.
+ */
 export function routeToHash(r: Route): string {
-  const base = `#/${projectSegment(r.projectID)}`;
-  const sep = base.endsWith("/") ? "" : "/";
+  const base = r.projectID ? `#/project/${r.projectID}` : "";
+  const sep = base ? "/" : "/";
   switch (r.name) {
+    case "projects":
+      return "#/projects";
     case "overview":
       return `${base}${sep}overview`;
     case "blast":
@@ -281,19 +336,33 @@ export function routeToHash(r: Route): string {
       return `${base}${sep}layers/${r.layerId}${q}`;
     }
     case "files":
-      return `${base}${sep}layers/${r.layerId}?view=files${r.file ? `&file=${encodeURIComponent(r.file)}` : ""}`;
+      return `${base}${sep}files${r.file ? `?file=${encodeURIComponent(r.file)}` : ""}`;
+    case "comments":
+      return `${base}${sep}comments`;
+    case "history":
+      return `${base}${sep}history`;
   }
+}
+
+export function projectsHash(): string {
+  return "#/projects";
 }
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, "");
-  // With a project segment: project/<id>/rest
+  if (h === "projects") return { name: "projects" };  // With a project segment: project/<id>/rest
   const projectMatch = h.match(/^project\/([^/]+)\/?(.*)$/);
   const projectID = projectMatch ? projectMatch[1] : undefined;
   const rest = projectMatch ? projectMatch[2] : h;
 
   if (rest === "" || rest.includes("overview")) return { name: "overview", projectID };
   if (rest.includes("blast-radius")) return { name: "blast", projectID };
+  if (rest === "comments") return { name: "comments", projectID };
+  if (rest === "history") return { name: "history", projectID };
+  if (rest === "files" || rest.startsWith("files?")) {
+    const params = new URLSearchParams(rest.split("?")[1] ?? "");
+    return { name: "files", file: params.get("file") ?? undefined, projectID };
+  }
   const m = rest.match(/layers\/(\d+)/);
   if (m) {
     const layerId = Number(m[1]);
@@ -304,7 +373,7 @@ export function parseHash(hash: string): Route {
     // URLSearchParams.get already percent-decodes values (incl. %2F), so do
     // NOT decode again — a second decode corrupts names containing "%".
     if (view === "files")
-      return { name: "files", layerId, file: file ?? undefined, projectID };
+      return { name: "files", file: file ?? undefined, projectID };
     if (view === "diagrams") return { name: "layer", layerId, view: "diagrams", projectID };
     const fileIndex = params.get("fileIndex");
     return {

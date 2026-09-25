@@ -83,11 +83,21 @@ func enumIn(v string, allowed ...string) bool {
 // ---------------------------------------------------------------------------
 
 type strictLayersFile struct {
-	Path    string `json:"path"`
-	Status  string `json:"status"`
-	Added   int    `json:"added"`
-	Deleted int    `json:"deleted"`
-	Summary string `json:"summary"`
+	Path          string              `json:"path"`
+	Status        string              `json:"status"`
+	Added         int                 `json:"added"`
+	Deleted       int                 `json:"deleted"`
+	Summary       string              `json:"summary"`
+	HunkSummaries []strictHunkSummary `json:"hunkSummaries,omitempty"`
+}
+
+// strictHunkSummary is one validated per-hunk change summary: a new-file
+// line range, an attention severity for the human reviewer, and the text.
+type strictHunkSummary struct {
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Severity string `json:"severity"`
+	Text     string `json:"text"`
 }
 
 type strictLayersLayer struct {

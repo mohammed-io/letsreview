@@ -38,10 +38,10 @@ letsreview /path/to/repo
 
 Opens a browser showing your working tree diff as a change stack — overview, per-layer diffs, blast radius. Click lines, write comments, submit. Your agent picks up the feedback through MCP.
 
-Review a branch instead of the working tree, with AI-generated layers, security analysis, and findings:
+Review a branch instead of the working tree, with AI-generated layers, summaries, security analysis, and findings:
 
 ```sh
-letsreview layers /path/to/repo --base main...HEAD   # layers + security + review outputs, merged into findings-output.json
+letsreview layers /path/to/repo --base main...HEAD   # layers + describe + security + review outputs, merged into findings-output.json
 letsreview /path/to/repo --layers-json layers-output.json --findings-json findings-output.json
 ```
 
@@ -94,14 +94,16 @@ letsreview <repo>
 -findings-json string   findings JSON (merged security + review) — inline findings, diagrams, blast radius
 -base string            base ref or range to review (e.g. main...HEAD) instead of the working tree
 -generate-layers        generate the JSONs with the AI pipeline in the background while serving
--second-opinion string  when corroborating second-opinion models run: off|auto|always (default auto)
+-clear-cache            delete cached review artifacts (generated JSONs, run snapshots, pipeline state) before serving
+-reasoning string        reasoning effort for all passes (low|medium|high, default harness default)
+-second-opinion string  when corroborating second-opinion models run: off|auto|always (default off)
 ```
 
-`letsreview layers` runs three passes (layering, security, strict review — all on agy/gemini by default), each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they never execute tools, tests, or builds. Only enforcement-capable harnesses are supported (agy, codex); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
+`letsreview layers` runs four passes (lean layering, then summaries/diagrams, security, and strict review in parallel — all on agy/gemini by default), each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they never execute tools, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
 
 ### Multiple repos in one server
 
-The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI.
+The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects drop their in-memory review state (review history stays in the repo).
 
 ### In the UI
 

@@ -6,6 +6,7 @@ export interface UiState {
   sidebarWidth: number;
   searchOpen: boolean;
   detailRailOpen: boolean; // right "review details" rail on overview
+  summariesRailOpen: boolean; // right summaries/comments rail on layer + files views
   layerView: "files" | "diagrams";
   viewedFiles: Record<string, boolean>;
 }
@@ -15,6 +16,7 @@ let state: UiState = {
   sidebarWidth: 260,
   searchOpen: false,
   detailRailOpen: false,
+  summariesRailOpen: true,
   layerView: "files",
   viewedFiles: {},
 };

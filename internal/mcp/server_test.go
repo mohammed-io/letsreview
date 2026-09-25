@@ -10,75 +10,67 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 func init() {
 	openBrowser = func(string) {}
 }
 
-func handleMessageTest(srv *MCPServer, ctx context.Context, raw json.RawMessage) *jsonRPCResponse {
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetEscapeHTML(false)
-	var mu sync.Mutex
-	return srv.handleMessage(ctx, raw, encoder, &mu)
+func toolNames(t *testing.T, srv *MCPServer) []string {
+	t.Helper()
+	tools := srv.mcpsrv.ListTools()
+	names := make([]string, 0, len(tools))
+	for name := range tools {
+		names = append(names, name)
+	}
+	return names
 }
 
-func TestMCPInitialize(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params":  map[string]any{},
-	}))
-
-	if resp.Error != nil {
-		t.Fatalf("initialize error: %s", resp.Error.Message)
+func toolDescription(t *testing.T, srv *MCPServer, name string) string {
+	t.Helper()
+	tool := srv.mcpsrv.GetTool(name)
+	if tool == nil {
+		t.Fatalf("tool %q not registered", name)
 	}
-	result, ok := resp.Result.(map[string]any)
+	return tool.Tool.Description
+}
+
+func startSession(t *testing.T, srv *MCPServer, repo string) (sessionID string, lastSeq int64) {
+	t.Helper()
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "")
+	if err != nil {
+		t.Fatalf("request code review: %v", err)
+	}
+	m, ok := out.(map[string]any)
 	if !ok {
-		t.Fatalf("expected map result, got %T", resp.Result)
+		t.Fatalf("expected map result, got %T", out)
 	}
-	if result["protocolVersion"] != protocolVersion {
-		t.Fatalf("expected protocol version %s, got %v", protocolVersion, result["protocolVersion"])
+	sid, _ := m["sessionId"].(string)
+	if sid == "" {
+		t.Fatal("expected sessionId")
 	}
+	var seq int64
+	switch v := m["lastEventSeq"].(type) {
+	case int64:
+		seq = v
+	case int:
+		seq = int64(v)
+	case float64:
+		seq = int64(v)
+	default:
+		t.Fatalf("expected numeric lastEventSeq, got %T", m["lastEventSeq"])
+	}
+	return sid, seq
 }
 
-func TestMCPInitializeAdvertisesSubscriptions(t *testing.T) {
+func TestMCPToolsRegistered(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      100,
-		"method":  "initialize",
-		"params":  map[string]any{},
-	}))
-
-	result := resp.Result.(map[string]any)
-	caps := result["capabilities"].(map[string]any)
-	if _, ok := caps["subscriptions"]; !ok {
-		t.Fatal("expected subscriptions capability")
-	}
-}
-
-func TestMCPToolsListNoPollingTools(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/list",
-	}))
-
-	result := resp.Result.(map[string]any)
-	tools := result["tools"].([]map[string]any)
-	names := make([]string, len(tools))
-	for i, tool := range tools {
-		names[i] = tool["name"].(string)
-	}
-	expected := []string{"request_code_review", "get_pending_events", "get_review_result", "cancel_review", "submit_explanation"}
+	names := toolNames(t, srv)
+	expected := []string{"request_code_review", "get_pending_events", "get_review_result", "cancel_review", "resolve_feedback", "submit_explanation"}
 	for _, name := range expected {
 		found := false
 		for _, n := range names {
@@ -103,80 +95,33 @@ func TestMCPToolsListNoPollingTools(t *testing.T) {
 
 func TestMCPToolsDescriptionsMentionGetPendingEvents(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/list",
-	}))
-
-	result := resp.Result.(map[string]any)
-	tools := result["tools"].([]map[string]any)
-	for _, tool := range tools {
-		name := tool["name"].(string)
-		desc := tool["description"].(string)
-		switch name {
-		case "request_code_review":
-			if !strings.Contains(desc, "get_pending_events") {
-				t.Fatalf("request_code_review must mention get_pending_events")
-			}
-		case "get_pending_events":
-			if !strings.Contains(desc, "never blocks") {
-				t.Fatalf("get_pending_events must say it never blocks")
-			}
-		}
+	if desc := toolDescription(t, srv, "request_code_review"); !strings.Contains(desc, "get_pending_events") {
+		t.Fatal("request_code_review must mention get_pending_events")
 	}
-}
-
-func TestMCPPing(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      3,
-		"method":  "ping",
-	}))
-	if resp.Error != nil {
-		t.Fatalf("ping error: %s", resp.Error.Message)
+	if desc := toolDescription(t, srv, "get_pending_events"); !strings.Contains(desc, "never blocks") {
+		t.Fatal("get_pending_events must say it never blocks")
 	}
 }
 
 func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      5,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "get_review_result",
-			"arguments": map[string]string{"sessionId": "nonexistent"},
-		},
-	}))
-	text := toolResultText(t, resp)
-	if !strings.Contains(text, "Error:") {
-		t.Fatalf("expected error, got %s", text)
+	if _, err := srv.doGetReviewResult("nonexistent"); err == nil || !strings.Contains(err.Error(), "no review") {
+		t.Fatalf("expected no-review error, got %v", err)
 	}
 }
 
-func TestMCPUnknownTool(t *testing.T) {
+func TestMCPResolveFeedbackUnknown(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      6,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "nonexistent_tool",
-			"arguments": map[string]string{},
-		},
-	}))
-	if resp.Error == nil {
+	if _, err := srv.doResolveFeedback("nonexistent", "abc"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
-func TestMCPRunReadsFromStdin(t *testing.T) {
+func TestMCPRunServesInitialize(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n"
+	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}` + "\n"
 	var output strings.Builder
 	done := make(chan struct{})
 	go func() {
@@ -184,380 +129,167 @@ func TestMCPRunReadsFromStdin(t *testing.T) {
 		close(done)
 	}()
 	<-done
-	if !strings.Contains(output.String(), `"protocolVersion"`) {
-		t.Fatalf("expected initialize response, got %s", output.String())
+	if !strings.Contains(output.String(), "letsreview") {
+		t.Fatalf("expected server info in initialize response, got %s", output.String())
 	}
 }
 
 func TestMCPRequestCodeReviewReturnsLastEventSeq(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      50,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	result := toolResultJSON(t, resp)
-	if _, ok := result["lastEventSeq"]; !ok {
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "")
+	if err != nil {
+		t.Fatalf("request code review: %v", err)
+	}
+	m := out.(map[string]any)
+	if _, ok := m["lastEventSeq"]; !ok {
 		t.Fatal("expected lastEventSeq in request_code_review response")
+	}
+	if _, ok := m["sessionId"]; !ok {
+		t.Fatal("expected sessionId in request_code_review response")
 	}
 }
 
 func TestMCPGetPendingEventsReturnsEmpty(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      60,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-	lastSeq := toolResultJSON(t, start)["lastEventSeq"].(float64)
+	sessionID, lastSeq := startSession(t, srv, repo)
 
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      61,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  int64(lastSeq),
-			},
-		},
-	}))
-
-	result := toolResultJSON(t, resp)
-	if result["count"].(float64) != 0 {
-		t.Fatalf("expected 0 events, got %v", result["count"])
+	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
+	}
+	if out.(map[string]any)["count"].(int) != 0 {
+		t.Fatalf("expected 0 events, got %v", out)
 	}
 }
 
 func TestMCPGetPendingEventsReturnsReviewSubmitted(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      70,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-	lastSeq := int64(toolResultJSON(t, start)["lastEventSeq"].(float64))
+	sessionID, lastSeq := startSession(t, srv, repo)
 
-	postMCPJSON(t, srv, "/api/sessions/"+sessionID+"/feedback", map[string]any{
+	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   2,
 		"body":      "Fix this",
 	})
-	postMCP(t, srv, "/api/sessions/"+sessionID+"/submit-review")
+	postMCP(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/submit-review")
 
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      71,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  lastSeq,
-			},
-		},
-	}))
-
-	result := toolResultJSON(t, resp)
-	events := result["events"].([]any)
-	if len(events) == 0 {
+	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
+	}
+	m := out.(map[string]any)
+	if m["count"].(int) == 0 {
 		t.Fatal("expected at least 1 event")
 	}
-	first := events[0].(map[string]any)
-	if first["type"] != "review_submitted" {
-		t.Fatalf("expected review_submitted, got %v", first["type"])
-	}
-	newSeq := int64(result["lastSeq"].(float64))
+	newSeq := m["lastSeq"].(int64)
 	if newSeq <= lastSeq {
 		t.Fatalf("expected lastSeq > %d, got %d", lastSeq, newSeq)
+	}
+	raw, _ := json.Marshal(m["events"])
+	if !strings.Contains(string(raw), "review_submitted") {
+		t.Fatalf("expected review_submitted event, got %s", raw)
 	}
 }
 
 func TestMCPGetPendingEventsReturnsExplanationRequested(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      80,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-	lastSeq := int64(toolResultJSON(t, start)["lastEventSeq"].(float64))
+	sessionID, lastSeq := startSession(t, srv, repo)
 
-	postMCPJSON(t, srv, "/api/sessions/"+sessionID+"/explain", map[string]any{
+	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/explain", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
 	})
 
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      81,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  lastSeq,
-			},
-		},
-	}))
-
-	result := toolResultJSON(t, resp)
-	events := result["events"].([]any)
-	if len(events) == 0 {
+	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
+	}
+	m := out.(map[string]any)
+	if m["count"].(int) == 0 {
 		t.Fatal("expected at least 1 event")
 	}
-	first := events[0].(map[string]any)
-	if first["type"] != "explanation_requested" {
-		t.Fatalf("expected explanation_requested, got %v", first["type"])
+	raw, _ := json.Marshal(m["events"])
+	if !strings.Contains(string(raw), "explanation_requested") {
+		t.Fatalf("expected explanation_requested event, got %s", raw)
 	}
 }
 
-func TestMCPGetPendingEventsReturnsExplanationSubmitted(t *testing.T) {
+func TestMCPSubmitExplanationRoundTrip(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      90,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-	lastSeq := int64(toolResultJSON(t, start)["lastEventSeq"].(float64))
+	sessionID, lastSeq := startSession(t, srv, repo)
 
-	postMCPJSON(t, srv, "/api/sessions/"+sessionID+"/explain", map[string]any{
+	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/explain", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
 	})
 
-	explainResp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      91,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "submit_explanation",
-			"arguments": map[string]any{
-				"sessionId":   sessionID,
-				"filePath":    "main.go",
-				"startLine":   1,
-				"endLine":     3,
-				"explanation": "This function returns a value.",
-			},
-		},
-	}))
-	if toolResultJSON(t, explainResp)["status"] != "submitted" {
+	out, err := srv.doSubmitExplanation(sessionID, "main.go", 1, 3, "This function returns a value.")
+	if err != nil {
+		t.Fatalf("submit explanation: %v", err)
+	}
+	if out.(map[string]any)["status"] != "submitted" {
 		t.Fatal("expected explanation submitted")
 	}
 
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      92,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  lastSeq,
-			},
-		},
-	}))
-
-	result := toolResultJSON(t, resp)
-	events := result["events"].([]any)
-	types := make(map[string]bool)
-	for _, e := range events {
-		et := e.(map[string]any)["type"].(string)
-		types[et] = true
+	events, err := srv.doGetPendingEvents(sessionID, lastSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
 	}
-	if !types["explanation_requested"] {
-		t.Fatal("expected explanation_requested event")
-	}
-	if !types["explanation_submitted"] {
-		t.Fatal("expected explanation_submitted event")
+	if events.(map[string]any)["count"].(int) < 2 {
+		t.Fatalf("expected 2 events, got %v", events)
 	}
 }
 
 func TestMCPGetPendingEventsIncrementsSeq(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      95,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-	lastSeq := int64(toolResultJSON(t, start)["lastEventSeq"].(float64))
+	sessionID, lastSeq := startSession(t, srv, repo)
 
-	postMCP(t, srv, "/api/sessions/"+sessionID+"/submit-review")
+	postMCP(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/submit-review")
 
-	resp1 := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      96,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  lastSeq,
-			},
-		},
-	}))
-	result1 := toolResultJSON(t, resp1)
-	if result1["count"].(float64) != 1 {
-		t.Fatalf("expected 1 event, got %v", result1["count"])
+	out1, err := srv.doGetPendingEvents(sessionID, lastSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
 	}
-	newSeq := int64(result1["lastSeq"].(float64))
+	if out1.(map[string]any)["count"].(int) != 1 {
+		t.Fatalf("expected 1 event, got %v", out1)
+	}
+	newSeq := out1.(map[string]any)["lastSeq"].(int64)
 
-	resp2 := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      97,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "get_pending_events",
-			"arguments": map[string]any{
-				"sessionId": sessionID,
-				"afterSeq":  newSeq,
-			},
-		},
-	}))
-	result2 := toolResultJSON(t, resp2)
-	if result2["count"].(float64) != 0 {
-		t.Fatalf("expected 0 events after catchup, got %v", result2["count"])
+	out2, err := srv.doGetPendingEvents(sessionID, newSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
+	}
+	if out2.(map[string]any)["count"].(int) != 0 {
+		t.Fatalf("expected 0 events after catchup, got %v", out2)
 	}
 }
 
 func TestMCPSubmitExplanationFailsForUnknownSession(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	resp := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      11,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "submit_explanation",
-			"arguments": map[string]any{
-				"sessionId":   "nonexistent",
-				"filePath":    "main.go",
-				"startLine":   1,
-				"endLine":     3,
-				"explanation": "test",
-			},
-		},
-	}))
-	text := toolResultText(t, resp)
-	if !strings.Contains(text, "Error:") {
-		t.Fatalf("expected error, got %s", text)
+	if _, err := srv.doSubmitExplanation("nonexistent", "main.go", 1, 3, "test"); err == nil {
+		t.Fatal("expected error")
 	}
 }
 
-func TestMCPSubscriptionsListenStillWorks(t *testing.T) {
+func TestMCPErrorResultHasPrefix(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	repo := makeMCPRepo(t)
-	start := handleMessageTest(srv, context.Background(), mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      50,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "request_code_review",
-			"arguments": map[string]string{"repoPath": repo, "mode": "working"},
-		},
-	}))
-	sessionID := toolResultJSON(t, start)["sessionId"].(string)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var output bytes.Buffer
-	encoder := json.NewEncoder(&output)
-	encoder.SetEscapeHTML(false)
-	var writeMu sync.Mutex
-
-	resp := srv.handleMessage(ctx, mustJSON(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      200,
-		"method":  "subscriptions/listen",
-		"params": map[string]any{
-			"notifications": map[string]any{
-				"reviewEvents": true,
-				"sessionIds":   []string{sessionID},
-			},
-		},
-	}), encoder, &writeMu)
-
-	if resp != nil {
-		t.Fatalf("subscriptions/listen should return nil, got %+v", resp)
-	}
-	if !strings.Contains(output.String(), "notifications/subscriptions/acknowledged") {
-		t.Fatalf("expected ack, got %s", output.String())
-	}
-	srv.removeAllSubscriptions()
-}
-
-func mustJSON(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	b, err := json.Marshal(v)
+	res, err := srv.handleGetReviewResult(t.Context(), callRequest(t, "get_review_result", map[string]any{"sessionId": "nonexistent"}))
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatalf("handler error: %v", err)
 	}
-	return b
-}
-
-func toolResultJSON(t *testing.T, resp *jsonRPCResponse) map[string]any {
-	t.Helper()
-	text := toolResultText(t, resp)
-	var value map[string]any
-	if err := json.Unmarshal([]byte(text), &value); err != nil {
-		t.Fatalf("decode tool JSON %q: %v", text, err)
+	text := resultText(t, res)
+	if !strings.Contains(text, "Error:") {
+		t.Fatalf("expected error prefix, got %s", text)
 	}
-	return value
-}
-
-func toolResultText(t *testing.T, resp *jsonRPCResponse) string {
-	t.Helper()
-	result, ok := resp.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("expected map result, got %T", resp.Result)
-	}
-	content, ok := result["content"].([]map[string]any)
-	if !ok || len(content) == 0 {
-		t.Fatalf("expected content array, got %T", result["content"])
-	}
-	text, ok := content[0]["text"].(string)
-	if !ok {
-		t.Fatalf("expected text string, got %T", content[0]["text"])
-	}
-	return text
 }
 
 func makeMCPRepo(t *testing.T) string {
@@ -588,6 +320,17 @@ func runMCP(t *testing.T, dir string, name string, args ...string) {
 	}
 }
 
+// mcpScope returns the project-scoped API prefix for the server's single
+// MCP-registered project.
+func mcpScope(t *testing.T, srv *MCPServer) string {
+	t.Helper()
+	projects := srv.store.ListProjects()
+	if len(projects) != 1 {
+		t.Fatalf("expected exactly 1 project, got %d", len(projects))
+	}
+	return "/api/projects/" + projects[0].ID
+}
+
 func postMCP(t *testing.T, srv *MCPServer, path string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, nil)
@@ -611,4 +354,16 @@ func postMCPJSON(t *testing.T, srv *MCPServer, path string, body any) {
 	if rec.Code < 200 || rec.Code > 299 {
 		t.Fatalf("POST %s returned %d: %s", path, rec.Code, rec.Body.String())
 	}
+}
+
+func callRequest(_ *testing.T, name string, args map[string]any) mcp.CallToolRequest {
+	return mcp.CallToolRequest{Params: mcp.CallToolParams{Name: name, Arguments: args}}
+}
+
+func resultText(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if len(res.Content) == 0 {
+		t.Fatal("expected content in tool result")
+	}
+	return mcp.GetTextFromContent(res.Content[0])
 }

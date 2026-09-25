@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="A standalone design reference for letsreview: foundations, components, and a human-in-the-loop review workspace.">
+  <title>letsreview — Interface reference</title>
+  <style>
+    /* Foundations. All assets are inline; this file makes no network requests. */
+    :root {
+      --canvas:#0d0d0f; --surface:#131316; --raised:#1b1b1f; --hover:#26262b;
+      --border:#303038; --control-border:#666673; --text:#ececee; --secondary:#b4b4bc; --muted:#9696a1;
+      --accent:#91baff; --accent-dim:#1b293e; --green:#7ee2a8; --green-dim:#12271a;
+      --red:#f1998f; --red-dim:#2b1618; --amber:#f2c47a; --amber-dim:#302718;
+      --violet:#c3b5ee; --violet-dim:#282237;
+      --font: -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+      --display: "Avenir Next","Segoe UI",Arial,sans-serif;
+      --mono: "SFMono-Regular",Consolas,"Liberation Mono",monospace;
+      --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px; --s7:48px;
+      --radius:8px; --radius-sm:4px; --row:44px; --shadow:0 16px 48px #0006;
+    }
+    *{box-sizing:border-box} html{scroll-behavior:smooth;scroll-padding-top:86px}
+    body{margin:0;background:var(--canvas);color:var(--text);font:14px/1.6 var(--font);-webkit-font-smoothing:antialiased}
+    button,input,textarea{font:inherit} button,a,input,textarea{ -webkit-tap-highlight-color:transparent }
+    button{cursor:pointer} button:disabled{cursor:not-allowed;opacity:.42}
+    a{color:inherit;text-decoration:none} a:hover{color:var(--accent)}
+    :focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+    ::selection{background:#36517c;color:white} [hidden]{display:none!important}
+    h1,h2,h3,p{margin:0} h1,h2,h3{font-family:var(--display);line-height:1.2}
+    h1{font-size:clamp(30px,3.5vw,46px);font-weight:600;letter-spacing:-1.7px}
+    h2{font-size:24px;font-weight:600;letter-spacing:-.65px} h3{font-size:16px;font-weight:600}
+    code,kbd,.mono{font-family:var(--mono)} code{font-size:.9em} small,.small{font-size:12px}
+    .muted{color:var(--muted)} .secondary{color:var(--secondary)} .blue{color:var(--accent)}
+    .green{color:var(--green)} .red{color:var(--red)} .amber{color:var(--amber)}
+    .eyebrow{font:11px/1.5 var(--mono);letter-spacing:1.5px;text-transform:uppercase;color:var(--muted)}
+    .flex{display:flex;align-items:center;gap:12px} .between{justify-content:space-between} .wrap{flex-wrap:wrap}
+    .skip{position:fixed;top:-70px;left:16px;background:var(--accent);color:var(--canvas);padding:12px;z-index:10}.skip:focus{top:10px}
+    .topbar{height:64px;position:sticky;top:0;z-index:5;background:var(--canvas);border-bottom:1px solid var(--border);padding:0 28px}
+    .brand{font-size:18px;font-weight:650;letter-spacing:-.6px;gap:10px}.brand svg{width:25px;height:28px;color:var(--accent)}
+    .divider{height:20px;width:1px;background:var(--border);margin:0 6px}
+    .edition{font:11px var(--mono);border:1px solid var(--border);padding:5px 8px;border-radius:4px;color:var(--secondary)}
+    .layout{display:grid;grid-template-columns:224px minmax(0,1fr)}
+    .sidebar{position:sticky;top:64px;height:calc(100vh - 64px);border-right:1px solid var(--border);padding:28px 18px;display:flex;flex-direction:column;gap:28px}
+    .sidebar .eyebrow{padding-left:12px}.nav{display:grid;gap:4px;margin-top:12px}
+    .nav a{padding:9px 12px;border-radius:6px;color:var(--secondary);display:flex;justify-content:space-between;align-items:center;border:1px solid transparent}
+    .nav a:hover{background:var(--surface);color:var(--text)}.nav a[aria-current="location"]{background:var(--accent-dim);color:var(--accent);border-color:#344b6b}
+    .nav a span{font:11px var(--mono);color:var(--muted)}
+    .sidebar-foot{margin-top:auto;padding:16px 12px 0;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+    main{min-width:0;max-width:1510px;padding:48px clamp(22px,4vw,64px) 56px}
+    .intro{max-width:760px;margin-bottom:32px}.intro .eyebrow{margin-bottom:16px}.intro p{max-width:660px;color:var(--secondary);font-size:16px;margin-top:18px}
+    .intent{display:flex;gap:24px;padding:18px 0;margin:28px 0 34px;border-block:1px solid var(--border);color:var(--secondary);font-size:12px}.intent b{color:var(--text);font-weight:500}
+    section{margin-top:60px}.section-head{display:flex;justify-content:space-between;align-items:end;gap:16px;margin-bottom:22px}.section-head p{max-width:520px;color:var(--muted);margin-top:8px}
+    .index{font:11px var(--mono);color:var(--muted);white-space:nowrap}
+    .panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+    .panel-head{padding:16px 20px;border-bottom:1px solid var(--border)}.pad{padding:24px}
+    .grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+    .btn{min-height:36px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:7px 13px;border-radius:6px;border:1px solid var(--control-border);background:var(--raised);color:var(--text);font-weight:500;font-size:12px;white-space:nowrap;transition:background .12s}
+    .btn:hover:not(:disabled){background:var(--hover)}.btn.primary{background:var(--accent);color:#111824;border-color:var(--accent)}.btn.primary:hover{background:#b0ceff}
+    .btn.quiet{background:transparent;border-color:transparent;color:var(--secondary)}.btn.quiet:hover{background:var(--raised)}.btn.danger{color:var(--red);border-color:#965d60;background:transparent}
+    .btn.success{color:var(--green);border-color:#488b61;background:var(--green-dim)}
+    .chip{display:inline-flex;align-items:center;gap:6px;font-size:11px;line-height:1.5;border:1px solid var(--border);border-radius:4px;padding:3px 7px;background:var(--raised);color:var(--secondary);white-space:nowrap}
+    .chip.security{color:var(--red);background:var(--red-dim);border-color:#624046}.chip.warning{color:var(--amber);background:var(--amber-dim);border-color:#615035}
+    .chip.ok{color:var(--green);background:var(--green-dim);border-color:#31563e}.chip.info{color:var(--accent);background:var(--accent-dim);border-color:#344b6b}
+    .chip.optional{color:var(--violet);background:var(--violet-dim);border-color:#514369}
+    kbd{border:1px solid var(--control-border);border-radius:4px;padding:2px 5px;font-size:10px;color:var(--secondary);background:var(--raised)}
+    /* Signature: a connected rail expresses the dependency order of capability layers. */
+    .workspace{border:1px solid #3a3a44;border-radius:10px;overflow:hidden;box-shadow:var(--shadow)}
+    .workspace-bar{padding:13px 18px;background:var(--raised);border-bottom:1px solid var(--border);min-height:61px}
+    .workspace-grid{display:grid;grid-template-columns:208px minmax(0,1fr);background:var(--surface)}
+    .layer-rail{padding:22px 12px;border-right:1px solid var(--border);background:#101013}
+    .rail-label{margin:0 8px 20px}.layer-list{list-style:none;margin:0;padding:0;position:relative}
+    .layer-list:before{content:"";position:absolute;top:20px;bottom:38px;width:1px;background:#424b5d;left:20px}
+    .layer-list li{position:relative;margin:0 0 8px}.layer-link{display:flex;gap:10px;align-items:start;padding:12px 8px;border-radius:6px;position:relative}
+    .layer-link.active{background:var(--accent-dim)}.layer-num{background:#101013;border:1px solid #515d72;width:25px;height:25px;flex-shrink:0;display:grid;place-items:center;border-radius:6px;font:11px var(--mono);z-index:1;color:var(--secondary)}
+    .active .layer-num{background:var(--accent);border-color:var(--accent);color:#101824}.layer-name{font-size:12px;line-height:1.4}.layer-name small{display:block;color:var(--muted);font-size:10px;margin-top:7px}
+    .rail-summary{margin:26px 8px 0;padding-top:18px;border-top:1px solid var(--border);font-size:11px;color:var(--muted)}
+    .work-body{padding:26px;min-width:0}.work-body h3{font-size:22px;letter-spacing:-.5px;margin:10px 0}.work-body>p{color:var(--secondary);font-size:12px;max-width:580px}
+    .work-meta{display:flex;justify-content:space-between;gap:10px;margin:18px 0 22px;font-size:11px;color:var(--muted)}
+    .filebar{background:var(--raised);padding:11px 14px;border:1px solid var(--border);border-radius:6px 6px 0 0;font:11px var(--mono);gap:10px}.filebar .path{overflow-wrap:anywhere}
+    .diff-scroll{overflow-x:auto;border:1px solid var(--border);border-top:0;border-radius:0 0 6px 6px}
+    .diff{font:11px/26px var(--mono);min-width:520px;background:var(--canvas)}
+    .diff-line{display:grid;grid-template-columns:36px 36px 22px 1fr}.diff-line>span{padding:0 8px;white-space:pre}
+    .diff-line .num{color:var(--muted);text-align:right;padding:0 5px;user-select:none}.diff-line .sign{padding:0;text-align:center}
+    .diff-line.add{background:var(--green-dim);color:var(--green);box-shadow:inset 2px 0 var(--green)}.diff-line.del{background:var(--red-dim);color:var(--red);box-shadow:inset 2px 0 var(--red)}
+    .diff-line.hunk{color:var(--accent);background:#172032;padding:3px 10px;display:block}.kw{color:#b9b3eb}
+    .finding{margin-top:18px;border:1px solid var(--border);border-left:3px solid var(--red);border-radius:6px;background:var(--canvas)}
+    .finding-head{padding:16px 18px 12px}.finding h3{font:600 14px/1.5 var(--font);letter-spacing:0;margin:10px 0 0}
+    .finding p{font-size:12px;color:var(--secondary);margin:0 18px 16px;line-height:1.7}
+    .finding .finding-foot{padding:11px 18px;border-top:1px solid var(--border)}
+    .finding.optional-finding{border-left-color:var(--violet);margin-top:0}
+    .evidence{display:grid;grid-template-columns:70px 1fr;gap:10px;font-size:11px;padding:12px 18px;background:var(--surface);border-top:1px solid var(--border)}
+    .evidence code{color:var(--accent)}.note{font-size:11px;color:var(--muted);margin-top:12px}
+    .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.swatch{border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--surface)}
+    .swatch-color{height:68px;border-bottom:1px solid var(--border)}.swatch-text{padding:12px;font-size:12px}.swatch code{display:block;color:var(--muted);margin-top:4px;font-size:10px}
+    .semantic{display:grid;grid-template-columns:repeat(4,1fr);margin-top:18px;border:1px solid var(--border);border-radius:6px;overflow:hidden}.semantic>div{padding:16px;border-right:1px solid var(--border);font-size:11px}.semantic>div:last-child{border:0}.semantic p{color:var(--muted);margin-top:9px}
+    .type-row{padding:20px 0;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:18px}.type-row:last-child{border:0}.type-row .token{font:10px var(--mono);color:var(--muted);text-align:right;flex-shrink:0}
+    .spacing{display:grid;grid-template-columns:repeat(7,1fr);align-items:end;gap:14px;height:94px;margin:24px 0}.spacing i{display:block;width:100%;height:var(--size);background:var(--accent);border-radius:2px}.spacing code{display:block;font-size:10px;color:var(--muted);margin-top:8px}
+    .rule{height:1px;background:var(--border);margin:24px 0}.state-label{font:10px var(--mono);color:var(--muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:1px}
+    .control-row{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:22px}.control-row:last-child{margin-bottom:0}
+    label{display:block;font-size:12px;font-weight:500;margin-bottom:8px}
+    input[type="text"],textarea{border:1px solid var(--control-border);border-radius:6px;background:var(--canvas);padding:10px 12px;color:var(--text);width:100%;font-size:12px}textarea{resize:vertical;min-height:106px}textarea::placeholder,input::placeholder{color:var(--muted)}
+    .search-box{position:relative}.search-box input{padding-right:60px}.search-box kbd{position:absolute;right:10px;top:11px}
+    .segmented{display:inline-flex;gap:3px;background:var(--canvas);padding:3px;border:1px solid var(--control-border);border-radius:6px}.segmented button{background:none;border:0;border-radius:4px;color:var(--secondary);font-size:12px;min-height:32px;padding:4px 12px}.segmented button[aria-pressed="true"]{background:var(--hover);color:var(--text)}
+    .check{display:flex;align-items:center;gap:9px;color:var(--secondary);font-size:12px;font-weight:400;margin-top:16px}.check input{accent-color:var(--accent);width:16px;height:16px}
+    .status-row{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:56px;padding:14px 18px;border-bottom:1px solid var(--border)}.status-row:last-child{border:0}.status-icon{width:24px;font:16px var(--mono);text-align:center}.status-row b{font-size:12px;font-weight:500}.status-row small{font-size:10px;color:var(--muted);display:block}
+    .spinner{display:inline-block;width:13px;height:13px;border:1px solid #4a5670;border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .notice{border:1px solid #615035;border-radius:6px;background:var(--amber-dim);padding:16px;color:var(--amber);font-size:12px}.notice p{color:var(--secondary);font-size:11px;margin-top:5px}
+    .empty{padding:30px 22px;text-align:center}.empty svg{width:30px;height:30px;color:var(--muted);margin-bottom:12px}.empty p{color:var(--muted);font-size:12px;margin:8px 0 16px}
+    .spec-table{width:100%;border-collapse:collapse;font-size:12px}.spec-table th,.spec-table td{text-align:left;padding:12px 16px;border-bottom:1px solid var(--border)}.spec-table th{font:10px var(--mono);text-transform:uppercase;letter-spacing:1px;color:var(--muted);background:var(--raised)}.spec-table tr:last-child td{border:0}.spec-table td:last-child{color:var(--secondary)}
+    .closing{display:flex;justify-content:space-between;gap:20px;color:var(--muted);font-size:11px;border-top:1px solid var(--border);padding-top:24px;margin-top:50px}
+    .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--raised);border:1px solid var(--control-border);border-radius:8px;padding:12px 20px;box-shadow:var(--shadow);font-size:12px;z-index:10;max-width:calc(100vw - 30px)}
+    body.compact{--row:36px}body.compact .status-row{min-height:44px;padding-block:9px}body.compact .diff{line-height:22px}
+    @media(min-width:1550px){main{margin:0 auto;width:100%}}
+    @media(max-width:1150px){.layout{grid-template-columns:184px minmax(0,1fr)}.sidebar{padding-inline:10px}.workspace-grid{grid-template-columns:170px minmax(0,1fr)}.work-body{padding:18px}.grid2{grid-template-columns:1fr}.intent{flex-wrap:wrap;gap:12px 24px}.semantic{grid-template-columns:1fr 1fr}.semantic>div:nth-child(2){border-right:0}.semantic>div:nth-child(-n+2){border-bottom:1px solid var(--border)}}
+    @media(max-width:760px){.topbar{padding:0 18px;height:58px}.topbar .descriptor,.topbar .divider{display:none}.layout{display:block}.sidebar{height:auto;position:relative;top:0;border-right:0;border-bottom:1px solid var(--border);padding:12px 18px;display:block}.sidebar .eyebrow,.sidebar-foot,.sidebar .reference-nav{display:none}.nav{display:flex;overflow-x:auto;margin:0;gap:6px}.nav a{white-space:nowrap;padding:7px 10px}.nav a span{display:none}main{padding:28px 18px}.intro{margin-bottom:20px}.intent{margin:22px 0}.workspace-grid{grid-template-columns:1fr}.layer-rail{border-right:0;border-bottom:1px solid var(--border);padding:12px}.layer-list{display:flex;gap:6px}.layer-list:before{display:none}.layer-list li{flex:1;margin:0}.layer-link{padding:8px 5px;gap:7px}.layer-name{font-size:11px}.layer-name small{display:none}.layer-list li:last-child,.rail-label,.rail-summary{display:none}.workspace-bar{flex-wrap:wrap;padding:12px}.workspace-bar .btn{margin-left:auto}.work-body{padding:18px 12px}.swatches{grid-template-columns:1fr 1fr}.section-head{align-items:start}.section-head .index{display:none}section{margin-top:42px}.grid3{grid-template-columns:1fr}.semantic>div{padding:12px}.pad{padding:18px}.work-meta{flex-wrap:wrap}.closing{flex-direction:column;gap:6px}.spacing{gap:8px}.filebar{font-size:10px}.type-row .token{font-size:9px}.brand{font-size:17px}.edition{font-size:10px}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none!important;transition:none!important}}
+    @media print{.sidebar,.topbar,.toast{display:none}.layout{display:block}main{padding:0;max-width:none}.workspace,.panel,.finding{break-inside:avoid;box-shadow:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to design reference</a>
+  <header class="topbar flex between">
+    <div class="flex"><a class="brand flex" href="#workspace" aria-label="letsreview interface reference"><svg viewBox="0 0 26 30" fill="none" aria-hidden="true"><path d="M5 5v20M5 5h15M5 15h11M5 25h15" stroke="currentColor" stroke-width="1.5"/><rect x="2" y="2" width="6" height="6" rx="1.5" fill="currentColor"/><rect x="2" y="12" width="6" height="6" rx="1.5" fill="#0d0d0f" stroke="currentColor"/><rect x="2" y="22" width="6" height="6" rx="1.5" fill="#0d0d0f" stroke="currentColor"/></svg>letsreview</a><span class="divider"></span><span class="descriptor muted small">Interface reference</span></div>
+    <div class="flex"><span class="edition">DRAFT / 01</span><span class="small muted descriptor">September 2026</span></div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Reference navigation">
+      <div><div class="eyebrow">The interface</div><nav class="nav" aria-label="Design sections"><a href="#workspace" aria-current="location">Review workspace <span>↗</span></a><a href="#foundations">Foundations <span>08</span></a><a href="#typography">Type & spacing <span>Aa</span></a><a href="#controls">Controls <span>⌘</span></a><a href="#findings">Findings & feedback <span>02</span></a><a href="#states">System states <span>05</span></a></nav></div>
+      <div class="reference-nav"><div class="eyebrow">Principles</div><div class="nav"><a href="#rules">Evidence before emphasis</a><a href="#rules">Color carries meaning</a><a href="#rules">Human makes the call</a></div></div>
+      <div class="sidebar-foot">Built around the change.<br>Designed for the reviewer.<br><br><span class="mono">HTML · CSS · No dependencies</span></div>
+    </aside>
+    <main id="main">
+      <div class="intro" id="workspace"><div class="eyebrow">letsreview / visual language</div><h1>Make the change<br>easier to understand.</h1><p>A focused workspace for reviewing agent-written code. Familiar dark surfaces, clear evidence, and a connected thread through every layer of the change.</p></div>
+      <div class="intent"><span><b>Keep</b> &nbsp; Layers, files, inline feedback</span><span><b>Refine</b> &nbsp; Hierarchy, density, evidence</span><span><b>Signature</b> &nbsp; The connected layer rail</span></div>
+      <div class="workspace" aria-label="Illustrative review workspace">
+        <div class="workspace-bar flex between"><div><div class="flex"><strong class="small">Review workspace</strong><span class="chip">Working tree</span></div><div class="mono muted" style="font-size:10px;margin-top:4px">letsreview &nbsp;/&nbsp; review-isolation</div></div><button class="btn primary" data-demo="Demo only: unresolved comments would be sent to the connected review agent.">Submit review <span aria-hidden="true">↗</span></button></div>
+        <div class="workspace-grid">
+          <aside class="layer-rail" aria-label="Example change layers"><div class="eyebrow rail-label">Change layers</div><ol class="layer-list"><li><a class="layer-link active" href="#sample-diff"><span class="layer-num">1</span><span class="layer-name">Isolate review runs<small>3 files · 1 finding</small></span></a></li><li><a class="layer-link" href="#findings"><span class="layer-num">2</span><span class="layer-name">Keep feedback current<small>5 files · 1 suggestion</small></span></a></li><li><a class="layer-link" href="#states"><span class="layer-num">3</span><span class="layer-name">Recover failed reviews<small>2 files · reviewed</small></span></a></li><li><a class="layer-link" href="#rules"><span class="layer-num">4</span><span class="layer-name">Additional changes<small>2 files</small></span></a></li></ol><div class="rail-summary"><span class="green">✓</span> &nbsp;Layers ready<br><span class="blue">◌</span> &nbsp;Security review running<br><br>12 files &nbsp; <span class="green">+184</span> &nbsp;<span class="red">−62</span></div></aside>
+          <div class="work-body"><div class="eyebrow">Layer 1 of 4</div><h3>Isolate review runs</h3><p>Each review reads a fixed snapshot of the change. Agent permissions are constrained before analysis starts.</p><div class="work-meta"><span>3 files changed &nbsp;·&nbsp; <span class="green">+42</span> &nbsp;<span class="red">−18</span></span><span class="chip warning">Review in progress</span></div>
+            <div id="sample-diff" class="filebar flex between"><span class="path">internal/layergen/runner.go</span><span class="muted">Go &nbsp; <span class="green">+4</span> <span class="red">−1</span></span></div>
+            <div class="diff-scroll" tabindex="0" role="region" aria-label="Code diff, scroll horizontally to read long lines"><div class="diff"><div class="diff-line hunk">@@ −38,5 +38,8 @@ func launchReview()</div><div class="diff-line"><span class="num">38</span><span class="num">38</span><span class="sign"> </span><span>args := []string{<span class="kw">"exec"</span>}</span></div><div class="diff-line del"><span class="num">39</span><span class="num"></span><span class="sign">−</span><span>args = append(args, bypassFlag)</span></div><div class="diff-line add"><span class="num"></span><span class="num">39</span><span class="sign">+</span><span>args = append(args, policy.ReadOnlyArgs...)</span></div><div class="diff-line add"><span class="num"></span><span class="num">40</span><span class="sign">+</span><span>cmd := exec.CommandContext(ctx, bin, args...)</span></div><div class="diff-line add"><span class="num"></span><span class="num">41</span><span class="sign">+</span><span>cmd.Dir = snapshot.Path</span></div><div class="diff-line add"><span class="num"></span><span class="num">42</span><span class="sign">+</span><span>cmd.Env = os.Environ()</span></div><div class="diff-line"><span class="num">40</span><span class="num">43</span><span class="sign"> </span><span><span class="kw">return</span> cmd.Run()</span></div></div></div>
+            <article class="finding"><div class="finding-head"><div class="flex wrap between"><div class="flex wrap"><span class="chip security">Major · Security</span><span class="small muted">SEC-01</span></div><span class="small muted">High confidence</span></div><h3>The review process inherits unrelated secrets</h3></div><p>If the parent shell holds deployment credentials, the child receives them through <code>os.Environ()</code>. A compromised review process could read those values. Pass only the environment entries the configured provider needs.</p><div class="evidence"><span class="muted">Evidence</span><a href="#sample-diff"><code>runner.go:42</code> <span class="muted">· inherited process environment</span></a></div><div class="finding-foot flex between"><span class="small muted">Needs author action</span><a class="btn quiet" href="#feedback">Add to feedback <span aria-hidden="true">↓</span></a></div></article>
+          </div>
+        </div>
+      </div>
+      <p class="note">Illustrative content and timings. Controls on this page demonstrate local states; nothing is submitted to an agent.</p>
+
+      <section id="foundations"><div class="section-head"><div><h2>Quiet surfaces. Precise signals.</h2><p>Keep the existing charcoal foundation. Blue identifies selection and action; green and red belong to code changes and outcomes.</p></div><span class="index">FOUNDATIONS / COLOR</span></div>
+        <div class="swatches"><div class="swatch"><div class="swatch-color" style="background:var(--canvas)"></div><div class="swatch-text">Canvas<code>--canvas &nbsp; #0D0D0F</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--surface)"></div><div class="swatch-text">Surface<code>--surface &nbsp; #131316</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--raised)"></div><div class="swatch-text">Raised<code>--raised &nbsp; #1B1B1F</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--border)"></div><div class="swatch-text">Divider<code>--border &nbsp; #303038</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--text)"></div><div class="swatch-text">Primary text<code>--text &nbsp; #ECECEE</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--secondary)"></div><div class="swatch-text">Secondary text<code>--secondary &nbsp; #B4B4BC</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--muted)"></div><div class="swatch-text">Supporting text<code>--muted &nbsp; #9696A1</code></div></div><div class="swatch"><div class="swatch-color" style="background:var(--accent)"></div><div class="swatch-text">Action / selection<code>--accent &nbsp; #91BAFF</code></div></div></div>
+        <div class="semantic"><div><span class="chip ok">+ Added / completed</span><p><code>#7EE2A8 / #12271A</code><br>Positive outcomes and added code.</p></div><div><span class="chip security">− Removed / security</span><p><code>#F1998F / #2B1618</code><br>Destructive change or material risk.</p></div><div><span class="chip warning">! Needs attention</span><p><code>#F2C47A / #302718</code><br>Incomplete, stale, or constrained.</p></div><div><span class="chip optional">◇ Optional improvement</span><p><code>#C3B5EE / #282237</code><br>Suggestions that do not block review.</p></div></div><p class="note">Always pair color with a word or symbol. Divider borders are decorative; interactive boundaries use the stronger <code>--control-border: #666673</code>.</p>
+      </section>
+
+      <section id="typography"><div class="section-head"><div><h2>Readable at review speed.</h2><p>A restrained display face, familiar system text, and monospace only where alignment carries meaning.</p></div><span class="index">FOUNDATIONS / RHYTHM</span></div>
+        <div class="grid2"><div class="panel pad"><div class="eyebrow">Type specimens</div><div class="type-row"><span style="font:600 30px/1.2 var(--display);letter-spacing:-1px">Review the change</span><span class="token">Display<br>30 / 36 · 600</span></div><div class="type-row"><h2>Isolate review runs</h2><span class="token">Section<br>24 / 29 · 600</span></div><div class="type-row"><span>Only unresolved comments are submitted.</span><span class="token">Body<br>14 / 22 · 400</span></div><div class="type-row"><span class="muted small">Updated after the last change</span><span class="token">Supporting<br>12 / 19 · 400</span></div><div class="type-row"><code>internal/layergen/runner.go:42</code><span class="token">Code / location<br>12 / 20 · 400</span></div><p class="note">Display: Avenir Next → Segoe UI. Body: system sans. Code: SF Mono → Consolas. No font download required.</p></div>
+        <div class="panel pad"><div class="eyebrow">Spacing scale / 4px base</div><div class="spacing"><div><i style="--size:4px"></i><code>4</code></div><div><i style="--size:8px"></i><code>8</code></div><div><i style="--size:12px"></i><code>12</code></div><div><i style="--size:16px"></i><code>16</code></div><div><i style="--size:24px"></i><code>24</code></div><div><i style="--size:32px"></i><code>32</code></div><div><i style="--size:48px"></i><code>48</code></div></div><div class="rule"></div><div class="type-row"><span class="small">Chip / input / panel corners</span><span class="mono small muted">4 / 6 / 8 px</span></div><div class="type-row"><span class="small">Panel padding / section gap</span><span class="mono small muted">24 / 48 px</span></div><div class="type-row"><span class="small">Default / compact row</span><span class="mono small muted">44 / 36 px</span></div><div class="type-row"><span class="small">Keyboard focus</span><span class="mono small blue">2px + 4px offset</span></div><p class="note">Use borders to separate responsibilities. Reserve shadows for overlays and this reference's workspace specimen.</p></div></div>
+      </section>
+
+      <section id="controls"><div class="section-head"><div><h2>One clear next action.</h2><p>Consistent verbs, restrained emphasis, visible focus. These specimens respond locally.</p></div><span class="index">COMPONENTS / INPUT</span></div>
+        <div class="grid2"><div class="panel pad"><div class="state-label">Action hierarchy</div><div class="control-row"><button class="btn primary" data-demo="Demo only: review submitted state.">Submit review ↗</button><button class="btn" data-demo="Demo only: a new snapshot would be captured.">Refresh diff</button><button class="btn quiet" data-demo="Demo only: action cancelled.">Cancel</button></div><div class="state-label">Semantic actions</div><div class="control-row"><button class="btn success" id="resolve-button" aria-pressed="false">✓ Mark resolved</button><button class="btn danger" data-demo="Demo only: discard would require confirmation before deleting a draft.">Discard draft</button></div><div class="state-label">Unavailable / busy / keyboard focus</div><div class="control-row"><button class="btn primary" disabled>Submit review</button><button class="btn" disabled><span class="spinner" aria-hidden="true"></span>Reviewing…</button><button class="btn" style="outline:2px solid var(--accent);outline-offset:4px" data-demo="Focus remains visible when using the keyboard.">Focused action</button></div><p class="note">A disabled action needs adjacent context: “Connect a review agent to submit feedback.”</p></div>
+        <div class="panel pad"><label for="sample-search">Find a layer, file, or finding</label><div class="search-box"><input id="sample-search" type="text" placeholder="Try “snapshot”" aria-describedby="search-hint"><kbd>/</kbd></div><p id="search-hint" class="note" aria-live="polite">Type to preview search feedback. This specimen does not search your repository.</p><div class="rule"></div><label>Review density</label><div class="segmented" role="group" aria-label="Review density"><button type="button" data-density="comfortable" aria-pressed="true">Comfortable</button><button type="button" data-density="compact" aria-pressed="false">Compact</button></div><p class="note">Switches the diff and pipeline specimens on this page.</p><label class="check"><input type="checkbox" id="optional-toggle" checked>Show optional simplification suggestions</label></div></div>
+      </section>
+
+      <section id="findings"><div class="section-head"><div><h2>A finding should earn its space.</h2><p>State the consequence, attach evidence, suggest the smallest change. Optional simplifications have their own quieter treatment.</p></div><span class="index">COMPONENTS / REVIEW</span></div>
+        <div class="grid2"><div><article class="finding optional-finding" id="optional-card"><div class="finding-head"><div class="flex wrap between"><span class="chip optional">Simplification · Optional</span><span class="small muted">REV-02</span></div><h3>Use the existing unresolved-count helper</h3></div><p>The header and sidebar both filter the same feedback list. Reusing <code>unresolvedCount()</code> removes the duplicate predicate and keeps both badges consistent.</p><div class="evidence"><span class="muted">Preserve</span><span class="secondary">Resolved comments stay excluded. Verify empty, mixed, and fully resolved lists return the same counts.</span></div><div class="finding-foot flex between"><span class="small muted">Does not block review</span><button class="btn quiet" id="dismiss-suggestion">Dismiss suggestion</button></div></article><div class="panel pad" id="optional-hidden" hidden><span class="chip optional">Suggestions hidden</span><p class="note">Enable optional suggestions in Controls to show the specimen again.</p></div><div style="margin-top:18px" class="flex wrap"><span class="chip security">Critical</span><span class="chip warning">Major</span><span class="chip info">Minor</span><span class="chip">Trivial</span><span class="chip ok">Resolved</span></div><p class="note">Severity, confidence, and workflow state are separate concepts. “Resolved” describes a human feedback item, not a model's certainty.</p></div>
+        <form class="panel" id="feedback"><div class="panel-head flex between"><h3>Your feedback</h3><span class="small muted">runner.go:42</span></div><div class="pad"><label for="comment">What should change?</label><textarea id="comment" required maxlength="2000" placeholder="Pass an allowlist of environment entries and add a test that unrelated credentials are excluded."></textarea><p class="note">Ask for a concrete change. The agent receives your unresolved comments when you submit the review.</p><div class="flex between" style="margin-top:18px"><span class="small muted"><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>Enter</kbd></span><button type="submit" class="btn primary">Save comment</button></div><p class="note" id="comment-status" role="status">Demo draft · held only while this page is open</p></div></form></div>
+      </section>
+
+      <section id="states"><div class="section-head"><div><h2>Tell the truth about progress.</h2><p>Waiting, incomplete, stale, and failed reviews need different language. An empty result never means a security guarantee.</p></div><span class="index">COMPONENTS / STATUS</span></div>
+        <div class="grid2"><div class="panel"><div class="panel-head flex between"><h3>Review pipeline</h3><span class="chip">Example run</span></div><div class="status-row"><div class="flex"><span class="status-icon green" aria-hidden="true">✓</span><div><b>Group changes</b><small>Complete · 12 of 12 files assigned</small></div></div><span class="mono small muted">8.2s</span></div><div class="status-row"><div class="flex"><span class="status-icon" aria-hidden="true"><span class="spinner"></span></span><div><b>Security review</b><small>Running · tracing changed trust boundaries</small></div></div><span class="mono small blue">24.1s</span></div><div class="status-row"><div class="flex"><span class="status-icon red" aria-hidden="true">!</span><div><b>Correctness review</b><small id="retry-state">Failed · provider request timed out</small></div></div><button class="btn" id="retry-button">Retry</button></div><div class="status-row"><div class="flex"><span class="status-icon muted" aria-hidden="true">○</span><div><b>Flow diagrams</b><small>Waiting · optional enrichment</small></div></div><span class="chip">Queued</span></div><div class="pad"><p class="note" style="margin:0">Keep completed results visible when another pass fails. Retry the failed pass against the same snapshot.</p></div></div>
+        <div><div class="notice"><strong>These findings belong to an earlier change</strong><p>The diff changed after this review started. Refresh to review the current code.</p><button class="btn" style="margin-top:12px" data-demo="Demo only: refresh starts a review of a new immutable snapshot.">Review current diff</button></div><div class="panel empty" style="margin-top:18px"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="6" y="4" width="20" height="25" rx="4" stroke="currentColor"/><path d="m11 17 3 3 7-8" stroke="currentColor" stroke-width="1.5"/></svg><h3>No findings in the reviewed scope</h3><p>All supplied files were analyzed. Context outside the snapshot was not included.</p><span class="chip">Review complete · scope limited to snapshot</span></div></div></div>
+      </section>
+
+      <section id="rules"><div class="section-head"><div><h2>The rules behind the components.</h2><p>Continuity with today's app, with a clearer voice of its own.</p></div><span class="index">DESIGN CONTRACT</span></div><div class="panel"><table class="spec-table"><thead><tr><th scope="col">Decision</th><th scope="col">Use it consistently</th></tr></thead><tbody><tr><td>Connected layer rail</td><td>Numbers encode actual review order. Each marker belongs to a capability, not a decorative step.</td></tr><tr><td>Evidence before decoration</td><td>Lead with the change and its consequences. Put exact locations within reach of every finding.</td></tr><tr><td>Blue for interaction</td><td>Primary action, selection, focus, and evidence links share one accent. Diff colors retain their meaning.</td></tr><tr><td>Human feedback is distinct</td><td>Suggestions are not automatically submitted comments. Resolution follows an applied change.</td></tr><tr><td>Familiar workspace</td><td>Keep layers, files, diff gutters, and compact controls. Use flatter sections and fewer nested cards.</td></tr><tr><td>Explicit uncertainty</td><td>Partial coverage, stale snapshots, and failed passes remain visible alongside completed results.</td></tr><tr><td>Accessible states</td><td>Use text with color, visible focus, labeled controls, and reduced motion. Keep diff scrolling inside its region.</td></tr></tbody></table></div></section>
+      <footer class="closing"><span>letsreview — Interface reference, draft 01</span><span>One file. Offline. Ready to inspect and extract.</span></footer>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script>
+    (() => {
+      const toast = document.getElementById('toast');
+      let toastTimer;
+      function notify(message) {
+        clearTimeout(toastTimer); toast.textContent = message; toast.hidden = false;
+        toastTimer = setTimeout(() => { toast.hidden = true; }, 4500);
+      }
+      document.querySelectorAll('[data-demo]').forEach(button => button.addEventListener('click', () => notify(button.dataset.demo)));
+      document.querySelectorAll('[data-density]').forEach(button => button.addEventListener('click', () => {
+        document.body.classList.toggle('compact', button.dataset.density === 'compact');
+        document.querySelectorAll('[data-density]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      }));
+      const toggle = document.getElementById('optional-toggle');
+      function updateSuggestions() {
+        document.getElementById('optional-card').hidden = !toggle.checked;
+        document.getElementById('optional-hidden').hidden = toggle.checked;
+      }
+      toggle.addEventListener('change', updateSuggestions);
+      document.getElementById('dismiss-suggestion').addEventListener('click', () => {
+        toggle.checked = false; updateSuggestions(); toggle.focus(); notify('Optional suggestion dismissed in this demo.');
+      });
+      const resolve = document.getElementById('resolve-button');
+      resolve.addEventListener('click', () => {
+        const resolved = resolve.getAttribute('aria-pressed') !== 'true';
+        resolve.setAttribute('aria-pressed', String(resolved));
+        resolve.textContent = resolved ? '↶ Reopen feedback' : '✓ Mark resolved';
+        notify(resolved ? 'Demo feedback marked resolved.' : 'Demo feedback reopened.');
+      });
+      const search = document.getElementById('sample-search');
+      search.addEventListener('input', () => {
+        document.getElementById('search-hint').textContent = search.value.trim()
+          ? 'Preview query: “' + search.value.trim() + '”. In the app, matches would include layers, files, and findings.'
+          : 'Type to preview search feedback. This specimen does not search your repository.';
+      });
+      const form = document.getElementById('feedback');
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const comment = document.getElementById('comment');
+        if (!comment.value.trim()) { comment.setCustomValidity('Write a comment before saving.'); comment.reportValidity(); return; }
+        comment.setCustomValidity('');
+        document.getElementById('comment-status').textContent = 'Demo comment saved for this page view. Nothing was sent to an agent.';
+        notify('Comment saved in this demo.');
+      });
+      document.getElementById('comment').addEventListener('input', event => event.target.setCustomValidity(''));
+      document.getElementById('comment').addEventListener('keydown', event => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); form.requestSubmit(); }
+      });
+      document.getElementById('retry-button').addEventListener('click', event => {
+        const button = event.currentTarget; button.disabled = true; button.textContent = 'Retrying…';
+        document.getElementById('retry-state').textContent = 'Retrying · same snapshot';
+        setTimeout(() => {
+          button.disabled = false; button.textContent = 'Retry';
+          document.getElementById('retry-state').textContent = 'Demo reset · no provider was contacted';
+          notify('Retry state demonstrated. No review was run.');
+        }, 1600);
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)) { event.preventDefault(); search.focus(); }
+        if (event.key === 'Escape') { toast.hidden = true; }
+      });
+      const links = [...document.querySelectorAll('.nav a')].filter(link => link.closest('nav'));
+      const observer = new IntersectionObserver(entries => {
+        const visible = entries.filter(entry => entry.isIntersecting).sort((a,b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (!visible) return;
+        links.forEach(link => { if (link.hash === '#' + visible.target.id) link.setAttribute('aria-current','location'); else link.removeAttribute('aria-current'); });
+      }, { rootMargin: '-10% 0px -65% 0px', threshold: 0 });
+      links.forEach(link => { const target = document.querySelector(link.hash); if (target) observer.observe(target); });
+    })();
+  </script>
+</body>
+</html>

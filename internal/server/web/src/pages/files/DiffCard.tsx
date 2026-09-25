@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { DiffRow, LayerFile, ReviewFinding } from "../../types";
+import type { DiffRow, DiffSection, LayerFile, ReviewFinding } from "../../types";
 import { useStack } from "../../lib/api";
 import { IconBtn } from "../../ui/kit";
 import {
@@ -10,7 +10,9 @@ import {
   IconFile,
 } from "../../ui/icons";
 import { FindingBlock } from "../layer/DiffRow";
+import { FileHighlightProvider, type SideName } from "../../lib/gpu-highlight";
 import { Code } from "./highlight";
+import { parseUnifiedDiff } from "./parseDiff";
 
 // ---------- shared bits ----------
 
@@ -82,7 +84,15 @@ function halvesOf(row: DiffRow): [Half, Half] {
 const HATCH =
   "repeating-linear-gradient(45deg, rgba(255,255,255,0.028) 0px, rgba(255,255,255,0.028) 3px, transparent 3px, transparent 7px)";
 
-function HalfCell({ half, highlightWs }: { half: Half; highlightWs?: boolean }) {
+function HalfCell({
+  half,
+  highlightWs,
+  side,
+}: {
+  half: Half;
+  highlightWs?: boolean;
+  side: SideName;
+}) {
   const tone = half.tone;
   const bg =
     tone === "add"
@@ -104,7 +114,7 @@ function HalfCell({ half, highlightWs }: { half: Half; highlightWs?: boolean }) 
         {half.no ?? ""}
       </div>
       <div className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:break-word] pl-3 font-mono text-[13px] leading-[22px]">
-        <Code code={half.code ?? ""} highlightWs={highlightWs} />
+        <Code code={half.code ?? ""} highlightWs={highlightWs} side={side} no={half.no} />
       </div>
     </div>
   );
@@ -121,8 +131,8 @@ function SplitRow({
 }) {
   return (
     <div className="grid grid-cols-2">
-      <HalfCell half={left} highlightWs={highlightWs} />
-      <HalfCell half={right} highlightWs={highlightWs} />
+      <HalfCell half={left} highlightWs={highlightWs} side="old" />
+      <HalfCell half={right} highlightWs={highlightWs} side="new" />
     </div>
   );
 }
@@ -160,9 +170,11 @@ function RowsGrid({ rows, findingsByLine }: { rows: DiffRow[]; findingsByLine: M
 
 // ---------- whitespace-only body ----------
 
-function whitespacePairs(file: LayerFile): Array<{ left: Half; right: Half }> {
+function whitespacePairs(
+  sections: DiffSection[],
+): Array<{ left: Half; right: Half }> {
   const out: Array<{ left: Half; right: Half }> = [];
-  for (const section of file.sections) {
+  for (const section of sections) {
     if (section.type !== "rows") continue;
     for (const row of section.rows) {
       if (row.type === "ctx" && row.oldCode !== row.newCode) {
@@ -187,10 +199,12 @@ function whitespacePairs(file: LayerFile): Array<{ left: Half; right: Half }> {
 
 function WhitespaceBody({
   file,
+  sections,
   showWs,
   onToggle,
 }: {
   file: LayerFile;
+  sections: DiffSection[];
   showWs: boolean;
   onToggle: () => void;
 }) {
@@ -213,7 +227,7 @@ function WhitespaceBody({
       </div>
     );
   }
-  const pairs = whitespacePairs(file);
+  const pairs = whitespacePairs(sections);
   return (
     <div className="rounded-b-lg border border-t-0 border-ink-700">
       {pairs.length === 0 ? (
@@ -235,6 +249,7 @@ export function FileCard({ file }: { file: LayerFile }) {
   const [collapsed, setCollapsed] = useState(false);
   const [showWs, setShowWs] = useState(false);
   const [viewed, setViewed] = useState(false);
+  const sections = useMemo(() => parseUnifiedDiff(file.diff), [file.diff]);
 
   // Pipeline findings for this file, anchored at their reported line.
   const stackEntry = useStack();
@@ -255,7 +270,7 @@ export function FileCard({ file }: { file: LayerFile }) {
   }, [fileFindings]);
   const claimable = useMemo(() => {
     const set = new Set<number>();
-    for (const section of file.sections) {
+    for (const section of sections) {
       if (section.type !== "rows") continue;
       for (const row of section.rows) {
         if (row.type === "add") set.add(row.newNo);
@@ -263,7 +278,7 @@ export function FileCard({ file }: { file: LayerFile }) {
       }
     }
     return set;
-  }, [file]);
+  }, [sections]);
   const unanchoredFindings = useMemo(
     () => fileFindings.filter((f) => f.line === 0 || !claimable.has(f.line)),
     [fileFindings, claimable],
@@ -314,7 +329,7 @@ export function FileCard({ file }: { file: LayerFile }) {
       <div>
         {header}
         {!collapsed && (
-          <WhitespaceBody file={file} showWs={showWs} onToggle={() => setShowWs((s) => !s)} />
+          <WhitespaceBody file={file} sections={sections} showWs={showWs} onToggle={() => setShowWs((s) => !s)} />
         )}
       </div>
     );
@@ -324,18 +339,20 @@ export function FileCard({ file }: { file: LayerFile }) {
     <div className="rounded-lg">
       {header}
       {!collapsed && (
-        <div className="rounded-b-lg border border-t-0 border-ink-700 bg-[#131316]">
-          {unanchoredFindings.map((f) => (
-            <FindingBlock key={f.id} finding={f} showLine={f.line !== 0} />
-          ))}
-          {file.sections.map((section, i) =>
-            section.type === "collapsed" ? (
-              <CollapsedBar key={i} count={section.count} />
-            ) : (
-              <RowsGrid key={i} rows={section.rows} findingsByLine={findingsByLine} />
-            ),
-          )}
-        </div>
+        <FileHighlightProvider path={file.path} sections={sections}>
+          <div className="rounded-b-lg border border-t-0 border-ink-700 bg-[#131316]">
+            {unanchoredFindings.map((f) => (
+              <FindingBlock key={f.id} finding={f} showLine={f.line !== 0} />
+            ))}
+            {sections.map((section, i) =>
+              section.type === "collapsed" ? (
+                <CollapsedBar key={i} count={section.count} />
+              ) : (
+                <RowsGrid key={i} rows={section.rows} findingsByLine={findingsByLine} />
+              ),
+            )}
+          </div>
+        </FileHighlightProvider>
       )}
     </div>
   );

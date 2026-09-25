@@ -32,26 +32,7 @@ index 111111..222222 100644
  ctx32
 `
 
-func rowTypes(sections []Section) []string {
-	var out []string
-	for _, s := range sections {
-		if s.Type == "collapsed" {
-			out = append(out, "collapsed")
-			continue
-		}
-		for _, r := range s.Rows {
-			out = append(out, r.Type)
-		}
-	}
-	return out
-}
-
-func joinTypes(t *testing.T, sections []Section) string {
-	t.Helper()
-	return strings.Join(rowTypes(sections), ",")
-}
-
-func TestParseDiffSections(t *testing.T) {
+func TestParseDiffRawCapture(t *testing.T) {
 	files := parseDiff(twoHunkDiff)
 	if len(files) != 1 {
 		t.Fatalf("expected 1 file, got %d", len(files))
@@ -60,64 +41,17 @@ func TestParseDiffSections(t *testing.T) {
 	if f.path != "src/a.ts" || f.lang != "ts" || f.status != "modified" {
 		t.Fatalf("unexpected file meta: %+v", f)
 	}
-	// Hunk 1: ctx1 | del+add pair | 8 ctx (ctx3..ctx10) | add new line.
-	// Between hunks: gap collapsed (20). Hunk 2: ctx30 | del30 | ctx31 | add31 | ctx32.
-	// Unlike the JS prototype (which dropped the first row at each flush
-	// boundary), the Go parser keeps every diff line.
-	got := joinTypes(t, f.sections)
-	want := "ctx,del,add,ctx,ctx,ctx,ctx,ctx,ctx,ctx,ctx,add,collapsed,ctx,del,ctx,add,ctx"
-	if got != want {
-		t.Fatalf("unexpected row sequence:\n got: %s\nwant: %s", got, want)
-	}
-	// The only collapsed bar is the inter-hunk gap.
-	var collapsed []int
-	for _, s := range f.sections {
-		if s.Type == "collapsed" {
-			collapsed = append(collapsed, s.Count)
-		}
-	}
-	if len(collapsed) != 1 || collapsed[0] != 20 {
-		t.Fatalf("unexpected collapsed counts: %v", collapsed)
+	// The file's raw unified-diff section is captured verbatim for the
+	// frontend to parse and render.
+	if f.rawDiff != twoHunkDiff {
+		t.Fatalf("raw section not captured verbatim:\n got: %q\nwant: %q", f.rawDiff, twoHunkDiff)
 	}
 	if f.added != 3 || f.deleted != 2 {
 		t.Fatalf("unexpected counts: added=%d deleted=%d", f.added, f.deleted)
 	}
-	// Spot-check row payloads: the del/add pair shares section 1.
-	del := f.sections[1].Rows[0]
-	if del.OldNo != 2 || del.OldCode != "ctx2" {
-		t.Fatalf("unexpected del row: %+v", del)
-	}
-	add := f.sections[1].Rows[1]
-	if add.NewNo != 2 || add.NewCode != "ctx2 changed" {
-		t.Fatalf("unexpected add row: %+v", add)
-	}
-}
-
-func TestParseDiffContextRunCollapse(t *testing.T) {
-	// 30 context lines inside one hunk: 8 rendered, 8 collapsed, 8 rendered,
-	// 6 collapsed.
-	var b strings.Builder
-	b.WriteString("diff --git a/big.txt b/big.txt\n")
-	b.WriteString("--- a/big.txt\n+++ b/big.txt\n")
-	b.WriteString("@@ -1,30 +1,30 @@\n")
-	for i := 1; i <= 30; i++ {
-		b.WriteString(" line\n")
-	}
-	files := parseDiff(b.String())
-	got := joinTypes(t, files[0].sections)
-	want := "ctx,ctx,ctx,ctx,ctx,ctx,ctx,ctx,collapsed,ctx,ctx,ctx,ctx,ctx,ctx,ctx,ctx,collapsed,ctx,ctx,ctx,ctx,ctx,ctx,ctx,ctx,collapsed,ctx,ctx,ctx,ctx,ctx,ctx"
-	if got != want {
-		t.Fatalf("unexpected run collapse:\n got: %s\nwant: %s", got, want)
-	}
-	// Collapsed bar counts: 8, 8, then the 6-line tail.
-	var collapsed []int
-	for _, s := range files[0].sections {
-		if s.Type == "collapsed" {
-			collapsed = append(collapsed, s.Count)
-		}
-	}
-	if len(collapsed) != 3 || collapsed[0] != 8 || collapsed[1] != 8 || collapsed[2] != 6 {
-		t.Fatalf("unexpected collapsed counts: %v", collapsed)
+	// Hunk metadata survives: two hunks at the documented ranges.
+	if len(f.hunks) != 2 {
+		t.Fatalf("expected 2 hunks, got %d", len(f.hunks))
 	}
 }
 
@@ -133,11 +67,17 @@ func TestParseDiffBinaryAndNoDiff(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("expected 2 files, got %d", len(files))
 	}
-	if !files[0].binary || len(files[0].sections) != 0 {
-		t.Fatalf("binary file should have no sections: %+v", files[0])
+	if !files[0].binary {
+		t.Fatalf("binary flag not detected: %+v", files[0])
 	}
-	if files[1].status != "no-diff" || len(files[1].sections) != 0 {
-		t.Fatalf("expected no-diff status with empty sections, got %+v", files[1])
+	if files[1].status != "no-diff" {
+		t.Fatalf("expected no-diff status, got %+v", files[1])
+	}
+	// Every file section is captured verbatim, binary or not.
+	for i, f := range files {
+		if f.rawDiff == "" {
+			t.Fatalf("file %d raw section not captured", i)
+		}
 	}
 }
 
@@ -233,8 +173,8 @@ func TestBuildFallbackSingleLayer(t *testing.T) {
 	if layer.Title != "All changes" || len(layer.Files) != 1 {
 		t.Fatalf("unexpected fallback layer: %+v", layer)
 	}
-	if layer.Files[0].Sections == nil || len(layer.Files[0].Sections) == 0 {
-		t.Fatalf("fallback layer should carry diff sections")
+	if layer.Files[0].Diff == "" {
+		t.Fatalf("fallback layer should carry the raw file diff")
 	}
 	if stack.OverviewStats.Files.Count != 1 || stack.OverviewStats.Files.Added != "+3" {
 		t.Fatalf("unexpected overview stats: %+v", stack.OverviewStats.Files)
@@ -310,15 +250,15 @@ func TestBuildWithLayersJSON(t *testing.T) {
 		t.Fatalf("unexpected chips: %+v", stack.Summary.Chips)
 	}
 
-	// Layer files served via FullLayer keep their sections.
+	// Layer files served via FullLayer keep their raw diff.
 	full, ok := stack.FullLayer(1)
-	if !ok || len(full.Files[0].Sections) == 0 {
-		t.Fatalf("FullLayer should include sections")
+	if !ok || full.Files[0].Diff == "" {
+		t.Fatalf("FullLayer should include the raw diff")
 	}
-	// Summarized drops sections but keeps metadata.
+	// Summarized drops the diff but keeps metadata.
 	sum := stack.Summarized()
-	if len(sum.Layers[0].Files[0].Sections) != 0 {
-		t.Fatalf("Summarized should drop sections")
+	if sum.Layers[0].Files[0].Diff != "" {
+		t.Fatalf("Summarized should drop the diff")
 	}
 }
 
@@ -377,6 +317,49 @@ func TestLoadFindingsJSONOptional(t *testing.T) {
 	}
 }
 
+func TestLoadSecurityAndReviewPassArtifacts(t *testing.T) {
+	security, err := LoadSecurityJSONReader(`{
+		"security": {"concerns": [{"id": "F1", "title": "t", "detail": "d", "severity": "High", "status": "Observed", "files": ["src/a.ts"], "layerId": 1, "evidence": ["F1"]}],
+			"blast": {"stats": [{"label": "Changed", "count": 1}], "nodes": [], "edges": []}},
+		"diagrams": [{"layerId": 1, "diagrams": [{"title": "Flow", "participants": ["A", "B"], "messages": [{"from": 0, "to": 1, "label": "send"}]}]}]
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(security.Security.Concerns) != 1 || len(security.Diagrams) != 1 {
+		t.Fatalf("unexpected security output: %+v", security)
+	}
+
+	review, err := LoadReviewJSONReader(`{
+		"findings": [{"id": "F1", "severity": "major", "file": "src/a.ts", "line": 2, "title": "t", "detail": "d", "status": "Observed", "labels": [], "layerId": 1}]
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Findings) != 1 {
+		t.Fatalf("unexpected review output: %+v", review)
+	}
+
+	merged := MergeFindings(security, review)
+	if len(merged.Findings) != 1 || len(merged.Security.Concerns) != 1 || len(merged.Diagrams) != 1 {
+		t.Fatalf("merged findings lost a pass section: %+v", merged)
+	}
+	if merged.Security.Blast.Stats == nil || merged.Security.Blast.Nodes == nil || merged.Security.Blast.Edges == nil {
+		t.Fatalf("merged blast sections should be non-nil: %+v", merged.Security.Blast)
+	}
+
+	empty := MergeFindings(nil, nil)
+	if empty.Findings == nil || empty.Diagrams == nil {
+		t.Fatalf("nil merge should yield empty sections: %+v", empty)
+	}
+	if _, err := LoadSecurityJSONReader("not json"); err == nil {
+		t.Fatal("expected error for malformed security JSON")
+	}
+	if _, err := LoadReviewJSONReader("not json"); err == nil {
+		t.Fatal("expected error for malformed review JSON")
+	}
+}
+
 func TestShortTitle(t *testing.T) {
 	if got := shortTitle("short"); got != "short" {
 		t.Fatalf("got %q", got)
@@ -409,5 +392,448 @@ func TestFormatCount(t *testing.T) {
 		if got := formatCount(in); got != want {
 			t.Fatalf("formatCount(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestBlastEnrichmentFillsLayerAndFileLinks(t *testing.T) {
+	raw := "diff --git a/src/a.ts b/src/a.ts\n" +
+		"--- a/src/a.ts\n" +
+		"+++ b/src/a.ts\n" +
+		"@@ -1,2 +1,3 @@\n" +
+		" keep\n" +
+		"-old\n" +
+		"+new\n" +
+		"+extra\n"
+	layers := testLayersJSON(t, `{
+		"layers": [{
+			"id": 2, "title": "Real layer", "description": "Why this matters.",
+			"files": [{"path": "src/a.ts", "status": "modified", "added": 2, "deleted": 1, "summary": "s"}]
+		}],
+		"overview": {"totals": {"files": 1, "added": 2, "removed": 1}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+	findings, err := LoadFindingsJSONReader(`{
+		"findings": [],
+		"security": {"concerns": [], "blast": {
+			"stats": [],
+			"nodes": [
+				{"id": "n2", "kind": "layer", "title": "Real layer", "sub": "api", "lines": 3, "tags": [], "dependents": 1, "security": [], "impact": "", "stack": 0},
+				{"id": "f-a", "kind": "file", "title": "a.ts", "sub": "(fn)", "lines": 3, "impact": "upstream"}
+			],
+			"edges": [{"from": "f-a", "to": "n2", "kind": "", "label": "uses"}]
+		}}
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := Build(raw, layers, findings, RepoMeta{Repo: "demo", Branch: "main"})
+	if len(stack.BlastNodes) != 2 {
+		t.Fatalf("expected 2 blast nodes, got %+v", stack.BlastNodes)
+	}
+	var layerNode, fileNode *BlastNode
+	for i := range stack.BlastNodes {
+		switch stack.BlastNodes[i].ID {
+		case "n2":
+			layerNode = &stack.BlastNodes[i]
+		case "f-a":
+			fileNode = &stack.BlastNodes[i]
+		}
+	}
+	if layerNode == nil || fileNode == nil {
+		t.Fatalf("missing expected nodes: %+v", stack.BlastNodes)
+	}
+	if layerNode.LayerID != 2 || layerNode.Why != "Why this matters." {
+		t.Fatalf("layer node not enriched: %+v", layerNode)
+	}
+	if layerNode.Impact != "changed" || layerNode.Stack != 1 {
+		t.Fatalf("layer defaults missing: %+v", layerNode)
+	}
+	if fileNode.FilePath != "src/a.ts" || fileNode.LayerID != 2 {
+		t.Fatalf("file node path not resolved: %+v", fileNode)
+	}
+	if len(stack.BlastEdges) != 1 || stack.BlastEdges[0].Kind != "changed" {
+		t.Fatalf("edge kind should default to changed: %+v", stack.BlastEdges)
+	}
+}
+
+func TestResolveBlastFilePathAmbiguous(t *testing.T) {
+	paths := []string{"a/x.ts", "b/x.ts"}
+	if got := resolveBlastFilePath("x.ts", paths); got != "" {
+		t.Fatalf("ambiguous basename should stay unresolved, got %q", got)
+	}
+	if got := resolveBlastFilePath("a/x.ts", paths); got != "a/x.ts" {
+		t.Fatalf("exact path should resolve, got %q", got)
+	}
+}
+
+func TestBuildDerivesHunkRanges(t *testing.T) {
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{
+			"id": 1,
+			"title": "Edit a.ts",
+			"description": "Changed a.ts.",
+			"files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]
+		}],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+
+	stack := Build(twoHunkDiff, layersJSON, nil, RepoMeta{Repo: "demo", Branch: "main"})
+	got := stack.Layers[0].Files[0].Hunks
+	want := []HunkRange{{NewStart: 1, NewEnd: 10}, {NewStart: 31, NewEnd: 35}}
+	if len(got) != len(want) {
+		t.Fatalf("expected hunks %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("hunk %d: expected %v, got %v", i, want[i], got[i])
+		}
+	}
+	// Hunks are metadata: they survive Summarized like added/deleted do.
+	if len(stack.Summarized().Layers[0].Files[0].Hunks) != 2 {
+		t.Fatalf("Summarized should keep hunk metadata")
+	}
+}
+
+func TestBuildHunksForBinaryAndDeletionOnly(t *testing.T) {
+	raw := "diff --git a/logo.png b/logo.png\n" +
+		"Binary files a/logo.png and b/logo.png differ\n" +
+		"diff --git a/gone.txt b/gone.txt\n" +
+		"index 111111..222222 100644\n" +
+		"--- a/gone.txt\n" +
+		"+++ b/gone.txt\n" +
+		"@@ -5,2 +5,0 @@\n" +
+		"-deleted one\n" +
+		"-deleted two\n"
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{
+			"id": 1,
+			"title": "Everything",
+			"description": "d",
+			"files": [
+				{"path": "logo.png", "status": "modified", "added": 0, "deleted": 0, "summary": "s"},
+				{"path": "gone.txt", "status": "modified", "added": 0, "deleted": 2, "summary": "s"}
+			]
+		}],
+		"overview": {"totals": {"files": 2, "added": 0, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+
+	stack := Build(raw, layersJSON, nil, RepoMeta{Repo: "demo", Branch: "main"})
+	files := stack.Layers[0].Files
+	if files[0].Hunks != nil {
+		t.Fatalf("binary file should have no hunks, got %v", files[0].Hunks)
+	}
+	// A deletion-only hunk (newCount 0) collapses to the insertion point.
+	want := HunkRange{NewStart: 5, NewEnd: 5}
+	if len(files[1].Hunks) != 1 || files[1].Hunks[0] != want {
+		t.Fatalf("expected deletion-only hunk %v, got %v", want, files[1].Hunks)
+	}
+}
+
+func TestBuildMergesUncoveredIntoModelAdditional(t *testing.T) {
+	// The model emitted its own "Additional changes" layer (the prompt
+	// requires one) but failed to cover extra.ts — Build must merge the
+	// uncovered file into the existing layer, not create a duplicate.
+	layersJSON := testLayersJSON(t, `{
+		"layers": [
+			{"id": 1, "title": "Real feature", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]},
+			{"id": 2, "title": "Additional changes", "description": "Housekeeping.", "files": []}
+		],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+
+	raw := twoHunkDiff + "diff --git a/extra.ts b/extra.ts\nindex 333333..444444 100644\n--- a/extra.ts\n+++ b/extra.ts\n@@ -0,0 +1,1 @@\n+export const x = 1\n"
+	stack := Build(raw, layersJSON, nil, RepoMeta{Repo: "demo", Branch: "main"})
+
+	titled := 0
+	idx := -1
+	for i, l := range stack.Layers {
+		if l.Title == "Additional changes" {
+			titled++
+			idx = i
+		}
+	}
+	if titled != 1 {
+		t.Fatalf("expected exactly 1 'Additional changes' layer, got %d (layers: %v)", titled, stack.Layers)
+	}
+	var paths []string
+	for _, f := range stack.Layers[idx].Files {
+		paths = append(paths, f.Path)
+	}
+	if len(paths) != 1 || paths[0] != "extra.ts" {
+		t.Fatalf("expected uncovered extra.ts merged in, got %v", paths)
+	}
+}
+
+func TestBuildGitIgnoredAlertLayer(t *testing.T) {
+	raw := twoHunkDiff +
+		"diff --git a/.playwright-mcp/page-1.yml b/.playwright-mcp/page-1.yml\nindex 333333..444444 100644\n--- a/.playwright-mcp/page-1.yml\n+++ b/.playwright-mcp/page-1.yml\n@@ -0,0 +1,1 @@\n+snapshot\n" +
+		"diff --git a/debug.log b/debug.log\nindex 555555..666666 100644\n--- a/debug.log\n+++ b/debug.log\n@@ -0,0 +1,1 @@\n+noise\n"
+	layersJSON := testLayersJSON(t, `{
+		"layers": [
+			{"id": 1, "title": "Real feature", "description": "d", "files": [
+				{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"},
+				{"path": ".playwright-mcp/page-1.yml", "status": "added", "added": 1, "deleted": 0, "summary": "s"}
+			]},
+			{"id": 2, "title": "Housekeeping", "description": "d", "files": [{"path": "debug.log", "status": "added", "added": 1, "deleted": 0, "summary": "s"}]}
+		],
+		"overview": {"totals": {"files": 3, "added": 6, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+
+	// .env-like exact match comes from the repo's check-ignore; here a
+	// tracked file that matches an ignore rule is simulated via meta.
+	meta := RepoMeta{Repo: "demo", Branch: "main", Ignored: map[string]bool{"debug.log": true}}
+	stack := Build(raw, layersJSON, nil, meta)
+
+	var alert *Layer
+	var real *Layer
+	for i := range stack.Layers {
+		switch stack.Layers[i].Title {
+		case "Should be git ignored":
+			alert = &stack.Layers[i]
+		case "Real feature":
+			real = &stack.Layers[i]
+		}
+	}
+	if alert == nil {
+		t.Fatalf("expected alert layer, got %+v", stack.Layers)
+	}
+	if real == nil || len(real.Files) != 1 || real.Files[0].Path != "src/a.ts" {
+		t.Fatalf("real layer should keep only src/a.ts, got %+v", real)
+	}
+	if len(alert.Files) != 2 {
+		t.Fatalf("expected 2 alert files, got %+v", alert.Files)
+	}
+	byPath := map[string]File{}
+	for _, f := range alert.Files {
+		byPath[f.Path] = f
+	}
+	p := byPath[".playwright-mcp/page-1.yml"]
+	if !p.MaybeIgnored {
+		t.Fatalf("snapshot file should be a heuristic match: %+v", p)
+	}
+	d := byPath["debug.log"]
+	if d.MaybeIgnored {
+		t.Fatalf("exact gitignore match must not be flagged maybe: %+v", d)
+	}
+	// Real source stays out of the alert layer.
+	if _, ok := byPath["src/a.ts"]; ok {
+		t.Fatal("src/a.ts must not be in the alert layer")
+	}
+}
+
+func TestBuildNoAlertLayerWithoutIgnorableFiles(t *testing.T) {
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{"id": 1, "title": "Real feature", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]}],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+	stack := Build(twoHunkDiff, layersJSON, nil, RepoMeta{Repo: "demo", Branch: "main"})
+	for _, l := range stack.Layers {
+		if l.Title == "Should be git ignored" {
+			t.Fatal("alert layer must not exist when nothing looks ignorable")
+		}
+	}
+}
+
+func TestLoadLayersJSONGitIgnoredOptional(t *testing.T) {
+	with := testLayersJSON(t, `{
+		"layers": [{"id": 1, "title": "T", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]}],
+		"gitignored": [{"path": "src/a.ts", "reason": "generated bundle committed by mistake"}],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+	if len(with.GitIgnored) != 1 || with.GitIgnored[0].Path != "src/a.ts" || with.GitIgnored[0].Reason == "" {
+		t.Fatalf("expected parsed gitignored entry, got %+v", with.GitIgnored)
+	}
+	without := testLayersJSON(t, `{
+		"layers": [{"id": 1, "title": "T", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]}],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+	if len(without.GitIgnored) != 0 {
+		t.Fatalf("absent gitignored must parse as empty, got %+v", without.GitIgnored)
+	}
+}
+
+func TestBuildAiFlaggedGitIgnored(t *testing.T) {
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{"id": 1, "title": "Real feature", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]}],
+		"gitignored": [
+			{"path": "src/a.ts", "reason": "looks like a committed build bundle"},
+			{"path": "ghost/out.js", "reason": "phantom path, present in no layer"}
+		],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+	stack := Build(twoHunkDiff, layersJSON, nil, RepoMeta{Repo: "demo", Branch: "main"})
+
+	var alert *Layer
+	for i := range stack.Layers {
+		switch stack.Layers[i].Title {
+		case "Should be git ignored":
+			alert = &stack.Layers[i]
+		case "Real feature":
+			if len(stack.Layers[i].Files) != 0 {
+				t.Fatalf("AI-flagged file must leave its layer, got %+v", stack.Layers[i].Files)
+			}
+		}
+	}
+	if alert == nil {
+		t.Fatal("expected alert layer from AI flag alone")
+	}
+	if len(alert.Files) != 1 || alert.Files[0].Path != "src/a.ts" {
+		t.Fatalf("expected only src/a.ts in alert, got %+v", alert.Files)
+	}
+	if !alert.Files[0].MaybeIgnored {
+		t.Fatal("AI-only flag is a suggestion, not an exact match: MaybeIgnored must be true")
+	}
+}
+
+func TestSinkCatchAllLayers(t *testing.T) {
+	mk := func(title string) Layer { return Layer{ID: 1, Title: title, Files: []File{{Path: "x"}}} }
+	tests := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{"catch-all first sinks last", []string{"Additional changes", "Real work"}, []string{"Real work", "Additional changes"}},
+		{"gitignored above additional", []string{"Additional changes", "Should be git ignored", "Real work"}, []string{"Real work", "Should be git ignored", "Additional changes"}},
+		{"case and space tolerant", []string{"  additional CHANGES ", "Real work"}, []string{"Real work", "  additional CHANGES "}},
+		{"no catch-alls keeps order", []string{"B work", "A work"}, []string{"B work", "A work"}},
+		{"all changes single layer stays", []string{"All changes"}, []string{"All changes"}},
+		{"empty stays empty", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var in []Layer
+			for _, title := range tt.in {
+				in = append(in, mk(title))
+			}
+			got := sinkCatchAllLayers(in)
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %d layers, want %d", len(got), len(tt.want))
+			}
+			for i, want := range tt.want {
+				if got[i].Title != want {
+					t.Fatalf("position %d: got %q, want %q", i, got[i].Title, want)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildOrdersCatchAllLayersLast(t *testing.T) {
+	// The model puts its catch-all first and a generated file (gitignored)
+	// inside it: Build must still end with gitignored above additional.
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{
+			"id": 1,
+			"title": "Additional changes",
+			"description": "Catch-all.",
+			"files": [
+				{"path": "src/a.ts", "status": "modified", "added": 3, "deleted": 2, "summary": ""},
+				{"path": "gen/bundle.js", "status": "added", "added": 9, "deleted": 0, "summary": ""}
+			]
+		}, {
+			"id": 2,
+			"title": "Real work",
+			"description": "Covers nothing new.",
+			"files": [{"path": "src/a.ts", "status": "modified", "added": 3, "deleted": 2, "summary": ""}]
+		}],
+		"overview": {"totals": {"files": 2, "added": 12, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+	}`)
+
+	raw := twoHunkDiff + "diff --git a/gen/bundle.js b/gen/bundle.js\nnew file mode 100644\n--- /dev/null\n+++ b/gen/bundle.js\n@@ -0,0 +1,9 @@\n+bundle\n"
+	stack := Build(raw, layersJSON, nil, RepoMeta{Repo: "demo", Ignored: map[string]bool{"gen/bundle.js": true}})
+	if len(stack.Layers) != 3 {
+		t.Fatalf("expected 3 layers, got %d", len(stack.Layers))
+	}
+	titles := []string{stack.Layers[0].Title, stack.Layers[1].Title, stack.Layers[2].Title}
+	if titles[0] != "Real work" || titles[1] != "Should be git ignored" || titles[2] != "Additional changes" {
+		t.Fatalf("unexpected order: %v", titles)
+	}
+}
+
+func TestSummarizeWhatChanged(t *testing.T) {
+	mk := func(title string, n int) Layer {
+		l := Layer{Title: title}
+		for i := 0; i < n; i++ {
+			l.Files = append(l.Files, File{Path: "f.go"})
+		}
+		return l
+	}
+	got := summarizeWhatChanged([]Layer{
+		mk("Should be git ignored", 100),
+		mk("Video Finalization and Export", 8),
+		mk("Additional changes", 62),
+		mk("Captions and Transcription Services", 6),
+	}, 359)
+	want := "The change touches video finalization and export and captions and transcription services across 359 files in 4 layers."
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := summarizeWhatChanged([]Layer{mk("All changes", 3)}, 3); got != "Working tree changes across 3 files." {
+		t.Fatalf("catch-all-only fallback wrong: %q", got)
+	}
+}
+
+func TestSummarizeWhyItMatters(t *testing.T) {
+	findings := []Finding{
+		{ID: "R1", Severity: "major", File: "b.ts", Line: 3, Title: "Dropped write loses the update"},
+		{ID: "R2", Severity: "critical", File: "a.ts", Line: 1, Title: "Bearer links lose expiry on rotation"},
+		{ID: "R3", Severity: "minor", File: "c.ts", Line: 9, Title: "Typo"},
+	}
+	concerns := []ConcernIn{
+		{ID: "S1", Severity: "High", Title: "Presigned URLs in committed logs"},
+		{ID: "S2", Severity: "Low", Title: "Weak cipher"},
+	}
+	got := summarizeWhyItMatters(findings, concerns)
+	want := "Review flagged 1 critical, 1 major findings: Bearer links lose expiry on rotation; Dropped write loses the update; plus 1 security concern: Presigned URLs in committed logs."
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := summarizeWhyItMatters(nil, nil); got != "The security and review passes have not reported yet — impact assessment lands with their findings." {
+		t.Fatalf("empty state wrong: %q", got)
+	}
+	minor := []Finding{{ID: "R9", Severity: "minor", File: "x.ts", Title: "Nit"}}
+	if got := summarizeWhyItMatters(minor, nil); got != "No critical or major findings; 1 minor notes worth a look." {
+		t.Fatalf("minor-only wrong: %q", got)
+	}
+}
+
+func TestBuildPrefersModelSummaryAndDefaultsRisk(t *testing.T) {
+	layersJSON := testLayersJSON(t, `{
+		"layers": [{
+			"id": 1,
+			"title": "L",
+			"description": "d",
+			"files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s",
+				"hunkSummaries": [{"start": 2, "end": 3, "severity": "high", "text": "Adds y."}]}]
+		}],
+		"overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "Adds y and z.", "whyItMatters": "", "risk": ""}}
+	}`)
+	stack := Build(twoHunkDiff, layersJSON, &FindingsJSON{}, RepoMeta{Repo: "demo", Branch: "main"})
+	// The model's domain-language summary wins over the title enumeration,
+	// closed with the review scope so counts are never lost.
+	if stack.Summary.WhatChanged != "Adds y and z. Across 1 file in 1 layer." {
+		t.Fatalf("unexpected whatChanged: %q", stack.Summary.WhatChanged)
+	}
+	// An empty artifact risk must default, never render an empty chip.
+	for _, c := range stack.Summary.Chips {
+		if strings.TrimSpace(c.Label) == "" {
+			t.Fatalf("empty chip rendered: %+v", stack.Summary.Chips)
+		}
+	}
+	// Hunk summaries ride the file into the view model.
+	got := stack.Layers[0].Files[0].HunkSummaries
+	if len(got) != 1 || got[0].Start != 2 || got[0].End != 3 || got[0].Severity != "high" || got[0].Text != "Adds y." {
+		t.Fatalf("hunk summaries missing from file: %+v", got)
+	}
+}
+
+func TestSummarizeWhyItMattersConcernsWithoutFindings(t *testing.T) {
+	concerns := []ConcernIn{
+		{ID: "S1", Severity: "High", Title: "Presigned URLs in logs"},
+		{ID: "S2", Severity: "Critical", Title: "Bearer token in snapshot"},
+	}
+	got := summarizeWhyItMatters(nil, concerns)
+	want := "No critical or major review findings; plus 2 security concerns: Presigned URLs in logs; Bearer token in snapshot."
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

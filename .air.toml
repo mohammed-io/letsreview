@@ -1,0 +1,23 @@
+# Air live-reload for the Go backend (`make go-watch REPO=<repo>`).
+# Rebuilds + restarts the server on any .go change. The repo path and extra
+# flags come from make as binary args (air forwards everything after `--`).
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/letsreview ."
+entrypoint = ["./tmp/letsreview"]
+# The web UI is served by `npm run dev` in development, so frontend churn
+# must not restart Go; the embedded dist/ is only used for `go build`
+# releases. tmp/ holds the air-built binary itself.
+exclude_dir = ["tmp", "internal/server/web", "agent-work", "coderabit-change-stack-ui-clone", "docs", ".git"]
+include_ext = ["go"]
+delay = 1000
+stop_on_error = false
+
+[log]
+time = true
+main_only = false
+
+[misc]
+clean_on_exit = true

@@ -29,6 +29,8 @@ func (r *scriptedRunner) Run(ctx context.Context, prompt string) (string, error)
 	switch {
 	case strings.Contains(prompt, "coherent product capabilities"):
 		return cannedLayers, nil
+	case strings.Contains(prompt, "writes prose only"):
+		return cannedDescribe, nil
 	case strings.Contains(prompt, "attacker-controlled inputs"):
 		r.securityCalls++
 		if r.securityCalls <= r.failSecurityN {
@@ -48,7 +50,7 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 		RepoPath: repo,
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
-			PassLayers: runner, PassSecurity: runner, PassReview: runner,
+			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
 		},
 	}
 	ctx := context.Background()
@@ -106,7 +108,7 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 	fresh := &scriptedRunner{}
 	opts2 := opts
 	opts2.Exec = map[PassName]AgentRunner{
-		PassLayers: fresh, PassSecurity: fresh, PassReview: fresh,
+		PassLayers: fresh, PassDescribe: fresh, PassSecurity: fresh, PassReview: fresh,
 	}
 	p2 := NewPipeline(opts2)
 	if _, err := p2.Run(ctx); err != nil {
@@ -130,7 +132,7 @@ func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 		RepoPath: repo,
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
-			PassLayers: runner, PassSecurity: runner, PassReview: runner,
+			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
 		},
 	}
 	ctx := context.Background()
@@ -147,7 +149,7 @@ func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 	// snapshot, corrupted latest on disk → fresh run, not unknown bytes.
 	fresh := &scriptedRunner{}
 	opts.Exec = map[PassName]AgentRunner{
-		PassLayers: fresh, PassSecurity: fresh, PassReview: fresh,
+		PassLayers: fresh, PassDescribe: fresh, PassSecurity: fresh, PassReview: fresh,
 	}
 	p2 := NewPipeline(opts)
 	if _, err := p2.Retry(ctx, ""); err != nil {
@@ -187,4 +189,118 @@ func execCommand(dir string, args ...string) (string, error) {
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// gitRepoWithLargeChange is gitRepoWithChanges with a changed file that
+// blows past the model-facing diff budget, so bounding elides the staged
+// view while the manifest stays built from the full raw diff.
+func gitRepoWithLargeChange(t *testing.T) string {
+	t.Helper()
+	repo := gitRepoWithChanges(t)
+	big := strings.Repeat("content line for budget testing\n", 20000) // ~660 KiB > maxDiffBytes
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+// TestRetryPersistsRawDiffForLargeDiffs pins the provenance contract for
+// bounded runs: the identity hash is HashDiff of the FULL raw diff, so the
+// persisted snapshot bytes must be that raw diff — never the bounded
+// model-facing view, or every retry of a large diff fails verification.
+func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
+	repo := gitRepoWithLargeChange(t)
+	outDir := t.TempDir()
+	runner := &scriptedRunner{failSecurityN: 1}
+	opts := Options{
+		RepoPath: repo,
+		OutDir:   outDir,
+		Exec: map[PassName]AgentRunner{
+			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+		},
+	}
+	ctx := context.Background()
+
+	p := NewPipeline(opts)
+	if _, err := p.Run(ctx); err == nil {
+		t.Fatal("expected run to fail at the security pass")
+	}
+	snapA := p.Snapshot()
+	persisted := filepath.Join(runsRoot(outDir), snapA.RunID, "review.diff")
+	rawPersisted, err := os.ReadFile(persisted)
+	if err != nil {
+		t.Fatalf("snapshot diff not persisted: %v", err)
+	}
+	if got := HashDiff(string(rawPersisted)); got != snapA.DiffHash {
+		t.Fatalf("persisted snapshot bytes must hash to the run identity: want %s, got %s", snapA.DiffHash, got)
+	}
+
+	// The working tree moves on; the retry must still complete against the
+	// snapshot's exact bytes.
+	f, err := os.OpenFile(filepath.Join(repo, "new.txt"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("gamma\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Retry(ctx, ""); err != nil {
+		t.Fatalf("retry should complete against snapshot A: %v", err)
+	}
+	if snap := p.Snapshot(); snap.RunID != snapA.RunID || snap.DiffHash != snapA.DiffHash {
+		t.Fatalf("retry changed identity: %+v vs %+v", snap, snapA)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "findings-output.json")); err != nil {
+		t.Fatalf("merged findings missing after retry: %v", err)
+	}
+}
+
+// TestRetryBlockedKeepsFailedStateVisible pins the retry failure order: a
+// retry that cannot launch (corrupt snapshot, staging failure) fails before
+// the per-pass reset, so the previous terminal state — with its error and
+// Retry action — stays visible. Resetting first strands the passes in a
+// dead "pending" that shows no error and offers no way forward.
+func TestRetryBlockedKeepsFailedStateVisible(t *testing.T) {
+	repo := gitRepoWithChanges(t)
+	outDir := t.TempDir()
+	runner := &scriptedRunner{failSecurityN: 1}
+	opts := Options{
+		RepoPath: repo,
+		OutDir:   outDir,
+		Exec: map[PassName]AgentRunner{
+			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+		},
+	}
+	ctx := context.Background()
+
+	p := NewPipeline(opts)
+	if _, err := p.Run(ctx); err == nil {
+		t.Fatal("expected failure")
+	}
+	before := p.Snapshot()
+	if before.Overall != PassFailed {
+		t.Fatalf("setup: expected failed overall, got %s", before.Overall)
+	}
+
+	// Corrupt the persisted diff so the live pipeline's retry cannot verify
+	// its snapshot.
+	if err := os.WriteFile(filepath.Join(runsRoot(outDir), before.RunID, "review.diff"), []byte("tampered bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Retry(ctx, ""); err == nil {
+		t.Fatal("retry of a corrupted snapshot must fail")
+	}
+	after := p.Snapshot()
+	if after.Overall != PassFailed {
+		t.Fatalf("blocked retry must keep the failed state visible, got %s", after.Overall)
+	}
+	for _, pass := range after.Passes {
+		if pass.Status == PassPending {
+			t.Fatalf("pass %s stranded in pending by a blocked retry", pass.Name)
+		}
+	}
 }

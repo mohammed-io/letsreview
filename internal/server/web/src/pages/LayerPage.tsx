@@ -13,10 +13,11 @@ import {
   IconX,
 } from "../ui/icons";
 import { IconBtn } from "../ui/kit";
+import { PreviousRunNotice } from "../components/PipelineStatus";
 import { DiagramsView } from "./layer/DiagramsView";
 import { FilesView } from "./layer/DiffViewer";
 import { FilePager } from "./layer/FilePager";
-import { Minimap } from "./layer/Minimap";
+import SummariesRail from "./layer/SummariesRail";
 
 // ---------- segmented Files/Diagrams toggle ----------
 
@@ -106,14 +107,16 @@ export default function LayerPage({ layerId }: { layerId: number }) {
         name: "layer",
         layerId,
         view: v === "diagrams" ? "diagrams" : undefined,
+        projectID: route.projectID,
       }),
     );
   };
 
-  const gotoFile = (i: number) => navigate(routeToHash({ name: "layer", layerId, fileIndex: i }));
+  const gotoFile = (i: number) =>
+    navigate(routeToHash({ name: "layer", layerId, fileIndex: i, projectID: route.projectID }));
 
   return (
-    <div className="relative flex h-full min-w-0 flex-1 flex-col bg-[#0d0d0f]">
+    <div className="relative flex h-full min-w-0 flex-1 flex-row bg-[#0d0d0f]">
       <div ref={scrollRef} className="cs-content-plane min-w-0 flex-1 overflow-y-auto">
         {/* header — scrolls away with the content */}
         <div className="px-6 pb-3 pt-5">
@@ -121,6 +124,13 @@ export default function LayerPage({ layerId }: { layerId: number }) {
           <p className="mt-2 max-w-[900px] text-[15px] leading-relaxed text-txt-mid">
             {layer.description}
           </p>
+          <div
+            className="mt-1.5 font-mono text-xs"
+            title="Lines added / removed across this layer's files"
+          >
+            <span className="text-[#7ee2a8]">+{layer.additions}</span>{" "}
+            <span className="text-[#f1998f]">−{layer.deletions}</span>
+          </div>
         </div>
 
         {/* sticky toolbar */}
@@ -148,11 +158,13 @@ export default function LayerPage({ layerId }: { layerId: number }) {
         {view === "diagrams" ? (
           <DiagramsView diagrams={layer.diagrams} />
         ) : (
-          <FilesView layer={layer} fileIndex={fileIndex} />
+          <>
+            <PreviousRunNotice passName="layers" what="layers" />
+            <FilesView layer={layer} fileIndex={fileIndex} />
+          </>
         )}
       </div>
-
-      <Minimap key={layer.id} layer={layer} scrollRef={scrollRef} />
+      {view === "files" ? <SummariesRail files={layer.files} /> : null}
     </div>
   );
 }

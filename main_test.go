@@ -383,3 +383,68 @@ func TestRunCommentsPrintsSessionAndStates(t *testing.T) {
 		t.Fatalf("unexpected json payload: %s", out.String())
 	}
 }
+
+func TestClearReviewCache(t *testing.T) {
+	mkLayout := func(t *testing.T) (string, string, string) {
+		t.Helper()
+		outDir := filepath.Join(t.TempDir(), "artifacts")
+		stateDir := filepath.Join(t.TempDir(), ".git", "letsreview")
+		if err := os.MkdirAll(filepath.Join(outDir, "runs", "abc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(stateDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{
+			filepath.Join(outDir, "layers-output.json"),
+			filepath.Join(outDir, "runs", "abc", "review.diff"),
+		} {
+			if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		statePath := filepath.Join(stateDir, "state.json")
+		if err := os.WriteFile(statePath, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		keep := filepath.Join(t.TempDir(), "keep.json")
+		if err := os.WriteFile(keep, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return outDir, statePath, keep
+	}
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil
+	}
+
+	t.Run("removes artifacts and state", func(t *testing.T) {
+		outDir, statePath, keep := mkLayout(t)
+		if err := clearReviewCache(outDir, statePath); err != nil {
+			t.Fatal(err)
+		}
+		if exists(outDir) || exists(statePath) {
+			t.Fatal("cached artifacts and state must be gone")
+		}
+		if !exists(keep) {
+			t.Fatal("files outside the cache paths must be kept")
+		}
+	})
+
+	t.Run("missing paths are fine", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "nope")
+		if err := clearReviewCache(missing, "", missing); err != nil {
+			t.Fatalf("missing cache paths must not error: %v", err)
+		}
+	})
+
+	t.Run("idempotent", func(t *testing.T) {
+		outDir, statePath, _ := mkLayout(t)
+		if err := clearReviewCache(outDir, statePath); err != nil {
+			t.Fatal(err)
+		}
+		if err := clearReviewCache(outDir, statePath); err != nil {
+			t.Fatalf("second clear must not error: %v", err)
+		}
+	})
+}

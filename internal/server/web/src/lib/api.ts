@@ -1,15 +1,16 @@
-import { useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { Stack } from "../types";
-import { setDefaultProjectID } from "../types";
-import { invalidateLayers } from "./layer-api";
+import { projectsHash } from "../types";
+import { navigate } from "../router";
+import { keys, queryClient, useProjectID } from "./query";
 
 /**
- * Stack data without useEffect: the first consumer kicks a fetch of the
- * project's change-stack overview; every consumer re-renders via the external
- * store when it lands. A 2s revision poll (same cadence as the old live-diff
- * UI) reloads the stack and invalidates per-layer caches when the working
- * tree changes. If the API is unreachable (static preview), we fall back to
- * the bundled demo stack in public/demo.json so pages still render.
+ * Change-stack data via TanStack Query. The overview is cached by project;
+ * a lightweight revision query polls every 2s and invalidates the stack
+ * (plus per-layer/file caches) only when the revision actually changes —
+ * so a full-page refresh loads once instead of flashing through a forced
+ * reload. If the API is unreachable (static preview), the query falls back
+ * to the bundled demo stack in public/demo.json.
  */
 
 export type StackEntry =
@@ -19,27 +20,7 @@ export type StackEntry =
 
 export type ApiMode = "pending" | "server" | "demo";
 
-interface State {
-  entry: StackEntry;
-  mode: ApiMode;
-  revision: string | null;
-}
-
-let state: State = { entry: { status: "loading" }, mode: "pending", revision: null };
-const listeners = new Set<() => void>();
-
-function emit() {
-  for (const l of listeners) l();
-}
-
-function patch(next: Partial<State>) {
-  state = { ...state, ...next };
-  emit();
-}
-
 // ---------- project resolution ----------
-
-let projectIDPromise: Promise<string | null> | null = null;
 
 /** Project ID embedded in the current hash route, if any. */
 export function projectIDFromHash(): string | null {
@@ -48,33 +29,34 @@ export function projectIDFromHash(): string | null {
 }
 
 /**
- * The project this browser reviews, in priority order: the hash route's
- * project ID (shareable URLs), the ?project= query param the CLI prints, and
- * finally the server's default project. Null means no server — demo mode.
+ * The project this browser reviews: the hash route's project ID, or null.
+ * There is no default project — a null answer means "no project selected"
+ * (the projects list) or static demo preview. Hash-only by design: query
+ * params and server defaults were how the wrong-project bug happened.
  */
 export function getProjectID(): Promise<string | null> {
-  const fromHash = projectIDFromHash();
-  if (fromHash) return Promise.resolve(fromHash);
-  if (!projectIDPromise) {
-    projectIDPromise = (async () => {
+  return Promise.resolve(projectIDFromHash());
+}
+
+let serverProbe: Promise<boolean> | null = null;
+
+/**
+ * Whether a letsreview server answers at all. Only used to decide between
+ * the projects list (server, no project in the URL) and the bundled demo
+ * preview (no server).
+ */
+export function probeServer(): Promise<boolean> {
+  if (!serverProbe) {
+    serverProbe = (async () => {
       try {
-        const fromQuery = new URLSearchParams(window.location.search).get("project");
-        if (fromQuery) {
-          setDefaultProjectID(fromQuery);
-          return fromQuery;
-        }
         const res = await fetch("/api/health");
-        if (!res.ok) throw new Error(String(res.status));
-        const json = (await res.json()) as { projectID?: string };
-        const id = json.projectID ?? null;
-        if (id) setDefaultProjectID(id);
-        return id;
+        return res.ok;
       } catch {
-        return null;
+        return false;
       }
     })();
   }
-  return projectIDPromise;
+  return serverProbe;
 }
 
 // ---------- fetching ----------
@@ -87,106 +69,116 @@ async function fetchDemo(): Promise<Stack> {
 
 async function fetchStack(projectID: string): Promise<Stack> {
   const res = await fetch(`/api/projects/${projectID}/change-stack/overview`);
+  if (res.status === 404) {
+    // The project was closed or expired under us — back to the list.
+    navigate(projectsHash());
+  }
   if (!res.ok) throw new Error(`overview: ${res.status}`);
   return (await res.json()) as Stack;
 }
 
-async function load() {
-  patch({ entry: state.entry.status === "ready" ? state.entry : { status: "loading" } });
-  const projectID = await getProjectID();
-  if (projectID) {
-    try {
-      const stack = await fetchStack(projectID);
-      patch({ entry: { status: "ready", stack, source: "server" }, mode: "server" });
-      return;
-    } catch {
-      // fall through to demo
-    }
-  }
-  try {
-    const stack = await fetchDemo();
-    patch({ entry: { status: "ready", stack, source: "demo" }, mode: "demo" });
-  } catch {
-    patch({ entry: { status: "error" }, mode: projectID ? "server" : "demo" });
-  }
+async function fetchRevision(projectID: string): Promise<string | null> {
+  const res = await fetch(`/api/projects/${projectID}/change-stack/revision`);
+  if (!res.ok) throw new Error(`revision: ${res.status}`);
+  const json = (await res.json()) as { revision?: string };
+  return json.revision ?? null;
 }
 
-// Kick the first load at module import — before any consumer renders, and it
-// is idempotent (in-flight guard below).
-let loadStarted = false;
-function ensureLoad() {
-  if (loadStarted) return;
-  loadStarted = true;
-  void load();
-}
-ensureLoad();
-
-// ---------- revision polling ----------
-
-const POLL_MS = 2000;
-let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-function startPolling() {
-  if (pollTimer) return;
-  pollTimer = setInterval(() => {
-    if (state.mode !== "server") return;
-    void (async () => {
-      try {
-        const projectID = await getProjectID();
-        if (!projectID) return;
-        const res = await fetch(`/api/projects/${projectID}/change-stack/revision`);
-        if (!res.ok) return;
-        const json = (await res.json()) as { revision?: string };
-        if (json.revision && json.revision !== state.revision) {
-          const previous = state.revision;
-          patch({ revision: json.revision });
-          if (previous !== null) {
-            // Only force a reload once a baseline revision exists; the very
-            // first poll just records it.
-            invalidateLayers();
-            await load();
-          }
-        }
-      } catch {
-        // server temporarily unreachable — keep the current stack
+/**
+ * Revision poll (2s, same cadence as the old live-diff UI). Compares against
+ * the previously seen revision and invalidates the stack + per-layer/file
+ * caches only on a real change — never on first load, so mounting never
+ * flashes through a forced reload.
+ */
+function useRevisionSync(projectID: string | null, watching: boolean) {
+  useQuery({
+    queryKey: projectID ? keys.revision(projectID) : ["revision", "none"],
+    enabled: !!projectID && watching,
+    refetchInterval: 2000,
+    // Revisions are cheap markers, not display data — keep polling even
+    // when the tab regains focus mid-review.
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      const revision = await fetchRevision(projectID!);
+      const prev = queryClient.getQueryData<string | null>(
+        keys.revision(projectID!),
+      );
+      if (prev != null && revision != null && prev !== revision) {
+        // The working tree (or pipeline outputs) moved: drop everything
+        // derived from the old revision; active queries refetch once.
+        void queryClient.invalidateQueries({
+          queryKey: keys.stack(projectID!),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["layer", projectID!],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: keys.files(projectID!),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["file", projectID!],
+        });
       }
-    })();
-  }, POLL_MS);
+      return revision;
+    },
+  });
 }
 
-// ---------- store hook ----------
+// ---------- hooks ----------
 
 export function useStack(): StackEntry {
-  ensureLoad();
-  startPolling();
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
+  const projectID = useProjectID();
+  const query = useQuery({
+    // No project in the URL: the demo key serves static preview; with a
+    // server running, App redirects to the projects list instead.
+    queryKey: projectID ? keys.stack(projectID) : (["stack", "demo"] as const),
+    // The overview is big; the revision poll owns freshness. Keep it
+    // cached while mounted so tab switches don't refetch the world.
+    staleTime: Infinity,
+    queryFn: async (): Promise<{
+      stack: Stack;
+      source: "server" | "demo";
+    }> => {
+      if (projectID) {
+        try {
+          return { stack: await fetchStack(projectID), source: "server" };
+        } catch {
+          // Server unreachable — static/demo preview.
+          return { stack: await fetchDemo(), source: "demo" };
+        }
+      }
+      if (await probeServer()) throw new Error("no project selected");
+      return { stack: await fetchDemo(), source: "demo" };
     },
-    () => state,
-    () => state,
-  ).entry;
+  });
+  // Watch for working-tree changes only once a live server stack is shown;
+  // demo preview has no revision endpoint to poll.
+  useRevisionSync(
+    projectID,
+    query.data?.source === "server" && !query.isError,
+  );
+  if (query.isPending) return { status: "loading" };
+  if (query.isError) return { status: "error" };
+  return {
+    status: "ready",
+    stack: query.data.stack,
+    source: query.data.source,
+  };
 }
 
 /** "server" once the API answered, "demo" in static preview. */
 export function useApiMode(): ApiMode {
-  ensureLoad();
-  return useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => state.mode,
-    () => state.mode,
-  );
+  const entry = useStack();
+  if (entry.status === "ready") return entry.source;
+  return entry.status === "loading" ? "pending" : "demo";
 }
 
 /** Force a stack reload (e.g. after submitting a review). */
 export function refreshStack() {
-  void load();
+  const projectID = projectIDFromHash();
+  if (projectID) {
+    void queryClient.invalidateQueries({
+      queryKey: keys.stack(projectID),
+    });
+  }
 }

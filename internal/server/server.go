@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
+	"github.com/mohammed-io/letsreview/internal/layergen"
 )
 
 // The committed placeholder keeps the server bootable before the first
@@ -37,11 +38,24 @@ var distFS embed.FS
 //go:embed all:web/public
 var publicFS embed.FS
 
+// Stale-project reaper defaults: CLI processes heartbeat every 10s, so a
+// project is dead after ~4 missed beats; sweep often enough that the UI's
+// 2s polling never shows a dead project for long.
+const (
+	defaultStaleAfter    = 45 * time.Second
+	defaultSweepInterval = 15 * time.Second
+)
+
 type Server struct {
-	defaultProjectID string
-	mux              *http.ServeMux
-	store            *Store
-	static           fs.FS
+	mux    *http.ServeMux
+	store  *Store
+	static fs.FS
+	// staleAfter is how long a project survives without a heartbeat; the
+	// reaper sweeps every sweepInterval. Both are fields so tests can
+	// tighten them.
+	staleAfter    time.Duration
+	sweepInterval time.Duration
+	reaperOnce    sync.Once
 
 	// change-stack config + revision-keyed build cache
 	layersJSONPath   string
@@ -50,6 +64,13 @@ type Server struct {
 	stackMu          sync.Mutex
 	stackBuildMu     sync.Mutex
 	stackCache       map[string]*stackCacheEntry
+	// pipelineGenOpts templates on-demand pipeline runs (per-pass
+	// harness/model); pipelines tracks one live pipeline per project and
+	// pipelineArtifacts its latest generated artifact paths.
+	pipelineGenOpts   layergen.Options
+	pipelineMu        sync.Mutex
+	pipelines         map[string]*layergen.Pipeline
+	pipelineArtifacts map[string]layergen.Result
 	// reviewSinks receive submitted reviews (local store is implicit; see
 	// ReviewSink).
 	reviewSinks []ReviewSink
@@ -65,11 +86,14 @@ type Store struct {
 }
 
 type Project struct {
-	ID              string                          `json:"id"`
-	RepoPath        string                          `json:"repoPath"`
-	Repo            string                          `json:"repo"`
-	CreatedAt       time.Time                       `json:"createdAt"`
-	LastPing        time.Time                       `json:"lastPing"`
+	ID        string    `json:"id"`
+	RepoPath  string    `json:"repoPath"`
+	Repo      string    `json:"repo"`
+	CreatedAt time.Time `json:"createdAt"`
+	LastPing  time.Time `json:"lastPing"`
+	// Pinned projects never expire from the stale reaper (MCP-owned
+	// projects have no CLI process heartbeating them).
+	Pinned          bool                            `json:"pinned"`
 	Sessions        map[string]Session              `json:"-"`
 	Feedback        map[string][]Feedback           `json:"-"`
 	Explanations    map[string][]Explanation        `json:"-"`
@@ -118,6 +142,47 @@ type AgentComment struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 	Resolved   bool       `json:"resolved"`
 	ResolvedAt *time.Time `json:"resolvedAt,omitempty"`
+}
+
+// ReviewRecord is one submitted review, persisted per project under
+// <repo>/.git/letsreview/reviews.json so history survives restarts.
+type ReviewRecord struct {
+	ID           string         `json:"id"`
+	SessionID    string         `json:"sessionId"`
+	SubmittedAt  time.Time      `json:"submittedAt"`
+	DiffHash     string         `json:"diffHash,omitempty"`
+	BaseRef      string         `json:"baseRef,omitempty"`
+	Branch       string         `json:"branch,omitempty"`
+	CommentCount int            `json:"commentCount"`
+	Comments     []AgentComment `json:"comments"`
+}
+
+func reviewsPath(repoPath string) string {
+	return filepath.Join(repoPath, ".git", "letsreview", "reviews.json")
+}
+
+// appendReviewRecord appends one submitted review to the project's on-disk
+// history, writing atomically (tmp + rename). Best-effort: history must not
+// fail the submit itself.
+func appendReviewRecord(repoPath string, rec ReviewRecord) {
+	path := reviewsPath(repoPath)
+	var list []ReviewRecord
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &list)
+	}
+	list = append(list, rec)
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
 }
 
 type Explanation struct {
@@ -255,14 +320,44 @@ func (s *Store) removeWaiter(sessionID string, ch chan ReviewEvent) {
 	}
 }
 
+// RegisterProject adds an in-process (MCP-owned) project. MCP projects have
+// no CLI heartbeating them, so they are pinned: the stale reaper never
+// expires them.
 func (s *Store) RegisterProject(project Project) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.Projects[project.ID]; ok {
 		existing.LastPing = time.Now().UTC()
+		existing.Pinned = true
 	} else {
+		project.Pinned = true
 		s.Projects[project.ID] = &project
 	}
+}
+
+// ListProjects returns all registered projects, oldest first.
+func (s *Store) ListProjects() []Project {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list := make([]Project, 0, len(s.Projects))
+	for _, p := range s.Projects {
+		list = append(list, *p)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
+	return list
+}
+
+// RemoveProject drops a project and all its in-memory review state.
+// On-disk review history in the repo is untouched. Reports whether the
+// project existed.
+func (s *Store) RemoveProject(projectID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.Projects[projectID]; !ok {
+		return false
+	}
+	delete(s.Projects, projectID)
+	return true
 }
 
 func (s *Store) AddExplanation(projectID string, sessionID string, explanation Explanation) {
@@ -341,11 +436,14 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 	store := NewStore()
 	store.Projects[project.ID] = &project
 	server := &Server{
-		defaultProjectID: project.ID,
-		mux:              http.NewServeMux(),
-		store:            store,
-		static:           static,
-		stackCache:       map[string]*stackCacheEntry{},
+		mux:               http.NewServeMux(),
+		store:             store,
+		static:            static,
+		staleAfter:        defaultStaleAfter,
+		sweepInterval:     defaultSweepInterval,
+		stackCache:        map[string]*stackCacheEntry{},
+		pipelines:         map[string]*layergen.Pipeline{},
+		pipelineArtifacts: map[string]layergen.Result{},
 	}
 	for _, opt := range opts {
 		opt(server)
@@ -355,13 +453,7 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 }
 
 func NewWithStore(store *Store, static fs.FS) *Server {
-	s := &Server{mux: http.NewServeMux(), store: store, static: static, stackCache: map[string]*stackCacheEntry{}}
-	if len(store.Projects) > 0 {
-		for id := range store.Projects {
-			s.defaultProjectID = id
-			break
-		}
-	}
+	s := &Server{mux: http.NewServeMux(), store: store, static: static, staleAfter: defaultStaleAfter, sweepInterval: defaultSweepInterval, stackCache: map[string]*stackCacheEntry{}, pipelines: map[string]*layergen.Pipeline{}, pipelineArtifacts: map[string]layergen.Result{}}
 	s.routes()
 	return s
 }
@@ -371,6 +463,7 @@ func (s *Server) Store() *Store {
 }
 
 func (s *Server) Serve(listener net.Listener) error {
+	s.startReaper()
 	srv := &http.Server{Handler: s.mux}
 	errCh := make(chan error, 1)
 	go func() {
@@ -384,6 +477,7 @@ func (s *Server) Serve(listener net.Listener) error {
 }
 
 func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) error {
+	s.startReaper()
 	srv := &http.Server{Handler: s.mux}
 	errCh := make(chan error, 1)
 	go func() {
@@ -410,7 +504,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.health)
+	s.mux.HandleFunc("GET /api/projects", s.listProjects)
 	s.mux.HandleFunc("POST /api/projects", s.registerProject)
+	s.mux.HandleFunc("DELETE /api/projects/{projectID}", s.removeProject)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/heartbeat", s.heartbeatProject)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/live", s.projectLiveDiff)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions", s.projectListSessions)
@@ -427,30 +523,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/explanations", s.projectListExplanations)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/explanation-requests", s.projectListExplanationRequests)
 
-	s.mux.HandleFunc("GET /api/live", s.liveDiff)
-	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
-	s.mux.HandleFunc("POST /api/sessions", s.createSession)
-	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
-	s.mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
-	s.mux.HandleFunc("POST /api/sessions/{id}/explain", s.explain)
-	s.mux.HandleFunc("POST /api/sessions/{id}/feedback", s.addFeedback)
-	s.mux.HandleFunc("DELETE /api/sessions/{id}/feedback/{feedbackID}", s.deleteFeedback)
-	s.mux.HandleFunc("PATCH /api/sessions/{id}/feedback/{feedbackID}/resolve", s.resolveFeedback)
-	s.mux.HandleFunc("GET /api/sessions/{id}/agent-payload", s.agentPayload)
-	s.mux.HandleFunc("POST /api/sessions/{id}/submit-review", s.submitReview)
-	s.mux.HandleFunc("POST /api/sessions/{id}/explanations", s.addExplanation)
-	s.mux.HandleFunc("GET /api/sessions/{id}/explanations", s.listExplanations)
-	s.mux.HandleFunc("GET /api/sessions/{id}/explanation-requests", s.listExplanationRequests)
-
-	// Change-stack view model for the web UI (default + project-scoped).
-	s.mux.HandleFunc("GET /api/change-stack/overview", s.stackOverview)
-	s.mux.HandleFunc("GET /api/change-stack/revision", s.stackRevision)
-	s.mux.HandleFunc("GET /api/change-stack/layers/{id}", s.stackLayer)
-	s.mux.HandleFunc("GET /api/change-stack/blast", s.stackBlast)
+	// Change-stack view model for the web UI (project-scoped).
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/overview", s.projectStackOverview)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/revision", s.projectStackRevision)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/layers/{id}", s.projectStackLayer)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/blast", s.projectStackBlast)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/files", s.projectStackFiles)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/files/{path...}", s.projectStackFile)
+	s.mux.HandleFunc("POST /api/projects/{projectID}/apply-suggestion", s.projectApplySuggestion)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/reviews", s.projectListReviews)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline", s.projectPipeline)
+	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/retry", s.projectPipelineRetry)
 
 	// The offline demo stack ships in the binary so the UI can preview
 	// without a built bundle; the SPA is served from the embedded dist build.
@@ -494,6 +577,13 @@ func mustSub(fsys embed.FS, dir string) fs.FS {
 // binary always boots.
 func (s *Server) spaHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Unmatched /api/ paths are API misses (unknown project, bad URL) —
+		// never boot the SPA at an API path, or every hash navigation after
+		// that lives under /api/… and the URL grows a stale project ID.
+		if strings.HasPrefix(path.Clean("/"+r.URL.Path), "/api/") {
+			writeError(w, http.StatusNotFound, errors.New("not found"))
+			return
+		}
 		// WEB_UI_ROOT keeps its legacy meaning: serve this static root verbatim.
 		if os.Getenv("WEB_UI_ROOT") != "" {
 			static, err := webStaticFS()
@@ -543,8 +633,7 @@ func (s *Server) spaHandler() http.Handler {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	project, _ := s.project(s.defaultProjectID)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "repoPath": project.RepoPath, "projectID": project.ID})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) registerProject(w http.ResponseWriter, r *http.Request) {
@@ -589,8 +678,56 @@ func (s *Server) heartbeatProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) liveDiff(w http.ResponseWriter, r *http.Request) {
-	s.liveDiffFor(w, r, s.defaultProjectID)
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.ListProjects())
+}
+
+// removeProject deregisters a project: the UI's "close". In-memory
+// sessions/comments/explanations are dropped; the repo's on-disk review
+// history survives. The owning CLI process (if any) exits on its next
+// heartbeat 404.
+func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if !s.store.RemoveProject(projectID) {
+		writeError(w, http.StatusNotFound, errors.New("project not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// pruneStale removes unpinned projects whose last heartbeat is older than
+// staleAfter. It returns the IDs removed — the reaper's ticker calls it
+// with time.Now, tests call it with fixed clocks.
+func (s *Server) pruneStale(now time.Time) []string {
+	cutoff := now.Add(-s.staleAfter)
+	var removed []string
+	s.store.mu.Lock()
+	for id, p := range s.store.Projects {
+		if p.Pinned {
+			continue
+		}
+		if p.LastPing.Before(cutoff) {
+			delete(s.store.Projects, id)
+			removed = append(removed, id)
+		}
+	}
+	s.store.mu.Unlock()
+	sort.Strings(removed)
+	return removed
+}
+
+// startReaper periodically prunes projects whose CLI process died without
+// deregistering. Started with the HTTP server, exactly once per Server.
+func (s *Server) startReaper() {
+	s.reaperOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(s.sweepInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				s.pruneStale(time.Now().UTC())
+			}
+		}()
+	})
 }
 
 func (s *Server) projectLiveDiff(w http.ResponseWriter, r *http.Request) {
@@ -624,10 +761,6 @@ func (s *Server) liveDiffFor(w http.ResponseWriter, r *http.Request, projectID s
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
-	s.listSessionsFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectListSessions(w http.ResponseWriter, r *http.Request) {
 	s.listSessionsFor(w, r, r.PathValue("projectID"))
 }
@@ -651,10 +784,6 @@ func (s *Server) listSessionsFor(w http.ResponseWriter, r *http.Request, project
 		return sessions[i].CreatedAt.After(sessions[j].CreatedAt)
 	})
 	writeJSON(w, http.StatusOK, sessions)
-}
-
-func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
-	s.createSessionFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -701,10 +830,6 @@ func (s *Server) createSessionFor(w http.ResponseWriter, r *http.Request, projec
 	writeJSON(w, http.StatusCreated, session)
 }
 
-func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
-	s.getSessionFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectGetSession(w http.ResponseWriter, r *http.Request) {
 	s.getSessionFor(w, r, r.PathValue("projectID"))
 }
@@ -716,10 +841,6 @@ func (s *Server) getSessionFor(w http.ResponseWriter, r *http.Request, projectID
 		return
 	}
 	writeJSON(w, http.StatusOK, session)
-}
-
-func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
-	s.deleteSessionFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -743,10 +864,6 @@ func (s *Server) deleteSessionFor(w http.ResponseWriter, r *http.Request, projec
 	delete(project.Sessions, sessionID)
 	delete(project.Feedback, sessionID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
-}
-
-func (s *Server) explain(w http.ResponseWriter, r *http.Request) {
-	s.explainFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectExplain(w http.ResponseWriter, r *http.Request) {
@@ -799,16 +916,8 @@ func (s *Server) explainFor(w http.ResponseWriter, r *http.Request, projectID st
 	})
 }
 
-func (s *Server) addFeedback(w http.ResponseWriter, r *http.Request) {
-	s.addFeedbackFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectAddFeedback(w http.ResponseWriter, r *http.Request) {
 	s.addFeedbackFor(w, r, r.PathValue("projectID"))
-}
-
-func (s *Server) resolveFeedback(w http.ResponseWriter, r *http.Request) {
-	s.resolveFeedbackFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectResolveFeedback(w http.ResponseWriter, r *http.Request) {
@@ -888,10 +997,6 @@ func (s *Server) addFeedbackFor(w http.ResponseWriter, r *http.Request, projectI
 	writeJSON(w, http.StatusCreated, feedback)
 }
 
-func (s *Server) deleteFeedback(w http.ResponseWriter, r *http.Request) {
-	s.deleteFeedbackFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectDeleteFeedback(w http.ResponseWriter, r *http.Request) {
 	s.deleteFeedbackFor(w, r, r.PathValue("projectID"))
 }
@@ -926,10 +1031,6 @@ func (s *Server) deleteFeedbackFor(w http.ResponseWriter, r *http.Request, proje
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-func (s *Server) agentPayload(w http.ResponseWriter, r *http.Request) {
-	s.agentPayloadFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectAgentPayload(w http.ResponseWriter, r *http.Request) {
 	s.agentPayloadFor(w, r, r.PathValue("projectID"))
 }
@@ -955,10 +1056,6 @@ func (s *Server) agentPayloadFor(w http.ResponseWriter, r *http.Request, project
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string][]AgentComment{"comments": comments})
-}
-
-func (s *Server) submitReview(w http.ResponseWriter, r *http.Request) {
-	s.submitReviewFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectSubmitReview(w http.ResponseWriter, r *http.Request) {
@@ -1023,11 +1120,42 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 			fmt.Fprintf(os.Stderr, "letsreview: review sink: %v\n", err)
 		}
 	}
+	// Persist the review into the project's on-disk history so it survives
+	// restarts (<repo>/.git/letsreview/reviews.json).
+	diffHash, _ := s.currentDiffHash(r, projectID)
+	record := ReviewRecord{
+		ID:           fmt.Sprintf("%s-%d", session.ID, review.SubmittedAt.Unix()),
+		SessionID:    session.ID,
+		SubmittedAt:  review.SubmittedAt,
+		DiffHash:     diffHash,
+		BaseRef:      s.baseRef,
+		Branch:       gitdiff.Branch(r.Context(), project.RepoPath),
+		CommentCount: len(comments),
+		Comments:     comments,
+	}
+	appendReviewRecord(project.RepoPath, record)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "submitted", "sessionId": session.ID, "commentCount": len(comments)})
 }
 
-func (s *Server) addExplanation(w http.ResponseWriter, r *http.Request) {
-	s.addExplanationFor(w, r, s.defaultProjectID)
+// projectListReviews returns the project's persisted review history, newest
+// first.
+func (s *Server) projectListReviews(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.project(r.PathValue("projectID"))
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("project not found"))
+		return
+	}
+	var list []ReviewRecord
+	if data, err := os.ReadFile(reviewsPath(project.RepoPath)); err == nil {
+		_ = json.Unmarshal(data, &list)
+	}
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+	if list == nil {
+		list = []ReviewRecord{}
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) projectAddExplanation(w http.ResponseWriter, r *http.Request) {
@@ -1080,10 +1208,6 @@ func (s *Server) addExplanationFor(w http.ResponseWriter, r *http.Request, proje
 	writeJSON(w, http.StatusCreated, explanation)
 }
 
-func (s *Server) listExplanations(w http.ResponseWriter, r *http.Request) {
-	s.listExplanationsFor(w, r, s.defaultProjectID)
-}
-
 func (s *Server) projectListExplanations(w http.ResponseWriter, r *http.Request) {
 	s.listExplanationsFor(w, r, r.PathValue("projectID"))
 }
@@ -1103,10 +1227,6 @@ func (s *Server) listExplanationsFor(w http.ResponseWriter, r *http.Request, pro
 		explanations = []Explanation{}
 	}
 	writeJSON(w, http.StatusOK, explanations)
-}
-
-func (s *Server) listExplanationRequests(w http.ResponseWriter, r *http.Request) {
-	s.listExplanationRequestsFor(w, r, s.defaultProjectID)
 }
 
 func (s *Server) projectListExplanationRequests(w http.ResponseWriter, r *http.Request) {
@@ -1248,6 +1368,17 @@ func contextLinesFromQuery(r *http.Request) int {
 func projectID(absRepo string) string {
 	sum := md5.Sum([]byte(absRepo))
 	return hex.EncodeToString(sum[:])
+}
+
+// defaultPipelineDir mirrors the CLI's artifact directory so server-started
+// and CLI-started runs land in the same place:
+// ~/.local/share/letsreview/layers/<projectID>.
+func defaultPipelineDir(absRepo string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "letsreview", "layers", projectID(absRepo))
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

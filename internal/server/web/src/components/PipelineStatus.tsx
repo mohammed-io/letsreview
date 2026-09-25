@@ -1,0 +1,225 @@
+import { useState } from "react";
+import { formatDuration, retryPipeline, usePipeline } from "../lib/pipeline";
+import type { PipelinePass } from "../types";
+import { Chip, Dot } from "../ui/kit";
+import { IconCheckCircle, IconRefresh, IconSpinner, IconX } from "../ui/icons";
+
+const STATUS_DOT: Record<string, string> = {
+  idle: "#6b6b74",
+  pending: "#6b6b74",
+  running: "#60a5fa",
+  done: "#3fb970",
+  failed: "#f16a5f",
+};
+
+function elapsed(pass: PipelinePass): number {
+  if (pass.durationMs > 0) return pass.durationMs;
+  if (pass.status === "running" && pass.startedAt) {
+    return Date.now() - new Date(pass.startedAt).getTime();
+  }
+  return 0;
+}
+
+function RetryButton({
+  projectID,
+  pass,
+  label,
+  disabledReason,
+}: {
+  projectID: string;
+  pass?: string;
+  label: string;
+  /** When set, the button is disabled with this tooltip: a sibling pass is
+   * still running, and the pipeline serializes retries behind live work. */
+  disabledReason?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <button
+        type="button"
+        disabled={busy || !!disabledReason}
+        title={disabledReason}
+        onClick={() => {
+          setBusy(true);
+          setError(null);
+          retryPipeline(projectID, pass)
+            .catch((e: Error) => setError(e.message))
+            .finally(() => setBusy(false));
+        }}
+        className="inline-flex items-center gap-1 rounded-md border border-ink-500 px-2 py-1 text-2xs text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi disabled:opacity-50"
+      >
+        <IconRefresh size={12} className={busy ? "animate-spin" : ""} />
+        {busy ? "Starting…" : label}
+      </button>
+      {error ? <span className="text-2xs text-crit">{error}</span> : null}
+    </span>
+  );
+}
+
+/** A retry is only accepted once no pass is running (the server answers
+ * 409 otherwise): name the blocker so the button doesn't look broken. */
+function runningBlocker(passes: PipelinePass[]): string | undefined {
+  const running = passes.find((p) => p.status === "running");
+  return running
+    ? `Waiting for ${running.title.toLowerCase()} to finish — retry lands then`
+    : undefined;
+}
+
+/**
+ * Inline generating/failed banner for one pipeline pass. Rendered by the page
+ * that consumes the pass's artifact when that artifact is absent.
+ */
+export function PipelineBanner({ passName, what }: { passName: PipelinePass["name"]; what: string }) {
+  const entry = usePipeline();
+  if (entry.status !== "ready") return null;
+  const pass = entry.snapshot.passes.find((p) => p.name === passName);
+  if (!pass) return null;
+  const { projectID } = entry;
+
+  // Stale: the pass completed, but against a diff that has since changed.
+  // The artifact is still served — labeled honestly as a previous run.
+  if (pass.status === "done") {
+    if (!entry.snapshot.stale) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-acc-orange/40 bg-acc-orange/5 px-3 py-2.5">
+        <IconRefresh size={14} className="shrink-0 text-acc-orange" />
+        <p className="min-w-0 flex-1 text-xs text-txt-mid">
+          <span className="font-medium text-txt-hi">{pass.title} is from a previous run.</span>{" "}
+          The diff changed since it was generated, so {what.toLowerCase()} may be out of date.
+        </p>
+        <RetryButton projectID={projectID} pass={pass.name} label={`Regenerate ${pass.title.toLowerCase()}`} />
+      </div>
+    );
+  }
+
+  if (pass.status === "failed") {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-crit/40 bg-crit/5 px-3 py-2.5">
+        <IconX size={14} className="shrink-0 text-crit" />
+        <p className="min-w-0 flex-1 text-xs text-txt-mid">
+          <span className="font-medium text-txt-hi">{pass.title} failed.</span>{" "}
+          {what} unavailable.
+          {pass.error ? <span className="mt-0.5 block font-mono text-[10px] text-txt-faint">{pass.error}</span> : null}
+        </p>
+        <RetryButton
+          projectID={projectID}
+          pass={pass.name}
+          label={`Retry ${pass.title.toLowerCase()}`}
+        />
+      </div>
+    );
+  }
+
+  if (pass.status === "running") {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ink-600 bg-ink-850 px-3 py-2.5">
+        <IconSpinner size={14} className="shrink-0 text-acc-blue" />
+        <p className="min-w-0 flex-1 text-xs text-txt-mid">
+          <span className="font-medium text-txt-hi">{pass.title} is being generated…</span>{" "}
+          {what} will appear here when it lands.
+          <span className="mt-0.5 block font-mono text-[10px] text-txt-faint">
+            {pass.harness} · {pass.model} · {formatDuration(elapsed(pass))}
+            {pass.attempt > 1 ? ` · attempt ${pass.attempt}` : ""}
+          </span>
+        </p>
+      </div>
+    );
+  }
+
+  // pending (queued behind earlier passes) — no timer: it has not started.
+  // "Generate now" resumes the whole tail, which still needs every pass
+  // idle; per-pass retries have no such gate.
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ink-600 bg-ink-850 px-3 py-2.5">
+      <Dot color={STATUS_DOT.pending} />
+      <p className="min-w-0 flex-1 text-xs text-txt-mid">
+        <span className="font-medium text-txt-hi">{pass.title} is queued.</span>{" "}
+        It generates after the earlier passes land; {what} appears here then.
+      </p>
+      <RetryButton
+        projectID={projectID}
+        label="Generate now"
+        disabledReason={runningBlocker(entry.snapshot.passes)}
+      />
+    </div>
+  );
+}
+
+/**
+ * Inline notice for pages that are already showing a pass's data from the
+ * previous run while that pass regenerates. Disappears once the pass lands.
+ */
+export function PreviousRunNotice({ passName, what }: { passName: PipelinePass["name"]; what: string }) {
+  const entry = usePipeline();
+  if (entry.status !== "ready") return null;
+  const pass = entry.snapshot.passes.find((p) => p.name === passName);
+  if (!pass || pass.status === "done" || pass.status === "failed") return null;
+  return (
+    <div className="mb-3 flex items-center gap-2 rounded-lg border border-ink-600 bg-ink-850 px-3 py-2 text-xs text-txt-mid">
+      <IconSpinner size={13} className="shrink-0 text-acc-blue" />
+      <span>
+        <b className="font-medium text-txt-hi">{pass.title} is regenerating</b> — this view shows
+        data from the previous run until the new {what} land.
+      </span>
+      <span className="ml-auto font-mono text-2xs text-txt-faint">
+        {pass.harness} · {formatDuration(elapsed(pass))}
+      </span>
+    </div>
+  );
+}
+
+/** Sidebar card: overall pipeline state with per-pass timings. */export function PipelineCard() {
+  const entry = usePipeline();
+  if (entry.status !== "ready") return null;
+  const { snapshot, projectID } = entry;
+  if (snapshot.overall === "idle") return null;
+  const regenerating = snapshot.overall === "running" || snapshot.overall === "pending";
+  return (
+    <div className="rounded-lg border border-ink-700 bg-ink-900 px-2.5 py-2 mb-2">
+      <div className="flex items-center gap-1.5">
+        <Dot color={STATUS_DOT[snapshot.overall] ?? STATUS_DOT.pending} />
+        <span className="text-[13px] text-txt-hi">Generation</span>
+        <span className="ml-auto text-2xs capitalize text-txt-faint">{snapshot.overall}</span>
+      </div>
+      {regenerating ? (
+        <p className="mt-1 text-2xs leading-4 text-txt-faint">
+          Regenerating — data below is from the previous run until each pass lands.
+        </p>
+      ) : null}
+      <div className="mt-1.5 flex flex-col gap-1">
+        {snapshot.passes.map((p) => (
+          <div key={p.name} className="flex items-center gap-1.5 text-2xs">
+            {p.status === "running" ? (
+              <IconSpinner size={12} className="shrink-0 text-acc-blue" />
+            ) : p.status === "done" ? (
+              <IconCheckCircle size={12} className="shrink-0 text-acc-green" />
+            ) : p.status === "failed" ? (
+              <IconX size={12} className="shrink-0 text-crit" />
+            ) : (
+              <Dot color={STATUS_DOT[p.status] ?? STATUS_DOT.pending} />
+            )}
+            <span className="truncate text-txt-mid" title={`${p.harness} · ${p.model}`}>
+              {p.title}
+            </span>
+            <span className="ml-auto shrink-0 font-mono text-txt-faint">
+              {p.status === "done" || p.status === "failed" || p.status === "running"
+                ? formatDuration(elapsed(p))
+                : "—"}
+            </span>
+            {p.status === "failed" ? (
+              <RetryButton projectID={projectID} pass={p.name} label="Retry" />
+            ) : null}
+          </div>
+        ))}
+      </div>
+      {snapshot.stale && snapshot.overall === "done" ? (
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <span className="text-2xs text-acc-orange">Diff changed since this run.</span>
+          <RetryButton projectID={projectID} pass="layers" label="Regenerate" />
+        </div>
+      ) : null}
+    </div>
+  );
+}

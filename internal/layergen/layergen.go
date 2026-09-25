@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -35,7 +34,7 @@ func jsonIndent(w *strings.Builder, data []byte) error {
 
 // Runner defaults. Every pass resolves its harness/model through the same
 // precedence (per-pass flag > shared flag > per-pass env > shared env >
-// default); all three passes default to agy + gemini-3.8-flash-low.
+// default); all four passes default to agy + gemini-3.8-flash-low.
 const (
 	DefaultBin   = "agy"
 	DefaultModel = "gemini-3.8-flash-low"
@@ -176,12 +175,12 @@ func PickModel(passModel, genericModel, passEnv, genericEnv, fallback string) st
 // run executes the agent CLI with the prompt and returns raw stdout.
 //
 // Enforcement happens here, outside the prompt: the harness must be a
-// supported read-only-capable adapter, the binary must not come from the
-// reviewed repository, the child runs in its own process group inside the
-// staged workspace directory, and on darwin it is wrapped in sandbox-exec
-// with reads limited to the staged inputs and harness paths, writes
-// limited to the per-run scratch directory, and sockets denied inbound.
-// stdout/stderr are bounded, and error tails are secret-redacted.
+// supported read-only-capable adapter whose own sandbox flags (agy
+// --sandbox, codex -s read-only) restrict the model to the staged
+// workspace, the binary must not come from the reviewed repository, and
+// the child runs in its own process group inside the staged workspace
+// directory. stdout/stderr are bounded, and error tails are
+// secret-redacted.
 func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 	c = c.withDefaults()
 	caps, err := harnessCaps(c.Bin)
@@ -196,27 +195,17 @@ func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 
-	bin, argv := c.Bin, args
-	spec, err := c.sandboxSpec(caps)
-	if err != nil {
-		return "", err
-	}
-	if runtime.GOOS == "darwin" {
-		runDir := filepath.Dir(c.WorkspaceDir)
-		bin, argv, err = wrapSandbox(c.Bin, args, spec, runDir)
-		if err != nil {
-			return "", err
-		}
-	} else if os.Getenv("LETREVIEW_DISABLE_OS_SANDBOX") != "1" {
-		// No enforcement facility on this platform: fail closed rather
-		// than launching an unsandboxed agent against untrusted input.
-		return "", fmt.Errorf("cannot enforce review-only execution on %s: no OS containment facility wired up; supported: darwin (sandbox-exec)", runtime.GOOS)
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout+10*time.Second)
 	defer cancel()
 
-	return execBounded(ctx, bin, argv, filepath.Dir(c.WorkspaceDir))
+	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir))
+	if err != nil {
+		return "", err
+	}
+	if caps.Name == "opencode" {
+		out = unwrapOpencodeJSONL(out)
+	}
+	return out, nil
 }
 
 // execBounded runs bin with args in dir: the child starts in its own
@@ -269,53 +258,6 @@ func execBounded(ctx context.Context, bin string, args []string, dir string) (st
 		return "", fmt.Errorf("%s %s", bin, msg)
 	}
 	return stdout.String(), nil
-}
-
-// resolveRealPath returns the symlink-resolved form of dir so profile
-// regexes match kernel-resolved paths (/var/... is a symlink to
-// /private/var/... on macOS; a mismatched prefix silently denies
-// everything). Falls back to the cleaned input when resolution fails.
-func resolveRealPath(dir string) string {
-	if dir == "" {
-		return dir
-	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		return resolved
-	}
-	return filepath.Clean(dir)
-}
-
-// sandboxSpec builds the OS containment profile for this launch. Reads:
-// staged inputs, the harness binary's own directory, agent config roots,
-// and system paths. Writes: the per-run scratch directory only. Exec: /bin,
-// /usr/bin, and the harness's own directory. Network stays open only for
-// hosted-inference harnesses (the configured provider transport); a
-// blanket ban would break the configured provider, which the policy
-// forbids.
-func (c RunnerConfig) sandboxSpec(caps HarnessCaps) (sandboxSpec, error) {
-	binDir := ""
-	if resolved, err := filepath.Abs(c.Bin); err == nil {
-		binDir = filepath.Dir(resolved)
-	}
-	readRoots := append([]string{resolveRealPath(c.WorkspaceDir), resolveRealPath(c.ScratchDir)}, darwinSystemReadRoots...)
-	readRoots = append(readRoots, agentConfigReadRoots()...)
-	if binDir != "" {
-		readRoots = append(readRoots, resolveRealPath(binDir))
-	}
-	writeRoots := []string{}
-	if c.ScratchDir != "" {
-		writeRoots = append(writeRoots, resolveRealPath(c.ScratchDir))
-	}
-	execRoots := []string{"/bin", "/usr/bin"}
-	if binDir != "" {
-		execRoots = append(execRoots, resolveRealPath(binDir))
-	}
-	return sandboxSpec{
-		ReadRoots:    readRoots,
-		WriteRoots:   writeRoots,
-		ExecRoots:    execRoots,
-		AllowNetwork: caps.HostedInference,
-	}, nil
 }
 
 // maxStdoutBytes bounds captured model output; maxStderrBytes bounds the

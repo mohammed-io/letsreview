@@ -57,23 +57,26 @@ func policyHash() string {
 // provenance record.
 func runsRoot(outDir string) string { return filepath.Join(outDir, "runs") }
 
-// persistSnapshot records the run's identity and its exact staged bytes.
-// Failures are best effort like all persistence here — they never break a
-// running review, they only cost the retry its snapshot reuse (it falls
-// back to a fresh run).
-func persistSnapshot(outDir string, snap RunSnapshot, inputsDir string) error {
+// persistSnapshot records the run's identity and its exact bytes: the FULL
+// rendered diff (the identity hash is HashDiff of these raw bytes — the
+// staged model-facing file is a bounded view, never the provenance record)
+// plus the staged manifest. Failures are best effort like all persistence
+// here — they never break a running review, they only cost the retry its
+// snapshot reuse (it falls back to a fresh run).
+func persistSnapshot(outDir string, snap RunSnapshot, inputsDir string, rawDiff []byte) error {
 	dir := filepath.Join(runsRoot(outDir), snap.RunID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, name := range []string{"review.diff", "manifest.json"} {
-		data, err := os.ReadFile(filepath.Join(inputsDir, name))
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-			return err
-		}
+	if err := os.WriteFile(filepath.Join(dir, "review.diff"), rawDiff, 0o600); err != nil {
+		return err
+	}
+	manifest, err := os.ReadFile(filepath.Join(inputsDir, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
+		return err
 	}
 	raw, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { navigate } from "../router";
+import { navigate, useRoute } from "../router";
 import { routeToHash } from "../types";
 import { setUi, useUi } from "../store";
 import { useStack } from "../lib/api";
@@ -27,6 +27,7 @@ function Tag({ children }: { children: ReactNode }) {
 
 export default function SearchModal() {
   const { searchOpen } = useUi();
+  const route = useRoute();
   const entry = useStack();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -78,7 +79,7 @@ export default function SearchModal() {
             <button
               key={l.id}
               onClick={() => {
-                navigate(routeToHash({ name: "layer", layerId: l.id }));
+                navigate(routeToHash({ name: "layer", layerId: l.id, projectID: route.projectID }));
                 close();
               }}
               className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-ink-700"
@@ -98,9 +99,7 @@ export default function SearchModal() {
             <button
               key={`${f.layerId}:${f.path}`}
               onClick={() => {
-                navigate(
-                  routeToHash({ name: "files", layerId: f.layerId, file: f.path }),
-                );
+                navigate(routeToHash({ name: "files", file: f.path, projectID: route.projectID }));
                 close();
               }}
               className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-ink-700"

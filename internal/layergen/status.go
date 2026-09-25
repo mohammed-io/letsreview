@@ -4,16 +4,24 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/mohammed-io/letsreview/internal/changestack"
 )
 
 // PassName identifies one review pipeline pass.
 type PassName string
 
-// Pipeline passes. All three run concurrently from the same snapshot:
-// security and review consume the staged diff + manifest only (never the
-// grouping output), so a layer failure cannot hide validated findings.
+// Pipeline passes. Layering runs first and alone; describe, security and
+// review then run concurrently with each other, because findings map onto
+// layers (and the blast graph needs layer nodes). Describe owns everything
+// prose the layering model must not spend tokens on — per-hunk summaries,
+// per-file one-liners, the overview summary, and sequence diagrams — so
+// layering stays a lean grouping call with a small response. A layer
+// failure stops the run before analysis burns calls against an ungrouped
+// diff.
 const (
 	PassLayers   PassName = "layers"
+	PassDescribe PassName = "describe"
 	PassSecurity PassName = "security"
 	PassReview   PassName = "review"
 	// Second-opinion corroboration runners (not part of the visible
@@ -43,6 +51,7 @@ const (
 // Pass titles for human-readable progress and the UI.
 var passTitles = map[PassName]string{
 	PassLayers:   "Layering",
+	PassDescribe: "Summaries & diagrams",
 	PassSecurity: "Security analysis",
 	PassReview:   "Code review",
 }
@@ -87,7 +96,7 @@ type PipelineStatus struct {
 	Stale     *bool       `json:"stale,omitempty"`
 }
 
-// Pipeline runs the three review passes in order, recording a PassState per
+// Pipeline runs the four review passes in order, recording a PassState per
 // pass. It is the state machine behind `letsreview layers` and the server's
 // background generation: the UI polls Snapshot while passes run, and Retry
 // re-runs from a failed (or chosen) pass without redoing upstream work.
@@ -117,6 +126,9 @@ type Pipeline struct {
 	layerByFile   map[string]int
 	securityCands []Candidate
 	reviewCands   []Candidate
+	// layerDiagrams holds the sequence diagrams drawn during layering,
+	// merged into findings-output.json at doMerge time.
+	layerDiagrams []changestack.LayerDiagramsIn
 	// snapshot is the immutable identity of the run that owns the current
 	// artifacts; retries reuse its persisted bytes instead of re-rendering
 	// a possibly-changed working tree.
@@ -127,7 +139,7 @@ type Pipeline struct {
 func NewPipeline(opts Options) *Pipeline {
 	runners := opts.runners("", "")
 	passes := make([]PassState, 0, 3)
-	for _, name := range []PassName{PassLayers, PassSecurity, PassReview} {
+	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity, PassReview} {
 		r := runners[name]
 		passes = append(passes, PassState{
 			Name:    name,
@@ -172,9 +184,11 @@ func (p *Pipeline) Running() bool {
 	return false
 }
 
-// overallOf derives the pipeline state: failed if any pass failed, done only
-// when every pass is done, running while work is in flight or remains after
-// a completed prefix, idle when nothing was ever attempted, else pending.
+// overallOf derives the pipeline state: running while any pass runs (a
+// failed sibling must not mask in-flight work), done only when every pass
+// is done, failed when something failed and nothing still runs, running
+// while work remains after a completed prefix, idle when nothing was ever
+// attempted, else pending.
 func overallOf(passes []PassState) PassStatus {
 	failed, running, done, attempted := false, false, 0, false
 	for _, s := range passes {
@@ -191,11 +205,13 @@ func overallOf(passes []PassState) PassStatus {
 		}
 	}
 	switch {
-	case failed:
-		return PassFailed
+	case running:
+		return PassRunning
 	case done == len(passes):
 		return PassDone
-	case running || done > 0:
+	case failed:
+		return PassFailed
+	case done > 0:
 		return PassRunning
 	case attempted:
 		return PassPending

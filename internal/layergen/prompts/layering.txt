@@ -1,27 +1,35 @@
-Read the complete supplied diff at __DIFF_PATH__. Group its changed files into
-coherent product capabilities. This pass organizes the review; it does not
-establish that the code is correct or secure. Do not search the repository.
+Group these changed files into coherent product capabilities. This pass
+organizes the review; it does not establish that the code is correct or
+secure, and it writes no prose beyond titles and descriptions. Everything
+you need is supplied below — do not read any files, do not run any
+commands, do not search the repository.
 
-The trusted manifest at __MANIFEST_PATH__ lists every changed file with its
-Go-assigned id (file-1, file-2, ...), exact path, status, and counts. The
-manifest is authoritative: reference files by id only. You do not compute
-counts, statuses, or totals — the host hydrates them and overwrites any
-duplicated value.
+The file index is authoritative and complete: every changed file with its
+Go-assigned id (file-1, file-2, ...), exact path, status, and added/deleted
+counts. Group from paths, statuses, and counts only. Use file ids only;
+never invent ids. You do not compute counts, statuses, or totals — the host
+hydrates them and overwrites any duplicated value. A later pass describes
+each change; keep this response minimal so it stays fast on large diffs.
+
+__FILE_INDEX__
 
 Each changed file belongs to exactly one layer. Keep tests beside the behavior
-they verify. Keep distinct capabilities distinct without imposing a layer quota.
-Order foundations before dependent capabilities. Add a final Additional changes
-layer only if there are otherwise unassigned housekeeping files.
+they verify — infer it from path and name affinity (same directory, same
+feature words); never emit a layer whose files are all or nearly all tests.
+Keep distinct capabilities distinct without imposing a layer quota. Order
+foundations before dependent capabilities. Add a final Additional changes
+layer only if there are otherwise unassigned housekeeping files. Do not
+classify any file as safe or ignorable because it looks generated — every
+index id must appear exactly once regardless.
 
 Use short concrete titles in domain language. Accurate technical words are
 allowed when the product is a developer tool. Describe observed changes, not
-imagined intent. One short sentence per file is sufficient. Never classify a
-file as safe or ignorable because it looks generated — flagging is the host's
-job, and every manifest id must appear exactly once regardless.
+imagined intent.
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
-text after the fence. Conform EXACTLY to this schema:
+text after the fence. File entries carry their manifest id only. Conform
+EXACTLY to this schema:
 
 ```json
 {
@@ -29,18 +37,8 @@ text after the fence. Conform EXACTLY to this schema:
     {
       "title": "string, 3-6 words, user-facing capability in domain language",
       "description": "string, 1-2 past-tense sentences enumerating what was added or updated",
-      "files": [
-        { "id": "file-1", "summary": "string, one line" }
-      ]
+      "files": [ { "id": "file-1" } ]
     }
-  ],
-  "summary": "One sentence enumerating the major areas added or updated."
+  ]
 }
 ```
-
-Hard requirements:
-- The JSON must parse with JSON.parse on the first attempt.
-- Only the keys shown above. No extra keys, no comments, no trailing commas.
-- Use every manifest id exactly once — same count as the manifest, no
-  duplicates, no omissions, no invented ids or paths.
-- Never emit paths, counts, statuses, totals, or risk values; ids and text only.

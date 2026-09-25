@@ -47,18 +47,32 @@ go build -o letsreview .
 Until `dist/index.html` exists, the server serves a small embedded placeholder
 page. Re-run `npm run build` + `go build` whenever the SPA changes.
 
-Development (two terminals, HMR):
+Development (HMR + Go live reload):
 
 ```sh
-# terminal 1 — Go API on :55492
-./letsreview /path/to/git/repo
+# terminal 1 — Go API on :55492, rebuilt/restarted on every .go change
+# (needs `air`: go install github.com/air-verse/air@latest)
+make go-watch REPO=/path/to/git/repo
 
-# terminal 2 — vite dev server on :5173, proxying /api to :55492
+# terminal 2 — vite dev server on :55491 (prod port minus one), proxying /api to :55492
 cd internal/server/web && npm run dev
 ```
 
+Or run the Go server without reload (`./letsreview /path/to/git/repo`).
+A second backend on another port stays paired with its own vite:
+`make go-watch REPO=/path/to/repo ARGS="--addr 127.0.0.1:55599"` plus
+`LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev` (vite on :55598).
+
+Opening a project in dev: take the URL the Go process prints
+(`http://127.0.0.1:55492/#/project/<id>/overview`) and swap the port to
+the vite one (`http://127.0.0.1:55491/#/project/<id>/overview`) — the
+hash route (project + page) is the same on both servers. The bare vite
+URL (`http://127.0.0.1:55491/`) also works: the API probe reaches Go
+through the proxy and redirects to the `#/projects` list to pick one.
+
 `LETSREVIEW_ADDR` overrides the proxy target when a second letsreview instance
-runs on another port (e.g. `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev`).
+runs on another port (e.g. `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev`
+serves vite on :55598, proxying to :55599).
 
 When the API is unreachable, the SPA falls back to the bundled demo stack
 (`web/public/demo.json`) so pages still render for styling work. Regenerate it
@@ -118,28 +132,46 @@ Available flags:
     working tree. Applies to the change stack and the live diff.
 
 -generate-layers
-    Before serving, generate the layer/security/review JSON with the AI
+    Before serving, generate the layer/describe/security/review JSON with the AI
     pipeline (same passes as `letsreview layers`, in the background) and
     load each artifact as its pass lands. The UI shows per-pass generating
     states meanwhile. Per-pass `--layers-bin`/`--layers-model`,
+    `--describe-bin`/`--describe-model`,
     `--security-bin`/`--security-model`, `--review-bin`/`--review-model`
     overrides apply here too.
+
+-clear-cache
+    Delete the cached review artifacts before serving: the generated
+    JSONs and per-run snapshots under the artifact directory plus the
+    persisted pipeline state in the repo's git storage. Explicit
+    --layers-json / --findings-json files are yours and are never touched.
+    Also available on `letsreview layers` (clears --out plus the state).
+
+-reasoning string
+    Reasoning effort for all four passes (default: REASONING env or the
+    harness default). Validated per harness: agy takes low|medium|high
+    (--effort), codex takes low|medium|high|xhigh
+    (-c model_reasoning_effort), opencode appends minimal|low|medium|high
+    as a model #variant. Also available on `letsreview layers`.
 ```
 
 ### `letsreview layers`
 
-Generates the capability-layer, security, and review JSON for a repo:
+Generates the capability-layer, describe, security, and review JSON for a repo:
 
 ```sh
 letsreview layers <repo> [--base main...HEAD] [--diff-file diff-example2] [-o dir] [--bin agy] [--model id]
 ```
 
-Three passes, each its own state machine (`pending` → `running` →
-`done`/`failed`), prompt, harness, and model:
+Four passes, each its own state machine (`pending` → `running` →
+`done`/`failed`), prompt, harness, and model. Layering runs first and
+alone; describe, security, and review then run concurrently once grouping
+lands:
 
 | Pass | Prompt | Default harness · model | Exports |
 |------|--------|-------------------------|---------|
-| `layers` | capability grouping via manifest file IDs (titles, descriptions, summaries only) | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
+| `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
+| `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary, and sequence diagrams | `agy` · `gemini-3.8-flash-low` | merges into `layers-output.json` |
 | `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | `security-output.json` |
 | `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | `review-output.json` |
 
@@ -181,6 +213,7 @@ shape the server consumes via `--findings-json`.
 - runs each pass through its agent harness CLI: `--bin`/`--model` are the
   shared defaults (`LAYER_BIN`/`LAYER_MODEL` env), with per-pass overrides
   `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
+  `--describe-bin`, `--describe-model` (`DESCRIBE_BIN`/`DESCRIBE_MODEL`),
   `--security-bin`, `--security-model` (`SECURITY_BIN`/`SECURITY_MODEL`),
   `--review-bin`, `--review-model` (`REVIEW_BIN`/`REVIEW_MODEL`)
 - supported harnesses are only those whose installed CLI can enforce
@@ -190,13 +223,14 @@ shape the server consumes via `--findings-json`.
   anything launches. No invocation ever carries a bypass flag
   (`--dangerously-skip-permissions`,
   `--dangerously-bypass-approvals-and-sandbox`, `--auto`)
-- second-opinion corroboration is configured (not yet executed) with
-  `--second-opinion off|auto|always` (`SECOND_OPINION`, default `auto`)
-  and per-pass `--security-second-{bin,model,reasoning}` /
+- second-opinion corroboration is opt-in via
+  `--second-opinion off|auto|always` (`SECOND_OPINION`, default `off` —
+  the primary passes are agy only, nothing else runs by default) and
+  per-pass `--security-second-{bin,model,reasoning}` /
   `--review-second-{bin,model,reasoning}`
   (`SECURITY_SECOND_*` / `REVIEW_SECOND_*` env; defaults `agy` +
-  `gpt-6-astra` + `high` for security, `agy` + `gpt-5.6-terra` + `medium`
-  for review). Bin and model must be configured together; reasoning
+  `gpt-5.6-terra` + `medium` for both security and review). Bin and model
+  must be configured together; reasoning
   accepts low/medium/high where the harness supports it
 - a pass failure stops its phase; **retry re-runs the failed tail against
   the same immutable snapshot** — the exact diff bytes the run started
@@ -221,15 +255,35 @@ shape the server consumes via `--findings-json`.
   `findings-output.json` to `-o` (default
   `~/.local/share/letsreview/layers/<projectID>` — outside the repo so the
   artifacts never join their own diff)
-- layers runs first as a compact grouping pass: the model names
-  capabilities and assigns manifest file IDs with one-line summaries —
-  nothing else. Go computes every deterministic field (paths, statuses,
+- an empty review scope (no differences after trimming whitespace) runs
+  nothing: `letsreview layers` prints a skip message and exits 0, server
+  boot skips the background run, and the pipeline retry endpoint reports
+  `{"status":"empty"}` — no pass starts, no state is persisted
+- layers runs first as a lean grouping pass: the model names
+  capabilities and assigns manifest file IDs — nothing else, so the call
+  stays small and fast on branch-wide diffs. Go computes every
+  deterministic field (paths, statuses,
   counts, totals, layer IDs) from the diff and hydrates the public
   artifact; a grouping that invents an ID, duplicates a file, or omits one
   fails the pass with an actionable error instead of a repair model call.
+- describe runs in the parallel tier and writes all prose into
+  `layers-output.json` (grouping untouched): per-hunk change digests with
+  attention severity, per-file one-line summaries, the two-sentence
+  domain-language overview summary, and sequence diagrams. Hunk digests
+  are supplementary: summaries for unknown files fail the
+  pass, but a bad severity, empty/oversized text, out-of-range lines, or
+  overflow past 10 per file drops that digest with a progress note.
+  Digest ranges are new-file line numbers from the bounded hunk sketch
+  (changed lines only, truncated in place); logs, dumps, and
+  generated/lockfile sections carry no sketch and get no digests. The run
+  logs how many summarizable files actually got digests. Diagrams never
+  fail the pass — an empty result leaves the diagrams view to report
+  unavailable.
   The overview risk is empty (preliminary) until the security pass lands;
-  generated/lockfile display hints come from explicit local rules
-- security and review then run **in parallel** (both read the staged diff,
+  the server renders it as an "Unknown risk" badge meanwhile (never an
+  empty chip). Generated/lockfile display hints come from explicit local
+  rules.
+- describe, security and review then run **in parallel** (all three read the staged diff,
   manifest, and layers only; a pass never consults a sibling pass's
   artifact, so results never depend on completion timing)
 - prints per-pass timings (`layers 2m28s (agy · …)`) plus the exact
@@ -263,15 +317,16 @@ three layers:
 2. **Harness facilities.** Supported harnesses launch with their own
    enforcement flags (`agy --sandbox --disable-slash-commands`, `codex exec
    -s read-only --ephemeral --ignore-rules`) and never with bypass flags.
-3. **OS containment (macOS).** The subprocess and everything it spawns run
-   under `sandbox-exec`: reads limited to the staged inputs plus harness
-   and system paths, writes limited to a per-run scratch directory, no
-   listening sockets, and outbound network only for the configured
-   inference transport (a hosted model needs it; local-only runners get no
-   network). On other platforms the launch fails closed with a
-   configuration error rather than running unsandboxed;
-   `LETREVIEW_DISABLE_OS_SANDBOX=1` is an explicit operator override for
-   machines you control, never a default.
+   `opencode run --format json` is supported with no sandbox facility —
+   containment there is the prompt-level policy only; prefer agy/codex
+   for untrusted diffs.
+3. **Bounded execution.** The subprocess and everything it spawns run in
+   their own process group inside the staged workspace directory with
+   bounded stdout/stderr and a per-pass timeout. Review-only restriction
+   comes from the harness's own sandbox flags (`agy --sandbox
+   --disable-slash-commands`, `codex exec -s read-only --ephemeral
+   --ignore-rules`), which the adapter validates; the prompt-level policy
+   is defense in depth — never a claim of a sandbox.
 
 Cancellation kills the agent's whole process group, captured output is
 size-bounded, and error messages are secret-redacted before display. The
@@ -305,7 +360,7 @@ Examples:
 
 ```sh
 ./letsreview ~/Projects/email-client
-./letsreview -addr 127.0.0.1:6000 ~/Projects/email-client
+./letsreview --addr 127.0.0.1:6000 ~/Projects/email-client
 ./letsreview -open .
 ```
 
@@ -329,6 +384,26 @@ That lets multiple repos be open in same UI server.
 
 Project IDs are MD5 hashes of absolute repo paths.
 
+There is no default project. Every review lives under its own
+`#/project/<id>/…` route; the bare URL `http://127.0.0.1:55492/` shows the
+projects list (`#/projects`) with every registered project, its live/waiting
+state, review pipeline progress, changed-file and finding counts, and a close
+action. The list refreshes progress in the background; unavailable counts show
+as dashes rather than zero. A stale pipeline is labeled as an earlier review.
+The overview holds its layout with a skeleton and a short progress message
+while the change stack loads.
+
+### Project Lifecycle
+
+- Each CLI process (owner and joiners) heartbeats its project every 10s via
+  `POST /api/projects/{projectID}/heartbeat`.
+- The server expires projects whose last heartbeat is older than 45s
+  (dead CLI processes disappear from the list on their own).
+- MCP-owned projects are pinned and never expire (no CLI process backs them).
+- `DELETE /api/projects/{projectID}` closes a project from the UI: its
+  in-memory sessions/comments are dropped and the owning CLI process exits on
+  its next heartbeat. On-disk review history in the repo is untouched.
+
 ## Live Mode
 
 The web UI always renders the current review scope (working tree vs `HEAD`, or
@@ -339,21 +414,29 @@ blast-radius graph.
 It calls:
 
 ```txt
-GET /api/change-stack/overview            (default project)
 GET /api/projects/{projectID}/change-stack/overview
 GET /api/projects/{projectID}/change-stack/revision
 GET /api/projects/{projectID}/change-stack/layers/{layerID}
+GET /api/projects/{projectID}/change-stack/files
+GET /api/projects/{projectID}/change-stack/files/{path}
 ```
 
 Behavior:
 
-- the overview loads once per project; per-layer diffs fetch lazily
+- the overview loads once per project and stays diff-free (payload size);
+  per-layer diffs fetch lazily
+- the files view bulk-loads every file WITH its full diff in one
+  `/change-stack/files` request on open — never one request per file; the
+  single-file endpoint is only a fallback for cards that arrive without a
+  diff
 - the UI polls the revision every 2 seconds; on change it reloads the stack
-  and invalidates cached layers
+  and invalidates cached layers and file diffs
 - with `--layers-json`, files group into capability layers; without it, the
   whole diff renders as a single "All changes" layer
 - files touched by the diff but absent from the layers JSON gather into an
-  "Additional changes" layer; files listed in the JSON but no longer changed
+  "Additional changes" layer (titled "All changes" until the layers pass
+  lands for the current diff — previous-run grouping never poses as
+  leftovers); files listed in the JSON but no longer changed
   are dropped
 - working-tree mode also reviews untracked (never `git add`ed) files as new
   files, so agent-written code is reviewable before any commit; binary files,
@@ -382,6 +465,21 @@ or truncated render once at the top of the file card. File headers show a
 findings-count chip; the overview Summary card lists all findings and each
 one links to its file inside the layer that contains it.
 
+With layers data, each file card also offers a `Summaries N` toggle: the
+describe pass's per-hunk change digests, each with its new-file line range,
+line count, and attention severity (high red, medium orange, low gray).
+Severity pills filter the list; the eye tracks seen state per summary
+(tab-local, with a progress count and reset); the chevron collapses
+individual cards or all at once; the arrow jumps the diff to the range and
+the Comment button opens a composer pre-anchored to it. The layer and files
+views also mount a right-hand Summaries rail with Summaries / Comments tabs:
+per-file summary groups with the same seen toggles, severity filter, and
+progress counter (shared with the inline lists), plus a comments list that
+jumps to the file each comment anchors to. The overview "What
+changed" prefers the pass's two-sentence domain-language summary (closed
+with the file/layer scope) over the mechanical layer-title enumeration,
+and "Why it matters" names review findings plus security concerns.
+
 While the review pass is still running, the findings card says the review is
 being generated (harness · model · elapsed); on failure it shows the error
 with a Retry button.
@@ -395,21 +493,23 @@ Each pipeline pass reports `pending` → `running` → `done`/`failed` (plus
 `idle` before the first run), with harness, model, attempt count, and
 duration. The UI polls the snapshot every 2 seconds:
 
-- the sidebar Generation card lists all three passes with live timings and
+- the sidebar Generation card lists all four passes with live timings and
   per-pass Retry buttons on failure
 - pages whose artifact is missing show a generating banner naming the
-  harness, model, and elapsed time (layers → layer list, review → findings,
+  harness, model, and elapsed time (layers → layer list, describe →
+  summaries and diagrams, review → findings,
   security → blast radius and security review)
-- failed passes show the error with a Retry button; retrying resumes from
-  the failed pass without redoing upstream work
+- failed passes show the error with a Retry button; retrying a named pass
+  re-runs only that pass against the run's snapshot — even while a
+  different pass is still running (only the target itself being live
+  answers 409). An empty retry resumes the whole tail and still needs
+  every pass idle
 - the CLI prints the same per-pass timings after `letsreview layers`
 
 API (default and project-scoped forms):
 
 ```txt
-GET  /api/change-stack/pipeline
 GET  /api/projects/{projectID}/change-stack/pipeline
-POST /api/change-stack/pipeline/retry
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 ```
 
@@ -419,11 +519,13 @@ runId, stale }`. `diffHash` fingerprints the diff the run was generated
 from and `runId` names the immutable snapshot a retry reuses; `stale` is
 `true` when the live diff no longer matches the hash (omitted when the
 snapshot carries no diffHash). `POST` accepts
-`{ "pass": "layers"|"security"|"review"|"" }` (empty resumes from the first
+`{ "pass": "layers"|"describe"|"security"|"review"|"" }` (empty resumes from the first
 unfinished pass, or starts the pipeline when idle) and returns `202`; a
 second run while one is in flight returns `409`. Retry re-runs the failed
 tail against the run's persisted snapshot — it never re-renders the
-working tree; starting a new run is the refresh path.
+working tree; starting a new run is the refresh path. Persisted states
+recorded before the describe split (three passes) gain a pending describe
+row on read; their stored overall is left untouched.
 
 ### Persisted state and provenance
 
@@ -490,7 +592,6 @@ Behavior:
 API:
 
 ```txt
-GET /api/change-stack/blast
 GET /api/projects/{projectID}/change-stack/blast
 ```
 
@@ -511,7 +612,6 @@ Supported diff types:
 Create session through UI or API:
 
 ```txt
-POST /api/sessions
 POST /api/projects/{projectID}/sessions
 ```
 
@@ -561,19 +661,23 @@ Diffs render as DOM split rows (old pane | new pane) inside file cards.
 Hash routes carry the project ID so a review URL is shareable:
 
 ```txt
+#/projects                                       (projects list — the bare URL)
 #/project/<projectID>/overview
 #/project/<projectID>/blast-radius
 #/project/<projectID>/layers/<n>                 (files view, all files)
 #/project/<projectID>/layers/<n>?view=diagrams   (sequence diagrams)
 #/project/<projectID>/layers/<n>?view=files&file=<path>   (file tree + one diff)
 #/project/<projectID>/files[?file=<path>]        (flat all-files view — every changed file across layers, layer-independent)
+#/project/<projectID>/comments                   (all reviewer comments + submit review)
+#/project/<projectID>/history                    (submitted review history, persisted in .git/letsreview)
 ```
 
-Project-less forms (`#/overview`, `#/layers/1`) resolve to the default
-project; the URL upgrades to the project-scoped form once the project is
-known. The URL the CLI prints (`#/project/<id>/overview`) opens the same
-place; a legacy `?project=<id>` query param is still accepted and stripped
-from the address bar.
+There is no default project. Project-less review URLs (`#/overview`,
+`#/layers/1`) exist only in static demo preview without a server; with a
+server they redirect to `#/projects`. The projects list is also where a
+project can be closed (deregistered) — its in-memory review state is dropped
+and the owning CLI process exits on its next heartbeat. If the project behind
+an open tab is closed or expires, the UI bounces to `#/projects`.
 
 ## Keyboard Navigation
 
@@ -582,11 +686,21 @@ from the address bar.
 - `Escape` — close the search modal or comment composer
 - `Cmd+Enter` / `Ctrl+Enter` — save the comment in the composer
 
+In the files view, vim-style movement over diff rows:
+
+- `j` / `k` or `↓` / `↑` — move the cursor down / up one diff row
+- `Shift` + a movement — extend a selection range from the anchor row
+- `c` or `Enter` — open the comment composer on the cursor row (or the whole
+  selected range, when one is selected)
+- `h` / `l` — jump to the first row of the previous / next file
+- `Escape` — clear the selection
+
 ## Selecting Lines
 
 Click any added or deleted line to open the comment composer anchored to that
-line. The comment icon in a file header opens a file-level composer. Added
-lines anchor to new-file line numbers, deletions to old-file numbers.
+line — or move the keyboard cursor and press `c`. The comment icon in a file
+header opens a file-level composer. Added lines anchor to new-file line
+numbers, deletions to old-file numbers.
 
 ## Comments
 
@@ -605,10 +719,10 @@ Comment behavior:
 API:
 
 ```txt
-POST   /api/sessions/{id}/feedback
-DELETE /api/sessions/{id}/feedback/{feedbackID}
-PATCH  /api/sessions/{id}/feedback/{feedbackID}/resolve
-GET    /api/sessions/{id}/agent-payload
+POST   /api/projects/{projectID}/sessions/{id}/feedback
+DELETE /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}
+PATCH  /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/resolve
+GET    /api/projects/{projectID}/sessions/{id}/agent-payload
 ```
 
 Agent payload includes comment ID and resolved status:
@@ -648,7 +762,6 @@ Behavior:
 API:
 
 ```txt
-POST /api/sessions/{id}/submit-review
 POST /api/projects/{projectID}/sessions/{id}/submit-review
 ```
 
@@ -668,10 +781,10 @@ create them (comments + submit cover the human-to-agent loop). Agents and
 scripts can still use the endpoints:
 
 ```txt
-POST /api/sessions/{id}/explain
-GET  /api/sessions/{id}/explanation-requests
-GET  /api/sessions/{id}/explanations
-POST /api/sessions/{id}/explanations
+POST /api/projects/{projectID}/sessions/{id}/explain
+GET  /api/projects/{projectID}/sessions/{id}/explanation-requests
+GET  /api/projects/{projectID}/sessions/{id}/explanations
+POST /api/projects/{projectID}/sessions/{id}/explanations
 ```
 
 Flow:
@@ -698,7 +811,7 @@ Default HTTP address:
 Override:
 
 ```sh
-./letsreview mcp -addr 127.0.0.1:6000
+./letsreview mcp --addr 127.0.0.1:6000
 ```
 
 MCP protocol is JSON-RPC over stdio, served with `mark3labs/mcp-go` (`internal/mcp/server.go`). It implements:
@@ -891,17 +1004,16 @@ Recommended agent flow:
 Change-stack endpoints (what the web UI uses):
 
 ```txt
-GET /api/change-stack/overview                     (default project)
-GET /api/change-stack/blast                        (default project)
-GET /api/change-stack/pipeline                     (default project)
-POST /api/change-stack/pipeline/retry              (default project)
 GET /api/projects/{projectID}/change-stack/overview
 GET /api/projects/{projectID}/change-stack/revision
 GET /api/projects/{projectID}/change-stack/layers/{layerID}
 GET /api/projects/{projectID}/change-stack/blast
+GET /api/projects/{projectID}/change-stack/files          (every file WITH its full diff, bulk-loaded once by the files view)
+GET /api/projects/{projectID}/change-stack/files/{path}  (one file with its full diff; fallback only)
 GET /api/projects/{projectID}/change-stack/pipeline
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 POST /api/projects/{projectID}/apply-suggestion    (write a suggested change into the working tree)
+GET /api/projects/{projectID}/reviews              (submitted review history, newest first)
 GET /demo.json                                     (bundled demo stack for static preview)
 ```
 
@@ -925,25 +1037,19 @@ fenced code blocks). The next stack poll rebuilds from the changed diff, so
 the applied edit appears in the UI immediately and the pipeline card marks
 the previous run's artifacts stale.
 
-Legacy/default-project routes:
+Project registry and health:
 
 ```txt
-GET    /api/health
-GET    /api/live
-GET    /api/sessions
-POST   /api/sessions
-GET    /api/sessions/{id}
-DELETE /api/sessions/{id}
-POST   /api/sessions/{id}/explain
-POST   /api/sessions/{id}/feedback
-DELETE /api/sessions/{id}/feedback/{feedbackID}
-PATCH  /api/sessions/{id}/feedback/{feedbackID}/resolve
-GET    /api/sessions/{id}/agent-payload
-POST   /api/sessions/{id}/submit-review
-POST   /api/sessions/{id}/explanations
-GET    /api/sessions/{id}/explanations
-GET    /api/sessions/{id}/explanation-requests
+GET    /api/health                                  ({"status":"ok"} — no project fields)
+GET    /api/projects                                (list registered projects, oldest first)
+POST   /api/projects                                (register/join with {"repoPath"})
+DELETE /api/projects/{projectID}                    (close: drop in-memory review state)
+POST   /api/projects/{projectID}/heartbeat          (called by CLI processes every 10s)
 ```
+
+`GET /api/projects` returns
+`[{ id, repoPath, repo, createdAt, lastPing, pinned }]`. The server expires
+projects whose `lastPing` is older than 45s unless `pinned` (MCP-owned).
 
 Project-scoped routes:
 
@@ -1047,7 +1153,7 @@ Each `letsreview` server process appends its PID on start. On exit, it removes i
 Another server may already be running. Current CLI tries to join it by registering repo. If join also fails, use different address:
 
 ```sh
-./letsreview -addr 127.0.0.1:6000 /path/to/repo
+./letsreview --addr 127.0.0.1:6000 /path/to/repo
 ```
 
 ### Non-Git directory error
@@ -1079,7 +1185,7 @@ Expected for now. Server state is in memory.
 Make sure address matches:
 
 ```sh
-./letsreview mcp -addr 127.0.0.1:55492
+./letsreview mcp --addr 127.0.0.1:55492
 ```
 
 If MCP starts HTTP server itself, it uses same address value.

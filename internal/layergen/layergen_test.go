@@ -2,6 +2,7 @@ package layergen
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,13 +12,22 @@ import (
 	"time"
 )
 
-// cannedLayers is the compact grouping output: manifest ids and text
-// only — no paths, counts, statuses, or totals, which Go hydrates. It
-// covers exactly the diff gitRepoWithChanges produces (new.txt = file-1).
+// cannedLayers is the lean grouping output: manifest ids and grouping
+// text only — no summaries, no overview (the describe pass writes prose).
+// It covers exactly the diff gitRepoWithChanges produces (new.txt =
+// file-1). Paths, counts, statuses, and totals are hydrated by Go.
 const cannedLayers = "Some preamble from the agent.\n\n" +
 	"```json\n" +
-	`{"layers":[{"title":"Add new file content","description":"Adds new.txt with two lines.","files":[{"id":"file-1","summary":"Adds the new file."}]}],"summary":"Adds new.txt."}` +
+	`{"layers":[{"title":"Add new file content","description":"Adds new.txt with two lines.","files":[{"id":"file-1"}]}]}` +
 	"\n```\n\nTrailing chatter."
+
+// cannedDescribe is the describe output for the same fixture: a one-line
+// file summary, one hunk summary inside new.txt's new-side span ([1,2]),
+// and the two-sentence overview.
+const cannedDescribe = "```json\n" + `{
+ "files":[{"id":"file-1","summary":"Adds the new file.","summaries":[{"lines":[1,2],"severity":"low","text":"Adds two lines."}]}],
+ "summary":"Adds new.txt with two lines. Nothing risky in this change."
+}` + "\n```\n"
 
 const cannedSecurity = "```json\n" + `{
  "schemaVersion":2,"candidates":[]
@@ -28,25 +38,24 @@ const cannedReview = "```json\n" + `{
 }` + "\n```\n"
 
 // fakeAgent writes a shell script that prints canned JSON per pass — the
-// layering prompt contains "coherent product capabilities", the security
-// prompt contains "attacker-controlled inputs", anything else gets the
-// review shape — and captures the diff file the runner was pointed at, so
-// the test can verify the pipeline rendered the right repo's diff. The
-// script's name carries "agy" so the capability check accepts it; these
-// tests exercise pipeline plumbing, not isolation, so they disable the OS
-// sandbox wrapper (the boundary tests exercise it).
+// layering prompt contains "coherent product capabilities", the describe
+// prompt contains "writes prose only", the security prompt contains
+// "attacker-controlled inputs", anything else gets the review shape — and
+// captures every invocation's argv (prompts included) so the test can
+// verify the pipeline rendered the right repo's diff. The script's name
+// carries "agy" so the capability check accepts it.
 func fakeAgent(t *testing.T, captureDir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent script is unix-only")
 	}
-	t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
 	path := filepath.Join(t.TempDir(), "fake-agy")
 	script := "#!/bin/sh\n" +
-		"diffpath=$(printf '%s' \"$*\" | grep -o '[^ ]*letsreview-run-[^ ]*/inputs/review\\.diff' | head -1)\n" +
-		"[ -n \"$diffpath\" ] && cp \"$diffpath\" " + captureDir + "/captured.diff\n" +
+		"printf '%s\\n---CALL---\\n' \"$*\" >> " + captureDir + "/calls.txt\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
 		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
+		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
+		"  cat <<'DESCRIBE'\n" + cannedDescribe + "\nDESCRIBE\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  cat <<'SEC'\n" + cannedSecurity + "\nSEC\n" +
 		"else\n" +
@@ -111,6 +120,7 @@ func TestRenderPromptPrependsPolicyOnce(t *testing.T) {
 	}
 	for name, tmpl := range map[string]string{
 		"layering": layeringPrompt,
+		"describe": describePrompt,
 		"security": securityPrompt,
 		"review":   reviewPrompt,
 	} {
@@ -179,9 +189,10 @@ func TestRunnerArgsMatchPipelineShapes(t *testing.T) {
 	}
 	assertNoBypassFlags(t, "agy", args)
 
-	// Harnesses without a real permission-restriction facility fail closed
-	// instead of falling back to an auto-approved invocation shape.
-	for _, unsupported := range []string{"opencode2", "pi", "my-custom-agent"} {
+	// Harnesses without a known invocation shape fail closed instead of
+	// falling back to a guessed one. (opencode matches by name and is
+	// supported; pi/custom agents are not.)
+	for _, unsupported := range []string{"pi", "my-custom-agent"} {
 		cfg := RunnerConfig{Bin: unsupported, Model: "m2", DiffPath: "/tmp/x/inputs/review.diff"}.withDefaults()
 		if _, err := cfg.argsFor("PROMPT"); err == nil {
 			t.Fatalf("%s should fail closed without an enforcement-capable harness", unsupported)
@@ -199,12 +210,14 @@ func TestRunnerArgsMatchHarnessShapes(t *testing.T) {
 	}{
 		{"codex", "", []string{"exec", "-s", "read-only", "--ephemeral", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp/x/inputs", "-m", "m", "PROMPT"}, false, nil},
 		{"/opt/codex", "", []string{"exec", "-s", "read-only"}, false, nil},
-		{"codex", "high", nil, true, nil},                         // codex has no reasoning flag
+		{"codex", "low", []string{"-c", "model_reasoning_effort=low"}, false, nil}, // codex effort rides config
+		{"codex", "turbo", nil, true, nil},                        // unknown effort rejected
 		{"agy", "high", []string{"--effort", "high"}, false, nil}, // agy reasoning plumbed
 		{"agy", "bogus", nil, true, nil},                          // unknown effort rejected
-		{"pi", "", nil, true, nil},                                // no enforcement facility
+		{"opencode", "", []string{"run", "-m", "m", "--format", "json", "PROMPT"}, false, nil},
+		{"pi", "", nil, true, nil}, // no enforcement facility
 		{"/usr/local/bin/pi", "", nil, true, nil},
-		{"opencode", "", nil, true, nil}, // --auto is exactly what we must not do
+		{"opencode", "low", []string{"-m", "m#low"}, false, nil}, // effort rides #variant
 		{"my-custom-agent", "", nil, true, nil},
 	}
 	for _, tc := range cases {
@@ -295,6 +308,7 @@ func TestOverallDerivation(t *testing.T) {
 		{"all done", mk(PassDone, PassDone, PassDone), PassDone},
 		{"failed stops", mk(PassDone, PassFailed, PassPending), PassFailed},
 		{"first failed", mk(PassFailed, PassPending, PassPending), PassFailed},
+		{"failed sibling keeps running overall", mk(PassDone, PassFailed, PassRunning), PassRunning},
 	}
 	for _, tc := range cases {
 		if got := overallOf(tc.in); got != tc.want {
@@ -323,7 +337,6 @@ func failAfterLayers(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake agent script is unix-only")
 	}
-	t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
 	path := filepath.Join(t.TempDir(), "flaky-agy.sh")
 	script := "#!/bin/sh\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
@@ -351,12 +364,17 @@ func TestPipelineStopsOnFailureAndRetryResumes(t *testing.T) {
 	if outcome.Passes[0].Status != PassDone {
 		t.Fatalf("layers should be done, got %s", outcome.Passes[0].Status)
 	}
-	// Security and review run concurrently, so both fail together.
+	// Describe fails with the later passes (the fake explodes on every
+	// non-layering prompt); security and review run concurrently, so all
+	// three fail together.
 	if outcome.Passes[1].Status != PassFailed {
-		t.Fatalf("security should be failed, got %s", outcome.Passes[1].Status)
+		t.Fatalf("describe should be failed, got %s", outcome.Passes[1].Status)
 	}
 	if outcome.Passes[2].Status != PassFailed {
-		t.Fatalf("review should be failed, got %s", outcome.Passes[2].Status)
+		t.Fatalf("security should be failed, got %s", outcome.Passes[2].Status)
+	}
+	if outcome.Passes[3].Status != PassFailed {
+		t.Fatalf("review should be failed, got %s", outcome.Passes[3].Status)
 	}
 	if pipe.Snapshot().Overall != PassFailed {
 		t.Fatalf("overall should be failed, got %s", pipe.Snapshot().Overall)
@@ -364,6 +382,7 @@ func TestPipelineStopsOnFailureAndRetryResumes(t *testing.T) {
 
 	// Retry while still failing targets security again without redoing layers.
 	before := outcome.Passes[0].Attempt
+	describeBefore := outcome.Passes[1].Attempt
 	outcome, err = pipe.Retry(context.Background(), PassSecurity)
 	if err == nil {
 		t.Fatal("expected retry to fail again")
@@ -371,8 +390,11 @@ func TestPipelineStopsOnFailureAndRetryResumes(t *testing.T) {
 	if outcome.Passes[0].Attempt != before {
 		t.Fatalf("retry should not redo layers: attempts %d -> %d", before, outcome.Passes[0].Attempt)
 	}
-	if outcome.Passes[1].Attempt != 2 {
-		t.Fatalf("expected 2 security attempts, got %d", outcome.Passes[1].Attempt)
+	if outcome.Passes[1].Attempt != describeBefore {
+		t.Fatalf("retry from security should not redo describe: attempts %d -> %d", describeBefore, outcome.Passes[1].Attempt)
+	}
+	if outcome.Passes[2].Attempt != 2 {
+		t.Fatalf("expected 2 security attempts, got %d", outcome.Passes[2].Attempt)
 	}
 }
 
@@ -398,18 +420,45 @@ func TestGenerateReadsDiffFile(t *testing.T) {
 	if outcome.Result.LayersPath == "" || outcome.Result.FindingsPath == "" {
 		t.Fatalf("expected artifacts, got %+v", outcome.Result)
 	}
-	captured, err := os.ReadFile(filepath.Join(capture, "captured.diff"))
+	// The layering prompt must inline the target repo's file index (the
+	// harness sandbox denies file reads, so nothing may arrive by path).
+	calls, err := os.ReadFile(filepath.Join(capture, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(captured), "+alpha") {
-		t.Fatalf("agent did not receive the diff file contents:\n%s", captured)
+	if !strings.Contains(string(calls), `"path":"new.txt"`) {
+		t.Fatalf("layering prompt lacks the target repo's file index:\n%s", calls)
+	}
+}
+
+func TestEmptyScopeSkipsInsteadOfFailing(t *testing.T) {
+	// A whitespace-only diff file is an empty review scope: renderDiff
+	// reports ErrEmptyDiff so callers skip the pipeline, never fail it.
+	diffPath := filepath.Join(t.TempDir(), "input.diff")
+	if err := os.WriteFile(diffPath, []byte("  \n\t\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{DiffFile: diffPath, OutDir: filepath.Join(t.TempDir(), "out")}
+	if _, err := opts.renderDiff(context.Background()); !errors.Is(err, ErrEmptyDiff) {
+		t.Fatalf("expected ErrEmptyDiff, got %v", err)
+	}
+	if empty, err := opts.EmptyScope(context.Background()); err != nil || !empty {
+		t.Fatalf("expected empty scope, got empty=%v err=%v", empty, err)
+	}
+	// A real diff is not empty.
+	realPath := filepath.Join(t.TempDir(), "real.diff")
+	if err := os.WriteFile(realPath, []byte("diff --git a/x b/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realOpts := Options{DiffFile: realPath, OutDir: filepath.Join(t.TempDir(), "out")}
+	if empty, err := realOpts.EmptyScope(context.Background()); err != nil || empty {
+		t.Fatalf("expected non-empty scope, got empty=%v err=%v", empty, err)
 	}
 }
 
 func TestPassRunnersCarryDiffPath(t *testing.T) {
 	runners := Options{}.runners("/tmp/x/d.diff", "")
-	for _, name := range []PassName{PassLayers, PassSecurity, PassReview} {
+	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity, PassReview} {
 		if runners[name].DiffPath != "/tmp/x/d.diff" {
 			t.Fatalf("%s DiffPath = %q, want the staged diff", name, runners[name].DiffPath)
 		}
@@ -446,11 +495,11 @@ func TestPassRunnersDefaultToFastLayers(t *testing.T) {
 	if runners[PassLayers].Model != DefaultModel {
 		t.Fatalf("layers model = %q, want %q", runners[PassLayers].Model, DefaultModel)
 	}
-	if runners[PassSecurity].Bin != DefaultBin || runners[PassReview].Bin != DefaultBin {
-		t.Fatalf("security/review should stay on %q", DefaultBin)
+	if runners[PassSecurity].Bin != DefaultBin || runners[PassReview].Bin != DefaultBin || runners[PassDescribe].Bin != DefaultBin {
+		t.Fatalf("describe/security/review should stay on %q", DefaultBin)
 	}
-	if runners[PassSecurity].Model != DefaultModel || runners[PassReview].Model != DefaultModel {
-		t.Fatalf("security/review should stay on %q", DefaultModel)
+	if runners[PassSecurity].Model != DefaultModel || runners[PassReview].Model != DefaultModel || runners[PassDescribe].Model != DefaultModel {
+		t.Fatalf("describe/security/review should stay on %q", DefaultModel)
 	}
 }
 
@@ -470,8 +519,8 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := outcome.Result
-	if len(outcome.Passes) != 3 {
-		t.Fatalf("expected 3 pass states, got %d", len(outcome.Passes))
+	if len(outcome.Passes) != 4 {
+		t.Fatalf("expected 4 pass states, got %d", len(outcome.Passes))
 	}
 	for _, ps := range outcome.Passes {
 		if ps.Status != PassDone {
@@ -482,15 +531,17 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 		}
 	}
 
-	// The diff handed to the agent must be the target repo's diff (regression:
-	// RepoPath was once dropped, diffing the CLI's working directory instead).
-	captured, err := os.ReadFile(filepath.Join(capture, "captured.diff"))
+	// The prompt handed to the agent must describe the target repo's diff
+	// (regression: RepoPath was once dropped, diffing the CLI's working
+	// directory instead). The layering call inlines the file index; the
+	// analysis calls inline the diff content.
+	calls, err := os.ReadFile(filepath.Join(capture, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(captured), "diff --git a/new.txt b/new.txt") ||
-		!strings.Contains(string(captured), "+alpha") {
-		t.Fatalf("captured diff is not the target repo's diff:\n%s", captured)
+	if !strings.Contains(string(calls), `"path":"new.txt"`) ||
+		!strings.Contains(string(calls), "+alpha") {
+		t.Fatalf("captured prompts are not the target repo's diff:\n%s", calls)
 	}
 
 	layersRaw, err := os.ReadFile(res.LayersPath)
@@ -499,6 +550,13 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 	}
 	if !strings.Contains(string(layersRaw), "\"Add new file content\"") {
 		t.Fatalf("layers artifact malformed: %s", layersRaw)
+	}
+	// The describe pass merges prose into the layers artifact: the file
+	// one-liner, a hunk summary, and the overview summary.
+	for _, want := range []string{"\"Adds the new file.\"", "\"Adds two lines.\"", "\"Adds new.txt with two lines."} {
+		if !strings.Contains(string(layersRaw), want) {
+			t.Fatalf("layers artifact lacks describe prose %s: %s", want, layersRaw)
+		}
 	}
 	securityRaw, err := os.ReadFile(res.SecurityPath)
 	if err != nil {
@@ -552,6 +610,8 @@ func (b blockRunner) Run(ctx context.Context, prompt string) (string, error) {
 		out = cannedSecurity
 	case strings.Contains(prompt, "coherent product capabilities"):
 		out = cannedLayers
+	case strings.Contains(prompt, "writes prose only"):
+		out = cannedDescribe
 	}
 	select {
 	case <-b.release:
@@ -578,6 +638,7 @@ func TestRetryWhileRunningIsRejected(t *testing.T) {
 		Timeout:  5 * time.Second,
 		Exec: map[PassName]AgentRunner{
 			PassLayers:   blockRunner{release: release},
+			PassDescribe: blockRunner{release: release},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
 		},
@@ -607,6 +668,140 @@ func TestRetryWhileRunningIsRejected(t *testing.T) {
 	<-done
 }
 
+func TestRetryPassRunsAloneWhileSiblingRuns(t *testing.T) {
+	repo := gitRepoWithChanges(t)
+	out := filepath.Join(t.TempDir(), "out")
+	secRelease := make(chan struct{})
+	pipe := NewPipeline(Options{
+		RepoPath: repo,
+		OutDir:   out,
+		Timeout:  10 * time.Second,
+		Exec: map[PassName]AgentRunner{
+			PassLayers:   cannedRunner{cannedLayers},
+			PassDescribe: cannedRunner{cannedDescribe},
+			PassSecurity: blockRunner{release: secRelease},
+			PassReview:   cannedRunner{cannedReview},
+		},
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = pipe.Run(context.Background())
+	}()
+	statusOf := func(snap PipelineStatus, name PassName) (PassStatus, int) {
+		for _, ps := range snap.Passes {
+			if ps.Name == name {
+				return ps.Status, ps.Attempt
+			}
+		}
+		return "", 0
+	}
+	// Wait until security is still running while review already landed.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		snap := pipe.Snapshot()
+		sec, _ := statusOf(snap, PassSecurity)
+		rev, _ := statusOf(snap, PassReview)
+		if sec == PassRunning && rev == PassDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(secRelease)
+			<-done
+			t.Fatalf("security never ran while review was done: %s/%s", sec, rev)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Lone retry of review: only review resets and re-runs.
+	outcome, err := pipe.RetryPass(context.Background(), PassReview)
+	if err != nil {
+		close(secRelease)
+		<-done
+		t.Fatalf("lone review retry: %v", err)
+	}
+	_ = outcome
+	snap := pipe.Snapshot()
+	if _, att := statusOf(snap, PassReview); att != 2 {
+		t.Fatalf("expected 2 review attempts, got %d", att)
+	}
+	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity} {
+		st, att := statusOf(snap, name)
+		wantAtt := 1
+		if name == PassSecurity {
+			if st != PassRunning {
+				close(secRelease)
+				<-done
+				t.Fatalf("security must still be running, got %s", st)
+			}
+		}
+		if att != wantAtt {
+			close(secRelease)
+			<-done
+			t.Fatalf("sibling %s must not re-run: attempt %d", name, att)
+		}
+	}
+
+	close(secRelease)
+	<-done
+	if snap := pipe.Snapshot(); snap.Overall != PassDone {
+		t.Fatalf("expected done after releasing security, got %v", snap)
+	}
+}
+
+func TestRetryPassRejectsRunningTargetAndUnknownPass(t *testing.T) {
+	repo := gitRepoWithChanges(t)
+	out := filepath.Join(t.TempDir(), "out")
+	secRelease := make(chan struct{})
+	pipe := NewPipeline(Options{
+		RepoPath: repo,
+		OutDir:   out,
+		Timeout:  10 * time.Second,
+		Exec: map[PassName]AgentRunner{
+			PassLayers:   cannedRunner{cannedLayers},
+			PassDescribe: cannedRunner{cannedDescribe},
+			PassSecurity: blockRunner{release: secRelease},
+			PassReview:   cannedRunner{cannedReview},
+		},
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = pipe.Run(context.Background())
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		running := false
+		for _, ps := range pipe.Snapshot().Passes {
+			if ps.Name == PassSecurity && ps.Status == PassRunning {
+				running = true
+			}
+		}
+		if running {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(secRelease)
+			<-done
+			t.Fatal("security never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := pipe.RetryPass(context.Background(), PassSecurity); !errors.Is(err, ErrPassRunning) {
+		close(secRelease)
+		<-done
+		t.Fatalf("expected ErrPassRunning, got %v", err)
+	}
+	if _, err := pipe.RetryPass(context.Background(), "nope"); err == nil {
+		close(secRelease)
+		<-done
+		t.Fatal("expected unknown pass to fail")
+	}
+	close(secRelease)
+	<-done
+}
+
 func TestSecurityAndReviewRunInParallel(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	out := filepath.Join(t.TempDir(), "out")
@@ -618,6 +813,7 @@ func TestSecurityAndReviewRunInParallel(t *testing.T) {
 		Timeout:  10 * time.Second,
 		Exec: map[PassName]AgentRunner{
 			PassLayers:   cannedRunner{cannedLayers},
+			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: blockRunner{release: secRelease},
 			PassReview:   blockRunner{release: revRelease},
 		},

@@ -9,6 +9,12 @@ web-build:
 web-dev:
 	cd internal/server/web && npm run dev
 
+# Go backend with live reload (needs `air`: go install github.com/air-verse/air@latest).
+# Usage: make go-watch REPO=/path/to/repo [ARGS="--addr 127.0.0.1:55599"]
+go-watch:
+	@command -v air >/dev/null || (echo "air not found: go install github.com/air-verse/air@latest" && exit 1)
+	air -- $(ARGS) $(REPO)
+
 demo-stack:
 	go run ./scripts/build-demo \
 	  -diff diff-example2 \
@@ -31,7 +37,8 @@ help:
 	@echo "Targets:"
 	@echo "  build        Build letsreview binary"
 	@echo "  web-build    Install web deps and build the embedded SPA (web/dist)"
-	@echo "  web-dev      Run the vite dev server with HMR (proxies /api to :55492)"
+	@echo "  web-dev      Run the vite dev server with HMR on :55491 (proxies /api to :55492)"
+	@echo "  go-watch     Rebuild/restart the Go server on .go changes (REPO=<repo> [ARGS=...])"
 	@echo "  demo-stack   Regenerate the offline demo stack (web/public/demo.json)"
 	@echo "  test         Run all tests"
 	@echo "  vet          Run go vet"

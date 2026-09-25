@@ -284,3 +284,19 @@ export const IconBot = (p: P) => (
     <path d="M9 17h6" />
   </svg>
 );
+
+export const IconEye = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+export const IconEyeOff = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M10.7 5.1A10.4 10.4 0 0 1 22 12a10.5 10.5 0 0 1-1.4 2.5" />
+    <path d="M14.1 14.2a3 3 0 0 1-4.2-4.2" />
+    <path d="M17.5 17.5A10.5 10.5 0 0 1 2 12a10.4 10.4 0 0 1 4.4-5.1" />
+    <path d="m2 2 20 20" />
+  </svg>
+);

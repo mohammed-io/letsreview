@@ -25,37 +25,43 @@ import (
 
 // ---------- view model (JSON-shaped for the web UI) ----------
 
-// Row is one logical diff line. Type is "ctx", "add" or "del"; the JSON shape
-// matches the UI clone's DiffRow union. OldCode/NewCode are always emitted
-// (possibly "") — an omitted key would become undefined in the UI and crash
-// the syntax highlighter on legitimately empty added lines.
-type Row struct {
-	Type    string `json:"type"`
-	OldNo   int    `json:"oldNo,omitempty"`
-	NewNo   int    `json:"newNo,omitempty"`
-	OldCode string `json:"oldCode"`
-	NewCode string `json:"newCode"`
+// HunkSummary is one per-hunk change summary from the layering pass: a
+// new-file line range, an attention severity for the human reviewer, and
+// the text. Rendered in the file's Summaries list; never a finding.
+type HunkSummary struct {
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Severity string `json:"severity"`
+	Text     string `json:"text"`
 }
 
-// Section is either a collapsed bar ("collapsed", Count unmodified lines) or a
-// run of rendered rows ("rows").
-type Section struct {
-	Type  string `json:"type"`
-	Count int    `json:"count,omitempty"`
-	Rows  []Row  `json:"rows,omitempty"`
-}
-
-// File is one changed file inside a layer.
+// File is one changed file inside a layer. Diff carries the file's raw
+// unified diff — the frontend parses, aligns, and highlights it; the server
+// never ships prebuilt row models.
 type File struct {
-	Path           string    `json:"path"`
-	Lang           string    `json:"lang"`
-	Status         string    `json:"status"`
-	Added          int       `json:"added"`
-	Deleted        int       `json:"deleted"`
-	Binary         bool      `json:"binary"`
-	WhitespaceOnly bool      `json:"whitespaceOnly"`
-	Summary        string    `json:"summary,omitempty"`
-	Sections       []Section `json:"sections"`
+	Path           string        `json:"path"`
+	Lang           string        `json:"lang"`
+	Status         string        `json:"status"`
+	Added          int           `json:"added"`
+	Deleted        int           `json:"deleted"`
+	Binary         bool          `json:"binary"`
+	WhitespaceOnly bool          `json:"whitespaceOnly"`
+	Summary        string        `json:"summary,omitempty"`
+	Hunks          []HunkRange   `json:"hunks,omitempty"`
+	HunkSummaries  []HunkSummary `json:"hunkSummaries,omitempty"`
+	Diff           string        `json:"diff"`
+	// MaybeIgnored marks alert-layer files classified by suggestion rather
+	// than by an exact .gitignore match (heuristic generated-artifact
+	// pattern or AI flag from the layering pass).
+	MaybeIgnored bool `json:"maybeIgnored,omitempty"`
+}
+
+// HunkRange is one changed hunk of the file, in new-file line numbers. A
+// deletion-only hunk collapses to the insertion point (NewEnd == NewStart).
+// Derived deterministically from the diff's @@ headers — never from a model.
+type HunkRange struct {
+	NewStart int `json:"newStart"`
+	NewEnd   int `json:"newEnd"`
 }
 
 // Diagram is a sequence diagram shown on a layer's Diagrams view.
@@ -89,6 +95,8 @@ type Layer struct {
 	Major       int       `json:"major,omitempty"`
 	Minor       int       `json:"minor,omitempty"`
 	Trivial     int       `json:"trivial,omitempty"`
+	Additions   int       `json:"additions"`
+	Deletions   int       `json:"deletions"`
 	Files       []File    `json:"files"`
 	Diagrams    []Diagram `json:"diagrams"`
 }
@@ -127,15 +135,20 @@ type BlastNode struct {
 	Security   []string `json:"security,omitempty"`
 	Impact     string   `json:"impact,omitempty"`
 	Stack      int      `json:"stack,omitempty"`
+	FilePath   string   `json:"filePath,omitempty"`
+	LayerID    int      `json:"layerId,omitempty"`
+	Why        string   `json:"why,omitempty"`
 }
 
 // BlastEdge is a dependency arrow in the blast-radius graph.
 type BlastEdge struct {
-	From  string `json:"from"`
-	To    string `json:"to"`
-	Kind  string `json:"kind"`
-	Label string `json:"label,omitempty"`
-	Badge string `json:"badge,omitempty"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Kind       string `json:"kind"`
+	Label      string `json:"label,omitempty"`
+	Badge      string `json:"badge,omitempty"`
+	Confidence string `json:"confidence,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 }
 
 // Finding is a review finding shown on the overview page.
@@ -239,6 +252,9 @@ type BlastNodeIn struct {
 	Security   []string `json:"security"`
 	Impact     string   `json:"impact"`
 	Stack      int      `json:"stack"`
+	FilePath   string   `json:"filePath"`
+	LayerID    int      `json:"layerId"`
+	Why        string   `json:"why"`
 }
 
 // ActivityCounts is the counter row on the activity card.
@@ -279,8 +295,8 @@ type Stack struct {
 }
 
 // Summarized returns a copy of the stack whose layer files carry metadata only
-// (paths, counts, summaries) and no diff sections. It backs the overview
-// endpoint; full sections are served per layer by FullLayer.
+// (paths, counts, summaries) and no diff text. It backs the overview
+// endpoint; the full per-file diff is served per layer by FullLayer.
 func (s *Stack) Summarized() *Stack {
 	out := *s
 	out.Layers = make([]Layer, len(s.Layers))
@@ -288,7 +304,7 @@ func (s *Stack) Summarized() *Stack {
 		shallow := layer
 		shallow.Files = make([]File, len(layer.Files))
 		for j, f := range layer.Files {
-			f.Sections = []Section{}
+			f.Diff = ""
 			shallow.Files[j] = f
 		}
 		if shallow.Diagrams == nil {
@@ -300,6 +316,19 @@ func (s *Stack) Summarized() *Stack {
 }
 
 // FullLayer returns the layer with the given id including diff sections.
+// FullFile returns one file — with full diff sections — from whichever layer
+// holds it. Powers the layer-independent per-file files view.
+func (s *Stack) FullFile(path string) (File, bool) {
+	for i := range s.Layers {
+		for _, f := range s.Layers[i].Files {
+			if f.Path == path {
+				return f, true
+			}
+		}
+	}
+	return File{}, false
+}
+
 func (s *Stack) FullLayer(id int) (Layer, bool) {
 	for _, layer := range s.Layers {
 		if layer.ID == id {
@@ -318,19 +347,26 @@ func (s *Stack) FullLayer(id int) (Layer, bool) {
 // ---------- input JSON (review pipeline output) ----------
 
 // LayersJSON is the shape of layers-output.json: the LLM layering pass.
+// GitIgnored is optional: paths the pass flags as generated or local-only.
+// Absent in older artifacts — nil means the pass offered no suggestions.
 type LayersJSON struct {
 	Layers []struct {
 		ID          int    `json:"id"`
 		Title       string `json:"title"`
 		Description string `json:"description"`
 		Files       []struct {
-			Path    string `json:"path"`
-			Status  string `json:"status"`
-			Added   int    `json:"added"`
-			Deleted int    `json:"deleted"`
-			Summary string `json:"summary"`
+			Path          string        `json:"path"`
+			Status        string        `json:"status"`
+			Added         int           `json:"added"`
+			Deleted       int           `json:"deleted"`
+			Summary       string        `json:"summary"`
+			HunkSummaries []HunkSummary `json:"hunkSummaries"`
 		} `json:"files"`
 	} `json:"layers"`
+	GitIgnored []struct {
+		Path   string `json:"path"`
+		Reason string `json:"reason"`
+	} `json:"gitignored"`
 	Overview struct {
 		Totals struct {
 			Files   int `json:"files"`
@@ -345,33 +381,100 @@ type LayersJSON struct {
 	} `json:"overview"`
 }
 
-// FindingsJSON is the shape of findings-output.json: the findings/blast pass.
+// BlastStatIn is one counter in the blast-radius header.
+type BlastStatIn struct {
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+// SecurityBlastIn is the blast-radius graph from a security pass.
+type SecurityBlastIn struct {
+	Stats []BlastStatIn `json:"stats"`
+	Nodes []BlastNodeIn `json:"nodes"`
+	Edges []BlastEdge   `json:"edges"`
+}
+
+// SecurityIn is the security analysis: architecture concerns plus the blast
+// graph. Shared by FindingsJSON (merged pipeline output) and SecurityOutput
+// (the standalone security pass).
+type SecurityIn struct {
+	Concerns []ConcernIn     `json:"concerns"`
+	Blast    SecurityBlastIn `json:"blast"`
+}
+
+// DiagramMessageIn is one arrow in a sequence diagram.
+type DiagramMessageIn struct {
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Label string `json:"label"`
+	Self  bool   `json:"self"`
+}
+
+// DiagramDetailIn is one sequence diagram.
+type DiagramDetailIn struct {
+	Title        string             `json:"title"`
+	Participants []string           `json:"participants"`
+	Messages     []DiagramMessageIn `json:"messages"`
+}
+
+// LayerDiagramsIn groups a layer's sequence diagrams.
+type LayerDiagramsIn struct {
+	LayerID  int               `json:"layerId"`
+	Diagrams []DiagramDetailIn `json:"diagrams"`
+}
+
+// FindingsJSON is the shape of findings-output.json: the merged review
+// pipeline output the server consumes via --findings-json (review findings
+// plus the security analysis and diagrams).
 type FindingsJSON struct {
+	Findings []Finding         `json:"findings"`
+	Security SecurityIn        `json:"security"`
+	Diagrams []LayerDiagramsIn `json:"diagrams"`
+}
+
+// SecurityOutput is the shape of security-output.json: the standalone
+// security pass (architecture concerns, blast-radius graph, diagrams).
+type SecurityOutput struct {
+	Security SecurityIn        `json:"security"`
+	Diagrams []LayerDiagramsIn `json:"diagrams"`
+}
+
+// ReviewOutput is the shape of review-output.json: the standalone strict
+// code-review pass (inline findings only).
+type ReviewOutput struct {
 	Findings []Finding `json:"findings"`
-	Security struct {
-		Concerns []ConcernIn `json:"concerns"`
-		Blast    struct {
-			Stats []struct {
-				Label string `json:"label"`
-				Count int    `json:"count"`
-			} `json:"stats"`
-			Nodes []BlastNodeIn `json:"nodes"`
-			Edges []BlastEdge   `json:"edges"`
-		} `json:"blast"`
-	} `json:"security"`
-	Diagrams []struct {
-		LayerID  int `json:"layerId"`
-		Diagrams []struct {
-			Title        string   `json:"title"`
-			Participants []string `json:"participants"`
-			Messages     []struct {
-				From  int    `json:"from"`
-				To    int    `json:"to"`
-				Label string `json:"label"`
-				Self  bool   `json:"self"`
-			} `json:"messages"`
-		} `json:"diagrams"`
-	} `json:"diagrams"`
+}
+
+// MergeFindings combines the security and review pass outputs into the merged
+// findings shape the server consumes. Nil inputs yield empty sections.
+func MergeFindings(security *SecurityOutput, review *ReviewOutput) *FindingsJSON {
+	out := &FindingsJSON{}
+	if security != nil {
+		out.Security = security.Security
+		out.Diagrams = security.Diagrams
+	}
+	if review != nil {
+		out.Findings = review.Findings
+	}
+	if out.Findings == nil {
+		out.Findings = []Finding{}
+	}
+	if out.Security.Concerns == nil {
+		out.Security.Concerns = []ConcernIn{}
+	}
+	if out.Security.Blast.Stats == nil {
+		out.Security.Blast.Stats = []BlastStatIn{}
+	}
+	if out.Security.Blast.Nodes == nil {
+		out.Security.Blast.Nodes = []BlastNodeIn{}
+	}
+	if out.Security.Blast.Edges == nil {
+		out.Security.Blast.Edges = []BlastEdge{}
+	}
+	if out.Diagrams == nil {
+		out.Diagrams = []LayerDiagramsIn{}
+	}
+	return out
 }
 
 // LoadLayersJSON reads and validates a layers-output.json file.
@@ -425,6 +528,26 @@ func LoadFindingsJSONReader(body string) (*FindingsJSON, error) {
 	return &parsed, nil
 }
 
+// LoadSecurityJSONReader parses a security-output.json pass artifact.
+// Missing keys stay zero so older or partial outputs still validate.
+func LoadSecurityJSONReader(body string) (*SecurityOutput, error) {
+	var parsed SecurityOutput
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return nil, fmt.Errorf("decode security json: %w", err)
+	}
+	return &parsed, nil
+}
+
+// LoadReviewJSONReader parses a review-output.json pass artifact (inline
+// findings only). Missing keys stay zero.
+func LoadReviewJSONReader(body string) (*ReviewOutput, error) {
+	var parsed ReviewOutput
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return nil, fmt.Errorf("decode review json: %w", err)
+	}
+	return &parsed, nil
+}
+
 // ---------- diff parsing (port of scripts/parse-diff.mjs) ----------
 
 type parsedHunk struct {
@@ -447,7 +570,7 @@ type parsedFile struct {
 	whitespaceOnly bool
 	renamed        bool
 	hunks          []parsedHunk
-	sections       []Section
+	rawDiff        string
 }
 
 func langOf(path string) string {
@@ -583,122 +706,33 @@ func parseDiff(raw string) []*parsedFile {
 		i++
 	}
 
-	buildSections(files)
+	attachRawSections(raw, files)
 	detectWhitespaceOnly(files)
 	return files
 }
 
-const (
-	contextRun = 8
-	maxRows    = 900
-)
+var rawDiffSectionRe = regexp.MustCompile(`(?m)^diff --git `)
 
-// buildSections ports the section builder: walk hunks, insert collapsed bars
-// between hunks, collapse context runs longer than 8 lines, cap at 900 rows.
-func buildSections(files []*parsedFile) {
-	for _, f := range files {
-		if f.binary || len(f.hunks) == 0 {
-			// Empty slice (not nil): the UI iterates sections unconditionally.
-			f.sections = []Section{}
-			if !f.binary && len(f.hunks) == 0 {
-				if f.status != "added" {
-					f.status = "no-diff"
-				}
-			}
-			continue
+// attachRawSections captures each file's verbatim unified-diff section — the
+// frontend parses, aligns, and highlights it client-side. It also flags
+// modified files whose diff carries no hunks as "no-diff". File order and
+// section order always agree (both follow the diff top to bottom); on any
+// mismatch the capture is skipped rather than mis-attached.
+func attachRawSections(raw string, files []*parsedFile) {
+	idx := rawDiffSectionRe.FindAllStringIndex(raw, -1)
+	if len(idx) != len(files) {
+		return
+	}
+	for i, f := range files {
+		start := idx[i][0]
+		end := len(raw)
+		if i+1 < len(idx) {
+			end = idx[i+1][0]
 		}
-		sections := []Section{}
-		prevOldEnd, prevNewEnd := 0, 0
-		rendered := 0
-		truncated := false
-
-		flushCtx := func(run []parsedRow) {
-			if len(run) == 0 {
-				return
-			}
-			if run[0].kind == "ctx" {
-				k := 0
-				for k < len(run) {
-					end := k + contextRun
-					if end > len(run) {
-						end = len(run)
-					}
-					rows := make([]Row, 0, end-k)
-					for _, r := range run[k:end] {
-						rows = append(rows, Row{Type: "ctx", OldNo: r.oldNo, NewNo: r.newNo, OldCode: r.text, NewCode: r.text})
-					}
-					sections = append(sections, Section{Type: "rows", Rows: rows})
-					k = end
-					if k < len(run) {
-						count := len(run) - k
-						if count > contextRun {
-							count = contextRun
-						}
-						sections = append(sections, Section{Type: "collapsed", Count: count})
-					}
-				}
-			} else {
-				rows := make([]Row, 0, len(run))
-				for _, r := range run {
-					if r.kind == "add" {
-						rows = append(rows, Row{Type: "add", NewNo: r.newNo, NewCode: r.text})
-					} else {
-						rows = append(rows, Row{Type: "del", OldNo: r.oldNo, OldCode: r.text})
-					}
-				}
-				sections = append(sections, Section{Type: "rows", Rows: rows})
-			}
-			rendered += len(run)
+		f.rawDiff = raw[start:end]
+		if !f.binary && len(f.hunks) == 0 && f.status != "added" {
+			f.status = "no-diff"
 		}
-
-		for hi, h := range f.hunks {
-			if hi > 0 {
-				gap := h.oldStart - prevOldEnd
-				if gap < 0 {
-					gap = 0
-				}
-				gapN := h.newStart - prevNewEnd
-				if gapN < 0 {
-					gapN = 0
-				}
-				if gapN > gap {
-					gap = gapN
-				}
-				if gap > 0 {
-					sections = append(sections, Section{Type: "collapsed", Count: gap})
-				}
-			}
-			run := []parsedRow{}
-			for _, row := range h.rows {
-				if rendered >= maxRows {
-					truncated = true
-					break
-				}
-				if len(run) > 0 && run[len(run)-1].kind != row.kind {
-					if row.kind == "ctx" || run[0].kind == "ctx" {
-						flushCtx(run)
-						run = []parsedRow{}
-					}
-				}
-				run = append(run, row)
-			}
-			flushCtx(run)
-			if truncated {
-				break
-			}
-			prevOldEnd = h.oldStart + h.oldCount
-			prevNewEnd = h.newStart + h.newCount
-		}
-		if truncated {
-			remaining := f.added + f.deleted - rendered
-			if remaining > 0 {
-				if remaining < 1 {
-					remaining = 1
-				}
-				sections = append(sections, Section{Type: "collapsed", Count: remaining})
-			}
-		}
-		f.sections = sections
 	}
 }
 
@@ -710,16 +744,13 @@ func detectWhitespaceOnly(files []*parsedFile) {
 			continue
 		}
 		var dels, adds []string
-		for _, s := range f.sections {
-			if s.Type != "rows" {
-				continue
-			}
-			for _, r := range s.Rows {
-				if r.Type == "del" {
-					dels = append(dels, r.OldCode)
+		for _, h := range f.hunks {
+			for _, r := range h.rows {
+				if r.kind == "del" {
+					dels = append(dels, r.text)
 				}
-				if r.Type == "add" {
-					adds = append(adds, r.NewCode)
+				if r.kind == "add" {
+					adds = append(adds, r.text)
 				}
 			}
 		}
@@ -749,6 +780,328 @@ type RepoMeta struct {
 	Branch   string // checked-out branch
 	BaseRef  string // base range under review, empty for working-tree mode
 	UserName string // git user name, may be empty
+	// Ignored lists diff paths that match the repo's ignore rules even
+	// though they are tracked (git check-ignore --no-index). Files in this
+	// set — plus heuristic generated-artifact matches — are pulled into the
+	// "Should be git ignored" alert layer.
+	Ignored map[string]bool
+}
+
+// hunkRangesOf derives new-file line ranges from parsed hunk headers. A
+// deletion-only hunk (newCount == 0) collapses to the insertion point so the
+// range still anchors somewhere in the file.
+func hunkRangesOf(hs []parsedHunk) []HunkRange {
+	if len(hs) == 0 {
+		return nil
+	}
+	out := make([]HunkRange, 0, len(hs))
+	for _, h := range hs {
+		end := h.newStart + h.newCount - 1
+		if end < h.newStart {
+			end = h.newStart
+		}
+		out = append(out, HunkRange{NewStart: h.newStart, NewEnd: end})
+	}
+	return out
+}
+
+// maybeIgnoredDirPrefixes are well-known generated/artifact directories.
+var maybeIgnoredDirPrefixes = []string{
+	".playwright-mcp/", "dist/", "build/", "out/", "coverage/", ".next/",
+	".nuxt/", ".cache/", "__snapshots__/", "node_modules/", "target/",
+	".turbo/", "tmp/",
+}
+
+// maybeIgnoredBaseNames and maybeIgnoredSuffixes catch classic ignorable
+// files (env secrets, OS junk, logs, editor scratch).
+var maybeIgnoredBaseNames = []string{
+	".ds_store", "thumbs.db", ".env", ".env.local", ".env.development",
+	".env.production",
+}
+var maybeIgnoredSuffixes = []string{".log", ".tmp", ".swp", ".bak", ".tsbuildinfo"}
+
+// MaybeGitIgnored heuristically reports whether a path looks like a
+// generated or machine-written artifact that belongs in .gitignore. Exact
+// matches come from the repo's own rules (meta.Ignored), never from here.
+// Shared with the review pipeline so hunk sketches skip the same noise the
+// alert layer collects.
+func MaybeGitIgnored(path string) bool {
+	clean := strings.TrimPrefix(strings.ToLower(path), "./")
+	for _, d := range maybeIgnoredDirPrefixes {
+		if strings.HasPrefix(clean, d) {
+			return true
+		}
+	}
+	base := clean
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	for _, n := range maybeIgnoredBaseNames {
+		if base == n {
+			return true
+		}
+	}
+	for _, s := range maybeIgnoredSuffixes {
+		if strings.HasSuffix(base, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractGitIgnoredLayer pulls files that should be gitignored — exact
+// matches against the repo's ignore rules, heuristic generated-artifact
+// matches, or AI flags from the layering pass (ai, a path set; unknown
+// paths are ignored since only files present in layers are visited) — out
+// of their layers into one trailing alert layer. The layer is only created
+// when at least one such file is present, so it stays a pure signal:
+// seeing it means something ignorable reached the review.
+func extractGitIgnoredLayer(layers []Layer, ignored map[string]bool, ai map[string]bool) []Layer {
+	alert := Layer{
+		Title:      "Should be git ignored",
+		ShortTitle: "Gitignored?",
+		Description: "These files match ignore rules, common generated-artifact patterns, or were flagged by the review AI as generated or local-only, but are part of the review diff. " +
+			"Untrack them (git rm --cached) or refine .gitignore so reviews stay about real source.",
+		Files:    []File{},
+		Diagrams: []Diagram{},
+	}
+	out := make([]Layer, 0, len(layers)+1)
+	for _, l := range layers {
+		kept := make([]File, 0, len(l.Files))
+		for _, f := range l.Files {
+			exact := ignored[f.Path]
+			maybe := MaybeGitIgnored(f.Path) || ai[f.Path]
+			if exact || maybe {
+				f.MaybeIgnored = !exact
+				alert.Files = append(alert.Files, f)
+			} else {
+				kept = append(kept, f)
+			}
+		}
+		if len(l.Files) > 0 && len(kept) == 0 {
+			continue // the whole layer was ignorable files
+		}
+		l.Files = kept
+		out = append(out, l)
+	}
+	if len(alert.Files) == 0 {
+		return layers
+	}
+	next := 0
+	for _, l := range out {
+		if l.ID > next {
+			next = l.ID
+		}
+	}
+	alert.ID = next + 1
+	return append(out, alert)
+}
+
+// sinkCatchAllLayers orders layers for display: capability layers first
+// (model order kept), then the "Should be git ignored" alert, then the
+// "Additional changes" catch-all dead last. The model places its own
+// catch-all wherever it wants, so without this the junk buckets shuffle
+// through the real layers run to run.
+func sinkCatchAllLayers(layers []Layer) []Layer {
+	var main, ignored, extra []Layer
+	for _, l := range layers {
+		switch strings.ToLower(strings.TrimSpace(l.Title)) {
+		case "should be git ignored":
+			ignored = append(ignored, l)
+		case "additional changes":
+			extra = append(extra, l)
+		default:
+			main = append(main, l)
+		}
+	}
+	out := make([]Layer, 0, len(layers))
+	out = append(out, main...)
+	out = append(out, ignored...)
+	out = append(out, extra...)
+	return out
+}
+
+// describeWhatChanged prefers the layering pass's own summary — written in
+// domain language by the prompt — over the mechanical layer-title
+// enumeration, which reads as a parts list on large diffs. Either way it
+// closes with the review scope, so file/layer counts are never lost.
+func describeWhatChanged(layers []Layer, totalFiles int, modelSummary string) string {
+	if s := strings.TrimSpace(modelSummary); s != "" {
+		return s + " " + scopeLine(totalFiles, len(layers))
+	}
+	return summarizeWhatChanged(layers, totalFiles)
+}
+
+// scopeLine closes a summary with the review scope ("Across 359 files in 17
+// layers.").
+func scopeLine(totalFiles, layerCount int) string {
+	files := "1 file"
+	if totalFiles != 1 {
+		files = fmt.Sprintf("%d files", totalFiles)
+	}
+	layers := "1 layer"
+	if layerCount != 1 {
+		layers = fmt.Sprintf("%d layers", layerCount)
+	}
+	return fmt.Sprintf("Across %s in %s.", files, layers)
+}
+
+// summarizeWhatChanged enumerates the largest capability layers so the
+// overview says what actually changed instead of one model sentence.
+// Catch-all buckets (Additional changes, All changes, Should be git
+// ignored) are not capabilities: skipped in the enumeration, counted in
+// the totals.
+func summarizeWhatChanged(layers []Layer, totalFiles int) string {
+	type sized struct {
+		title string
+		files int
+	}
+	var caps []sized
+	for _, l := range layers {
+		t := strings.TrimSpace(l.Title)
+		switch strings.ToLower(t) {
+		case "additional changes", "all changes", "should be git ignored":
+			continue
+		}
+		if t == "" {
+			continue
+		}
+		caps = append(caps, sized{title: t, files: len(l.Files)})
+	}
+	if len(caps) == 0 {
+		return fmt.Sprintf("Working tree changes across %d files.", totalFiles)
+	}
+	sort.Slice(caps, func(i, j int) bool {
+		if caps[i].files != caps[j].files {
+			return caps[i].files > caps[j].files
+		}
+		return caps[i].title < caps[j].title
+	})
+	if len(caps) > 5 {
+		caps = caps[:5]
+	}
+	names := make([]string, 0, len(caps))
+	for _, c := range caps {
+		names = append(names, strings.ToLower(c.title))
+	}
+	var b strings.Builder
+	b.WriteString("The change touches ")
+	for i, n := range names {
+		if i > 0 {
+			if i == len(names)-1 {
+				b.WriteString(" and ")
+			} else {
+				b.WriteString(", ")
+			}
+		}
+		b.WriteString(n)
+	}
+	fmt.Fprintf(&b, " across %d files in %d layers.", totalFiles, len(layers))
+	return b.String()
+}
+
+func countNoun(n int, noun string) string {
+	if n == 0 {
+		return "no " + noun + "s"
+	}
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+var findingSevRank = map[string]int{"critical": 0, "major": 1, "minor": 2, "trivial": 3}
+
+// summarizeWhyItMatters rolls the top review findings and security
+// concerns into an impact statement. Every noun comes from a finding or
+// concern title — nothing is invented. With no findings yet (passes still
+// running) it says so instead of the static triage line.
+func summarizeWhyItMatters(findings []Finding, concerns []ConcernIn) string {
+	ordered := make([]Finding, len(findings))
+	copy(ordered, findings)
+	sort.Slice(ordered, func(i, j int) bool {
+		ri := findingSevRank[strings.ToLower(ordered[i].Severity)]
+		rj := findingSevRank[strings.ToLower(ordered[j].Severity)]
+		if ri != rj {
+			return ri < rj
+		}
+		if ordered[i].File != ordered[j].File {
+			return ordered[i].File < ordered[j].File
+		}
+		return ordered[i].Line < ordered[j].Line
+	})
+	crit, major := 0, 0
+	var names []string
+	for _, f := range ordered {
+		sev := strings.ToLower(f.Severity)
+		switch sev {
+		case "critical":
+			crit++
+		case "major":
+			major++
+		}
+		if len(names) < 3 && f.Title != "" && (sev == "critical" || sev == "major") {
+			names = append(names, f.Title)
+		}
+	}
+	var concernNames []string
+	concernCount := 0
+	for _, c := range concerns {
+		if !strings.EqualFold(c.Severity, "high") && !strings.EqualFold(c.Severity, "critical") {
+			continue
+		}
+		concernCount++
+		if len(concernNames) < 2 && c.Title != "" {
+			concernNames = append(concernNames, c.Title)
+		}
+	}
+	if crit == 0 && major == 0 && concernCount == 0 {
+		if len(findings) == 0 && len(concerns) == 0 {
+			return "The security and review passes have not reported yet — impact assessment lands with their findings."
+		}
+		return fmt.Sprintf("No critical or major findings; %d minor notes worth a look.", len(findings)+len(concerns))
+	}
+	var b strings.Builder
+	parts := []string{}
+	if crit > 0 {
+		parts = append(parts, countNoun(crit, "critical"))
+	}
+	if major > 0 {
+		parts = append(parts, countNoun(major, "major"))
+	}
+	if len(parts) == 0 {
+		b.WriteString("No critical or major review findings")
+	} else {
+		b.WriteString("Review flagged ")
+		b.WriteString(strings.Join(parts, ", "))
+		b.WriteString(" finding")
+		if crit+major != 1 {
+			b.WriteString("s")
+		}
+	}
+	if len(names) > 0 {
+		b.WriteString(": ")
+		b.WriteString(strings.Join(names, "; "))
+	}
+	if concernCount > 0 {
+		b.WriteString("; plus ")
+		b.WriteString(countNoun(concernCount, "security concern"))
+		if len(concernNames) > 0 {
+			b.WriteString(": ")
+			b.WriteString(strings.Join(concernNames, "; "))
+		}
+	}
+	b.WriteString(".")
+	return b.String()
+}
+
+// DiffPaths lists the changed paths of a raw unified diff, in order.
+func DiffPaths(raw string) []string {
+	out := make([]string, 0, 64)
+	for _, f := range parseDiff(raw) {
+		out = append(out, f.path)
+	}
+	return out
 }
 
 // Build merges the parsed diff with the optional pipeline JSON into a Stack.
@@ -757,6 +1110,9 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 	parsed := parseDiff(raw)
 	if findings == nil {
 		findings = &FindingsJSON{}
+	}
+	if len(findings.Findings) > 0 {
+		NormalizeFindingLines(raw, findings.Findings)
 	}
 
 	parsedByPath := make(map[string]*parsedFile, len(parsed))
@@ -801,7 +1157,9 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 					Binary:         p.binary,
 					WhitespaceOnly: p.whitespaceOnly,
 					Summary:        jf.Summary,
-					Sections:       p.sections,
+					Hunks:          hunkRangesOf(p.hunks),
+					HunkSummaries:  jf.HunkSummaries,
+					Diff:           p.rawDiff,
 				})
 				covered[jf.Path] = true
 			}
@@ -819,23 +1177,38 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 	}
 	if len(uncovered) > 0 {
 		// Without pipeline JSON the single layer holds the whole live diff;
-		// with JSON it catches files the layering data did not cover.
+		// with JSON it catches files the layering data did not cover. The
+		// model usually emits its own "Additional changes" layer (the prompt
+		// requires one) — uncovered files merge there instead of creating a
+		// same-titled duplicate.
 		title := "Additional changes"
 		description := "Changed files not covered by the layering data."
 		if layers == nil {
 			title = "All changes"
 			description = "Live working tree diff versus HEAD. Provide --layers-json to group these files into capability layers."
 		}
-		layer := Layer{
-			ID:          nextLayerID(layers),
-			Title:       title,
-			ShortTitle:  title,
-			Description: description,
-			Files:       []File{},
-			Diagrams:    []Diagram{},
+		idx := -1
+		if layers != nil {
+			for i := range stack.Layers {
+				if strings.EqualFold(strings.TrimSpace(stack.Layers[i].Title), title) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx == -1 {
+			stack.Layers = append(stack.Layers, Layer{
+				ID:          nextLayerID(layers),
+				Title:       title,
+				ShortTitle:  title,
+				Description: description,
+				Files:       []File{},
+				Diagrams:    []Diagram{},
+			})
+			idx = len(stack.Layers) - 1
 		}
 		for _, f := range uncovered {
-			layer.Files = append(layer.Files, File{
+			stack.Layers[idx].Files = append(stack.Layers[idx].Files, File{
 				Path:           f.path,
 				Lang:           f.lang,
 				Status:         f.status,
@@ -843,11 +1216,24 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 				Deleted:        f.deleted,
 				Binary:         f.binary,
 				WhitespaceOnly: f.whitespaceOnly,
-				Sections:       f.sections,
+				Hunks:          hunkRangesOf(f.hunks),
+				Diff:           f.rawDiff,
 			})
 		}
-		stack.Layers = append(stack.Layers, layer)
 	}
+
+	// ---- "Should be git ignored" alert layer
+	var aiIgnored map[string]bool
+	if layers != nil && len(layers.GitIgnored) > 0 {
+		aiIgnored = make(map[string]bool, len(layers.GitIgnored))
+		for _, g := range layers.GitIgnored {
+			if g.Path != "" {
+				aiIgnored[g.Path] = true
+			}
+		}
+	}
+	stack.Layers = extractGitIgnoredLayer(stack.Layers, meta.Ignored, aiIgnored)
+	stack.Layers = sinkCatchAllLayers(stack.Layers)
 	if len(stack.Layers) == 0 {
 		// No layers JSON and an empty diff: one empty placeholder layer keeps
 		// the UI shape stable.
@@ -930,9 +1316,13 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 	risk := "Unknown risk"
 	var chips []Chip
 	if layers != nil {
-		stack.Summary.WhatChanged = layers.Overview.Summary.WhatChanged
-		stack.Summary.WhyItMatters = layers.Overview.Summary.WhyItMatters
-		risk = layers.Overview.Summary.Risk
+		stack.Summary.WhatChanged = describeWhatChanged(stack.Layers, len(parsed), layers.Overview.Summary.WhatChanged)
+		stack.Summary.WhyItMatters = summarizeWhyItMatters(liveFindings, findings.Security.Concerns)
+		// The layering artifact's risk stays empty by design (preliminary
+		// triage); never let that blank out the rendered badge.
+		if r := strings.TrimSpace(layers.Overview.Summary.Risk); r != "" {
+			risk = r
+		}
 	} else {
 		stack.Summary.WhatChanged = fmt.Sprintf("Working tree changes across %d files.", len(parsed))
 		stack.Summary.WhyItMatters = "No layering or review data was provided for this diff. Run the review pipeline and pass --layers-json / --findings-json to see capability layers, findings and the blast-radius graph."
@@ -943,7 +1333,12 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 	if bySeverity["trivial"] > 0 {
 		chips = append(chips, Chip{Label: fmt.Sprintf("%d Trivial", bySeverity["trivial"]), Tone: "neutral"})
 	}
-	chips = append(chips, Chip{Label: risk, Tone: "orange"})
+	// Empty labels render as empty pills — drop them instead.
+	for _, c := range []Chip{{Label: risk, Tone: "orange"}} {
+		if strings.TrimSpace(c.Label) != "" {
+			chips = append(chips, c)
+		}
+	}
 	stack.Summary.Chips = chips
 
 	// ---- stat cards
@@ -1047,11 +1442,18 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 		}
 	}
 	stack.BlastNodes = layoutBlastNodes(findings.Security.Blast.Nodes, stack.Layers)
-	stack.BlastEdges = findings.Security.Blast.Edges
+	stack.BlastEdges = normalizeBlastEdges(findings.Security.Blast.Edges)
 	if stack.BlastEdges == nil {
 		stack.BlastEdges = []BlastEdge{}
 	}
 
+	// ---- per-layer diffstats (files already carry their own counts)
+	for i := range stack.Layers {
+		for _, f := range stack.Layers[i].Files {
+			stack.Layers[i].Additions += f.Added
+			stack.Layers[i].Deletions += f.Deleted
+		}
+	}
 	return stack
 }
 
@@ -1107,6 +1509,15 @@ func layoutBlastNodes(nodes []BlastNodeIn, layers []Layer) []BlastNode {
 			Security:   n.Security,
 			Impact:     n.Impact,
 			Stack:      n.Stack,
+			FilePath:   n.FilePath,
+			LayerID:    n.LayerID,
+			Why:        n.Why,
+		}
+		if node.Kind == "" {
+			node.Kind = "layer"
+		}
+		if node.Impact == "" {
+			node.Impact = "changed"
 		}
 		if node.Stack == 0 {
 			node.Stack = 1
@@ -1142,9 +1553,115 @@ func layoutBlastNodes(nodes []BlastNodeIn, layers []Layer) []BlastNode {
 				Security: security,
 				Impact:   "changed",
 				Stack:    1,
+				LayerID:  layer.ID,
+				Why:      layer.Description,
 			}
 			out = append(out, node)
 		}
+	}
+	enrichBlastNodes(out, layers)
+	return out
+}
+
+// enrichBlastNodes fills LayerID, FilePath and Why when the findings pass
+// left them blank, so the UI inspector can link every card back to its layer
+// and file without requiring a regenerated findings JSON.
+func enrichBlastNodes(out []BlastNode, layers []Layer) {
+	layerByID := map[int]*Layer{}
+	fileLayer := map[string]int{}
+	var allPaths []string
+	for i := range layers {
+		layerByID[layers[i].ID] = &layers[i]
+		for _, f := range layers[i].Files {
+			fileLayer[f.Path] = layers[i].ID
+			allPaths = append(allPaths, f.Path)
+		}
+	}
+	for i := range out {
+		n := &out[i]
+		if n.Kind == "layer" {
+			if n.LayerID == 0 {
+				if id, ok := parseLayerNodeID(n.ID); ok {
+					n.LayerID = id
+				}
+			}
+			if n.Why == "" {
+				if l, ok := layerByID[n.LayerID]; ok && l.Description != "" {
+					n.Why = l.Description
+				}
+			}
+			continue
+		}
+		// File cards: resolve the full repo path from the short title so
+		// "Open in layer" and evidence grouping keep working on old JSON.
+		if n.FilePath == "" && n.Title != "" {
+			n.FilePath = resolveBlastFilePath(n.Title, allPaths)
+		}
+		if n.LayerID == 0 && n.FilePath != "" {
+			if id, ok := fileLayer[n.FilePath]; ok {
+				n.LayerID = id
+			}
+		}
+	}
+}
+
+// parseLayerNodeID reads the conventional n<layerId> node id.
+func parseLayerNodeID(id string) (int, bool) {
+	if len(id) < 2 || id[0] != 'n' {
+		return 0, false
+	}
+	v, err := strconv.Atoi(id[1:])
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// resolveBlastFilePath matches a short file-node title (basename or
+// symbol-qualified name) against the live diff paths. Exact matches win;
+// a unique basename match is accepted; ambiguous titles stay unresolved.
+func resolveBlastFilePath(title string, paths []string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return ""
+	}
+	for _, p := range paths {
+		if p == t {
+			return p
+		}
+	}
+	base := t
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if idx := strings.Index(base, " "); idx >= 0 {
+		base = base[:idx]
+	}
+	var match string
+	count := 0
+	for _, p := range paths {
+		if p == t || strings.HasSuffix(p, "/"+base) || p == base {
+			match = p
+			count++
+		}
+	}
+	if count == 1 {
+		return match
+	}
+	return ""
+}
+
+// normalizeBlastEdges defaults missing edge kinds and keeps the graph
+// renderable when the findings pass omits optional relationship metadata.
+func normalizeBlastEdges(edges []BlastEdge) []BlastEdge {
+	out := make([]BlastEdge, 0, len(edges))
+	for _, e := range edges {
+		switch e.Kind {
+		case "changed", "upstream", "downstream", "impacted":
+		default:
+			e.Kind = "changed"
+		}
+		out = append(out, e)
 	}
 	return out
 }
@@ -1218,4 +1735,146 @@ func Revision(raw string, layersPath, findingsPath string) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// NormalizeFindingLines repairs review-finding anchors in place. Reviewer
+// models sometimes report positions counted in the concatenated diff document
+// instead of per-file new-file line numbers (symptom: line numbers beyond the
+// file's real length — e.g. line 1542 in a 300-line file). The raw diff text
+// is exactly the document the model saw, so document offsets map back
+// deterministically: every raw line inside a hunk anchors to a file line
+// (new-file number for context/addition rows, old-file number for deletions).
+// Plausible per-file anchors are kept; document offsets are remapped to the
+// real file+line; anything unmappable clamps to the nearest hunk anchor in the
+// claimed file.
+func NormalizeFindingLines(raw string, findings []Finding) {
+	type anchor struct {
+		file string
+		line int
+	}
+	type fileSpan struct {
+		newLines int // highest new-file line number in this file's hunks
+		docMin   int // first raw line (1-based) inside the file's hunks
+		docMax   int // last raw line inside the file's hunks
+	}
+	lines := strings.Split(raw, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1] // artifact of the trailing newline, not a row
+	}
+	docAnchor := make(map[int]anchor, len(lines))
+	spans := map[string]*fileSpan{}
+	curFile := ""
+	curSpan := (*fileSpan)(nil)
+	inHunk := false
+	oldNo, newNo := 0, 0
+	for i, ln := range lines {
+		doc := i + 1
+		switch {
+		case strings.HasPrefix(ln, "diff --git "):
+			inHunk = false
+			curFile, curSpan = "", nil
+		case strings.HasPrefix(ln, "+++ "):
+			path := strings.TrimPrefix(strings.TrimSpace(ln[3:]), "b/")
+			if path != "" && path != "/dev/null" {
+				sp := spans[path]
+				if sp == nil {
+					sp = &fileSpan{}
+					spans[path] = sp
+				}
+				curFile, curSpan = path, sp
+			}
+		case strings.HasPrefix(ln, "@@ "):
+			if o, n, ok := hunkStarts(ln); ok {
+				inHunk = true
+				oldNo, newNo = o, n
+			}
+		case inHunk:
+			if curSpan != nil {
+				if curSpan.docMin == 0 {
+					curSpan.docMin = doc
+				}
+				curSpan.docMax = doc
+				line := newNo
+				if strings.HasPrefix(ln, "-") {
+					line = oldNo
+				}
+				if line > 0 {
+					docAnchor[doc] = anchor{curFile, line}
+				}
+				if newNo-1 > curSpan.newLines {
+					curSpan.newLines = newNo - 1
+				}
+			}
+			switch {
+			case ln == "" || ln[0] == ' ':
+				oldNo++
+				newNo++
+			case ln[0] == '+':
+				newNo++
+			case ln[0] == '-':
+				oldNo++
+			}
+		}
+	}
+	for gi := range findings {
+		f := &findings[gi]
+		if f.File == "" || f.Line <= 0 {
+			continue
+		}
+		if sp, ok := spans[f.File]; ok && f.Line <= sp.newLines {
+			continue // plausible per-file anchor; keep it
+		}
+		if a, ok := docAnchor[f.Line]; ok {
+			f.File, f.Line = a.file, a.line
+			continue
+		}
+		// Clamp to the nearest hunk anchor in the claimed file.
+		sp, ok := spans[f.File]
+		if !ok || sp.docMin == 0 {
+			continue
+		}
+		target := f.Line
+		if target < sp.docMin {
+			target = sp.docMin
+		}
+		if target > sp.docMax {
+			target = sp.docMax
+		}
+		best, bestDist := 0, 1<<30
+		for d := sp.docMin; d <= sp.docMax; d++ {
+			a, ok := docAnchor[d]
+			if !ok || a.file != f.File {
+				continue
+			}
+			dist := d - target
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist < bestDist {
+				best, bestDist = d, dist
+			}
+		}
+		if best != 0 {
+			a := docAnchor[best]
+			f.File, f.Line = a.file, a.line
+		}
+	}
+}
+
+// hunkStarts parses "@@ -a,b +c,d @@" into its old/new start numbers.
+func hunkStarts(ln string) (oldStart, newStart int, ok bool) {
+	f := strings.Fields(ln)
+	if len(f) < 3 || f[0] != "@@" {
+		return 0, 0, false
+	}
+	num := func(s string) int {
+		s = strings.TrimPrefix(s, "-")
+		s = strings.TrimPrefix(s, "+")
+		if i := strings.IndexByte(s, ','); i >= 0 {
+			s = s[:i]
+		}
+		n, _ := strconv.Atoi(s)
+		return n
+	}
+	return num(f[1]), num(f[2]), true
 }

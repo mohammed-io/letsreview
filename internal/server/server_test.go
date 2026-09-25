@@ -16,7 +16,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
+
+// scope returns the project-scoped API prefix for the server's single
+// project, so tests read like the UI's project-scoped calls.
+func scope(t *testing.T, app *Server) string {
+	t.Helper()
+	return "/api/projects/" + onlyProjectID(t, app)
+}
 
 func TestWebUIIncludesReviewCockpit(t *testing.T) {
 	repo := makeRepo(t)
@@ -56,7 +64,7 @@ func TestSessionFeedbackAndAgentPayload(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	if session.ID == "" {
 		t.Fatal("expected session id")
 	}
@@ -64,7 +72,7 @@ func TestSessionFeedbackAndAgentPayload(t *testing.T) {
 		t.Fatalf("expected changed file stats, got %#v", session.Stats)
 	}
 
-	feedback := postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	feedback := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   2,
@@ -74,7 +82,7 @@ func TestSessionFeedbackAndAgentPayload(t *testing.T) {
 		t.Fatalf("expected feedback body, got %q", feedback.Body)
 	}
 
-	payload := getJSON[map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/agent-payload")
+	payload := getJSON[map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/agent-payload")
 	if _, ok := payload["repoPath"]; ok {
 		t.Fatalf("expected compact payload without repo path, got %#v", payload)
 	}
@@ -119,22 +127,22 @@ func TestDeleteFeedbackRemovesCommentFromAgentPayload(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	feedback := postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	feedback := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 3,
 		"endLine":   3,
 		"body":      "Remove this comment.",
 	})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+session.ID+"/feedback/"+feedback.ID, nil)
+	req := httptest.NewRequest(http.MethodDelete, scope(t, app)+"/sessions/"+session.ID+"/feedback/"+feedback.ID, nil)
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE feedback returned %d: %s", rec.Code, rec.Body.String())
 	}
 
-	payload := getJSON[map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/agent-payload")
+	payload := getJSON[map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/agent-payload")
 	comments, ok := payload["comments"].([]any)
 	if !ok {
 		t.Fatalf("expected comments array in payload, got %#v", payload["comments"])
@@ -151,22 +159,22 @@ func TestDeleteSessionRemovesFeedbackAndSession(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   1,
 		"body":      "Clear me.",
 	})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+session.ID, nil)
+	req := httptest.NewRequest(http.MethodDelete, scope(t, app)+"/sessions/"+session.ID, nil)
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE session returned %d: %s", rec.Code, rec.Body.String())
 	}
 
-	sessions := getJSON[[]Session](t, app.Handler(), "/api/sessions")
+	sessions := getJSON[[]Session](t, app.Handler(), scope(t, app)+"/sessions")
 	if len(sessions) != 0 {
 		t.Fatalf("expected deleted session to be removed, got %#v", sessions)
 	}
@@ -178,21 +186,21 @@ func TestSubmitReviewStoresComments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
 		"body":      "Fix this.",
 	})
-	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "other.go",
 		"startLine": 10,
 		"endLine":   10,
 		"body":      "Also this.",
 	})
 
-	submitReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+session.ID+"/submit-review", nil)
+	submitReq := httptest.NewRequest(http.MethodPost, scope(t, app)+"/sessions/"+session.ID+"/submit-review", nil)
 	submitRec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(submitRec, submitReq)
 	if submitRec.Code != http.StatusOK {
@@ -257,6 +265,144 @@ func TestProjectRegistrationUsesMD5PathIDAndReusesDuplicates(t *testing.T) {
 	}
 }
 
+func TestListProjectsOldestFirst(t *testing.T) {
+	repoA := makeRepo(t)
+	repoB := makeRepo(t)
+	app, err := New(repoA)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	projectB := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
+
+	projects := getJSON[[]Project](t, app.Handler(), "/api/projects")
+	if len(projects) != 2 {
+		t.Fatalf("expected 2 projects, got %d", len(projects))
+	}
+	if projects[0].RepoPath != repoA || projects[1].ID != projectB.ID {
+		t.Fatalf("expected oldest-first [A,B], got [%s %s]", projects[0].RepoPath, projects[1].RepoPath)
+	}
+	if projects[0].LastPing.IsZero() {
+		t.Fatalf("expected lastPing to be set, got %#v", projects[0])
+	}
+}
+
+func TestRemoveProjectDropsStateAndIsIdempotent(t *testing.T) {
+	repoA := makeRepo(t)
+	repoB := makeRepo(t)
+	app, err := New(repoA)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	projectB := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
+	postJSON[Session](t, app.Handler(), "/api/projects/"+projectB.ID+"/sessions", map[string]string{"mode": "working"})
+
+	del := httptest.NewRequest(http.MethodDelete, "/api/projects/"+projectB.ID, nil)
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, del)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE project returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Its scoped API surface is gone; the other project is untouched.
+	sessions := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectB.ID+"/sessions", nil)
+	rec = httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, sessions)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after removal, got %d", rec.Code)
+	}
+	remaining := getJSON[[]Project](t, app.Handler(), "/api/projects")
+	if len(remaining) != 1 || remaining[0].RepoPath != repoA {
+		t.Fatalf("expected only repo A to remain, got %#v", remaining)
+	}
+
+	// Deleting again is a plain 404, not an error.
+	rec = httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/projects/"+projectB.ID, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown project, got %d", rec.Code)
+	}
+}
+
+// TestUnknownAPIPathReturnsJSON verifies unmatched /api/ paths 404 as JSON
+// instead of booting the SPA — otherwise the app loads at an API URL and
+// every hash navigation carries a stale /api/projects/<id>/ prefix.
+func TestUnknownAPIPathReturnsJSON(t *testing.T) {
+	repo := makeRepo(t)
+	app, err := New(repo)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	for _, path := range []string{"/api/unknown", "/api/projects/doesnotexist", "/api/projects/doesnotexist/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: expected 404, got %d", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); strings.Contains(ct, "text/html") {
+			t.Fatalf("GET %s: expected JSON error, got HTML (%s)", path, ct)
+		}
+	}
+}
+
+func TestHealthReportsStatusOnly(t *testing.T) {
+	repo := makeRepo(t)
+	app, err := New(repo)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	var body map[string]string
+	raw := getJSONRaw(t, app.Handler(), "/api/health")
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if len(body) != 1 || body["status"] != "ok" {
+		t.Fatalf("expected health to report status only, got %#v", body)
+	}
+}
+
+func TestPruneStaleExpiresOnlyStaleUnpinned(t *testing.T) {
+	repo := makeRepo(t)
+	app, err := New(repo)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	now := time.Now().UTC()
+
+	// fresh: the owner project New() just registered.
+	freshID := onlyProjectID(t, app)
+
+	// stale but pinned: survives (MCP-owned projects never expire).
+	pinned := Project{ID: "pinned", RepoPath: "/tmp/pinned", Repo: "pinned", Pinned: true, LastPing: now.Add(-time.Hour)}
+	app.store.mu.Lock()
+	pinned.Sessions = map[string]Session{}
+	pinned.Feedback = map[string][]Feedback{}
+	pinned.Explanations = map[string][]Explanation{}
+	pinned.ExplanationReqs = map[string][]ExplanationRequest{}
+	app.store.Projects[pinned.ID] = &pinned
+
+	// stale and unpinned: pruned.
+	stale := Project{ID: "stale", RepoPath: "/tmp/stale", Repo: "stale", LastPing: now.Add(-time.Hour)}
+	stale.Sessions = map[string]Session{}
+	stale.Feedback = map[string][]Feedback{}
+	stale.Explanations = map[string][]Explanation{}
+	stale.ExplanationReqs = map[string][]ExplanationRequest{}
+	app.store.Projects[stale.ID] = &stale
+	app.store.mu.Unlock()
+
+	removed := app.pruneStale(now)
+	if len(removed) != 1 || removed[0] != stale.ID {
+		t.Fatalf("expected only the stale project pruned, got %v", removed)
+	}
+	for _, id := range []string{freshID, pinned.ID} {
+		if _, ok := app.store.Projects[id]; !ok {
+			t.Fatalf("expected project %s to survive pruning", id)
+		}
+	}
+}
+
 func TestProjectScopedSessionsCanUseMultipleRepos(t *testing.T) {
 	repoA := makeRepo(t)
 	repoB := makeRepo(t)
@@ -280,13 +426,14 @@ func TestProjectScopedSessionsCanUseMultipleRepos(t *testing.T) {
 		t.Fatalf("expected project B live response, got %#v", metaB)
 	}
 
-	legacyLive := getJSON[map[string]any](t, app.Handler(), "/api/live")
-	legacyMeta, ok := legacyLive["meta"].(map[string]any)
+	// The owning repo keeps its own scoped live response.
+	liveA := getJSON[map[string]any](t, app.Handler(), "/api/projects/"+onlyProjectIDForRepo(t, app, repoA)+"/live")
+	metaA, ok := liveA["meta"].(map[string]any)
 	if !ok {
-		t.Fatalf("expected legacy live metadata, got %#v", legacyLive["meta"])
+		t.Fatalf("expected project A live metadata, got %#v", liveA["meta"])
 	}
-	if legacyMeta["repo"] != filepath.Base(repoA) {
-		t.Fatalf("expected legacy route to use default repo A, got %#v", legacyMeta)
+	if metaA["repo"] != filepath.Base(repoA) {
+		t.Fatalf("expected scoped route to use repo A, got %#v", metaA)
 	}
 }
 
@@ -297,7 +444,7 @@ func TestLiveDiffExposesRepoNameForUI(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	body := getJSON[map[string]any](t, app.Handler(), "/api/live")
+	body := getJSON[map[string]any](t, app.Handler(), scope(t, app)+"/live")
 	meta, ok := body["meta"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected live diff metadata, got %#v", body["meta"])
@@ -317,7 +464,7 @@ func TestLiveDiffAcceptsContextLineQuery(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/live?contextLines=20", nil)
+	req := httptest.NewRequest(http.MethodGet, scope(t, app)+"/live?contextLines=20", nil)
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -409,7 +556,7 @@ func TestCreateSessionRejectsPlainDirectoryWithoutInitializingGit(t *testing.T) 
 		t.Fatalf("new server: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader([]byte(`{"mode":"working"}`)))
+	req := httptest.NewRequest(http.MethodPost, scope(t, app)+"/sessions", bytes.NewReader([]byte(`{"mode":"working"}`)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
@@ -429,14 +576,14 @@ func TestResolveFeedbackMarksCommentAndExcludesFromSubmit(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	fb1 := postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	fb1 := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
 		"body":      "Fix this.",
 	})
-	fb2 := postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	fb2 := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "other.go",
 		"startLine": 10,
 		"endLine":   10,
@@ -445,14 +592,14 @@ func TestResolveFeedbackMarksCommentAndExcludesFromSubmit(t *testing.T) {
 
 	_ = fb2
 
-	req := httptest.NewRequest(http.MethodPatch, "/api/sessions/"+session.ID+"/feedback/"+fb1.ID+"/resolve", nil)
+	req := httptest.NewRequest(http.MethodPatch, scope(t, app)+"/sessions/"+session.ID+"/feedback/"+fb1.ID+"/resolve", nil)
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH resolve returned %d: %s", rec.Code, rec.Body.String())
 	}
 
-	sessions := getJSON[[]Session](t, app.Handler(), "/api/sessions")
+	sessions := getJSON[[]Session](t, app.Handler(), scope(t, app)+"/sessions")
 	if len(sessions) != 1 {
 		t.Fatal("expected one session")
 	}
@@ -469,7 +616,7 @@ func TestResolveFeedbackMarksCommentAndExcludesFromSubmit(t *testing.T) {
 		t.Fatal("expected resolvedAt to be set")
 	}
 
-	submitReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+session.ID+"/submit-review", nil)
+	submitReq := httptest.NewRequest(http.MethodPost, scope(t, app)+"/sessions/"+session.ID+"/submit-review", nil)
 	submitRec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(submitRec, submitReq)
 	if submitRec.Code != http.StatusOK {
@@ -501,8 +648,8 @@ func TestResolveNonexistentFeedbackReturns404(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	req := httptest.NewRequest(http.MethodPatch, "/api/sessions/"+session.ID+"/feedback/fake123/resolve", nil)
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	req := httptest.NewRequest(http.MethodPatch, scope(t, app)+"/sessions/"+session.ID+"/feedback/fake123/resolve", nil)
 	rec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -517,19 +664,19 @@ func TestAgentPayloadIncludesResolvedStatus(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	fb := postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	fb := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   1,
 		"body":      "Will be resolved.",
 	})
 
-	resolveReq := httptest.NewRequest(http.MethodPatch, "/api/sessions/"+session.ID+"/feedback/"+fb.ID+"/resolve", nil)
+	resolveReq := httptest.NewRequest(http.MethodPatch, scope(t, app)+"/sessions/"+session.ID+"/feedback/"+fb.ID+"/resolve", nil)
 	resolveRec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(resolveRec, resolveReq)
 
-	payload := getJSON[map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/agent-payload")
+	payload := getJSON[map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/agent-payload")
 	comments := payload["comments"].([]any)
 	if len(comments) != 1 {
 		t.Fatalf("expected 1 comment, got %d", len(comments))
@@ -547,9 +694,9 @@ func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 
-	explainResult := postJSON[map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explain", map[string]any{
+	explainResult := postJSON[map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explain", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
@@ -562,7 +709,7 @@ func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 		t.Fatalf("expected explanation request with id, got %v", explainResult["request"])
 	}
 
-	requests := getJSON[[]map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explanation-requests")
+	requests := getJSON[[]map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explanation-requests")
 	if len(requests) != 1 {
 		t.Fatalf("expected 1 explanation request, got %d", len(requests))
 	}
@@ -570,12 +717,12 @@ func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 		t.Fatal("expected request to be unresolved")
 	}
 
-	explanations := getJSON[[]map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explanations")
+	explanations := getJSON[[]map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explanations")
 	if len(explanations) != 0 {
 		t.Fatalf("expected 0 explanations before agent responds, got %d", len(explanations))
 	}
 
-	agentExplanation := postJSON[map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explanations", map[string]any{
+	agentExplanation := postJSON[map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explanations", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
@@ -585,7 +732,7 @@ func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 		t.Fatalf("expected explanation body, got %v", agentExplanation["body"])
 	}
 
-	explanations = getJSON[[]map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explanations")
+	explanations = getJSON[[]map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explanations")
 	if len(explanations) != 1 {
 		t.Fatalf("expected 1 explanation after agent responds, got %d", len(explanations))
 	}
@@ -593,7 +740,7 @@ func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 		t.Fatalf("expected agent explanation body, got %v", explanations[0]["body"])
 	}
 
-	requests = getJSON[[]map[string]any](t, app.Handler(), "/api/sessions/"+session.ID+"/explanation-requests")
+	requests = getJSON[[]map[string]any](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/explanation-requests")
 	if requests[0]["resolved"] != true {
 		t.Fatal("expected request to be resolved after explanation submitted")
 	}
@@ -666,6 +813,18 @@ func getJSON[T any](t *testing.T, handler http.Handler, path string) T {
 	return value
 }
 
+func getJSONRaw(t *testing.T, handler http.Handler, path string) []byte {
+	t.Helper()
+
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code < 200 || rec.Code > 299 {
+		t.Fatalf("GET %s returned %d: %s", path, rec.Code, rec.Body.String())
+	}
+	return rec.Body.Bytes()
+}
+
 func TestSubmitReviewDeliversToSinks(t *testing.T) {
 	repo := makeRepo(t)
 
@@ -683,15 +842,15 @@ func TestSubmitReviewDeliversToSinks(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	session := postJSON[Session](t, app.Handler(), "/api/sessions", map[string]string{"mode": "working"})
-	postJSON[Feedback](t, app.Handler(), "/api/sessions/"+session.ID+"/feedback", map[string]any{
+	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
+	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 2,
 		"endLine":   2,
 		"body":      "Ship it.",
 	})
 
-	submitReq := httptest.NewRequest(http.MethodPost, "/api/sessions/"+session.ID+"/submit-review", nil)
+	submitReq := httptest.NewRequest(http.MethodPost, scope(t, app)+"/sessions/"+session.ID+"/submit-review", nil)
 	submitRec := httptest.NewRecorder()
 	app.Handler().ServeHTTP(submitRec, submitReq)
 	if submitRec.Code != http.StatusOK {

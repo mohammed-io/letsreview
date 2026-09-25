@@ -23,6 +23,7 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 		Timeout:  10 * time.Second,
 		Exec: map[PassName]AgentRunner{
 			PassLayers:   cannedRunner{cannedLayers},
+			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
 		},
@@ -38,8 +39,8 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 	if state.Overall != PassDone {
 		t.Fatalf("expected overall done, got %q", state.Overall)
 	}
-	if len(state.Passes) != 3 {
-		t.Fatalf("expected 3 passes, got %d", len(state.Passes))
+	if len(state.Passes) != 4 {
+		t.Fatalf("expected 4 passes, got %d", len(state.Passes))
 	}
 	for _, ps := range state.Passes {
 		if ps.Status != PassDone {
@@ -63,7 +64,7 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 
 	// The persisted state converts back into the wire snapshot.
 	status := state.Status()
-	if status.Overall != PassDone || status.DiffHash != want || len(status.Passes) != 3 {
+	if status.Overall != PassDone || status.DiffHash != want || len(status.Passes) != 4 {
 		t.Fatalf("status round-trip mismatch: %+v", status)
 	}
 }
@@ -86,6 +87,7 @@ func TestPipelinePersistSkipsWithoutGitDir(t *testing.T) {
 		Timeout:  10 * time.Second,
 		Exec: map[PassName]AgentRunner{
 			PassLayers:   cannedRunner{cannedLayers},
+			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
 		},

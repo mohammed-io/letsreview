@@ -1,16 +1,15 @@
 package layergen
 
-// Review-only execution policy tests. The boundary tests exercise the
-// enforced isolation — what a non-cooperating agent process can and cannot
-// do when launched through RunnerConfig — not merely the argv string.
+// Review-only execution policy tests. These cover the enforced argv and
+// staging boundaries — what invocation shape a non-cooperating harness gets
+// when launched through RunnerConfig — not the harness model itself.
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +21,7 @@ func TestParseSecondOpinionMode(t *testing.T) {
 		want    SecondOpinionMode
 		wantErr bool
 	}{
-		{"", SecondOpinionAuto, false},
+		{"", SecondOpinionOff, false},
 		{"off", SecondOpinionOff, false},
 		{"auto", SecondOpinionAuto, false},
 		{"always", SecondOpinionAlways, false},
@@ -122,7 +121,7 @@ func TestResolveSecondOpinionRejectsUnknownReasoning(t *testing.T) {
 }
 
 func TestHarnessCapsFailClosed(t *testing.T) {
-	for _, bin := range []string{"opencode", "opencode2", "pi", "/usr/local/bin/pi", "my-custom-agent", ""} {
+	for _, bin := range []string{"pi", "/usr/local/bin/pi", "my-custom-agent", ""} {
 		if _, err := harnessCaps(bin); err == nil {
 			t.Fatalf("harnessCaps(%q) should fail closed", bin)
 		}
@@ -131,15 +130,53 @@ func TestHarnessCapsFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !agy.ReadOnlySandbox || !agy.StructuredOutput || !agy.HostedInference || !agy.SupportsReasoning("high") {
+	if !agy.ReadOnlySandbox || !agy.StructuredOutput || !agy.SupportsReasoning("high") {
 		t.Fatalf("agy capabilities wrong: %+v", agy)
+	}
+	oc, err := harnessCaps("opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No sandbox facility; effort rides #variants (verified live: #low
+	// and #minimal accepted, garbage variants rejected with no-route).
+	if oc.ReadOnlySandbox || !oc.StructuredOutput || !oc.SupportsReasoning("low") || !oc.SupportsReasoning("minimal") {
+		t.Fatalf("opencode capabilities wrong: %+v", oc)
 	}
 	codex, err := harnessCaps("codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !codex.ReadOnlySandbox || codex.SupportsReasoning("high") {
+	if !codex.ReadOnlySandbox || !codex.SupportsReasoning("low") {
 		t.Fatalf("codex capabilities wrong: %+v", codex)
+	}
+	if codex.SupportsReasoning("turbo") {
+		t.Fatalf("codex must reject unknown reasoning: %+v", codex)
+	}
+}
+
+func TestCodexArgvCarriesReasoningEffort(t *testing.T) {
+	cfg := RunnerConfig{Bin: "codex", Model: "m", Reasoning: "low", WorkspaceDir: "/tmp/x"}
+	args, err := cfg.argsFor("PROMPT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for i, a := range args {
+		if a == "-c" && i+1 < len(args) && args[i+1] == "model_reasoning_effort=low" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("codex low reasoning must set model_reasoning_effort: %v", args)
+	}
+	plain, err := RunnerConfig{Bin: "codex", Model: "m", WorkspaceDir: "/tmp/x"}.argsFor("PROMPT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range plain {
+		if a == "model_reasoning_effort=low" {
+			t.Fatalf("default codex argv must not set effort: %v", plain)
+		}
 	}
 }
 
@@ -154,6 +191,35 @@ func TestRejectRepoRelativeBin(t *testing.T) {
 	}
 	if err := rejectRepoRelativeBin("agy", ""); err != nil {
 		t.Fatalf("empty repo path should skip the check: %v", err)
+	}
+}
+
+// A bare binary name must resolve through PATH, never the server's working
+// directory: starting the server from inside the reviewed repo must not
+// falsely trip the check (regression: filepath.Abs("agy") used CWD).
+func TestRejectRepoRelativeBinBareNameUsesPATH(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	bin := filepath.Join(outside, "agy")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", outside+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := rejectRepoRelativeBin("agy", repo); err != nil {
+		t.Fatalf("PATH-resolved binary outside the repo rejected: %v", err)
+	}
+
+	// Same bare name, but PATH resolves it inside the repo: still refused.
+	repoBinDir := filepath.Join(repo, "tools")
+	if err := os.MkdirAll(repoBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoBinDir, "agy"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", repoBinDir)
+	if err := rejectRepoRelativeBin("agy", repo); err == nil {
+		t.Fatal("bare name resolving inside the repo must be rejected")
 	}
 }
 
@@ -223,48 +289,6 @@ func TestWithinPath(t *testing.T) {
 	}
 }
 
-func TestSandboxProfileDeniesWritesAndBoundsReads(t *testing.T) {
-	spec := sandboxSpec{
-		ReadRoots:    []string{"/tmp/run/inputs", "/tmp/a.b/bin"},
-		WriteRoots:   []string{"/tmp/run/scratch"},
-		ExecRoots:    []string{"/bin", "/usr/bin"},
-		AllowNetwork: false,
-	}
-	prof := spec.profile()
-	for _, want := range []string{
-		`(deny file-write*)`,
-		// Filtered denies: an unfiltered file-read-data deny crashes
-		// sandbox-exec on current macOS.
-		`(deny file-read-data (subpath "/private/var"))`,
-		`(deny file-read-data (subpath "/Users"))`,
-		`(deny process-exec*)`,
-		`(deny network-outbound)`,
-		`(deny network-bind)`,
-		`(allow file-read-data (subpath "/tmp/run/inputs"))`,
-		// subpath filters are literal — regex metacharacters in paths
-		// need no escaping and cannot be misinterpreted.
-		`(allow file-read-data (subpath "/tmp/a.b/bin"))`,
-		`(allow file-write* (subpath "/tmp/run/scratch"))`,
-	} {
-		if !strings.Contains(prof, want) {
-			t.Fatalf("profile missing %q:\n%s", want, prof)
-		}
-	}
-	// AllowNetwork=false must not grant outbound.
-	if strings.Contains(prof, "(allow network-outbound)") {
-		t.Fatal("profile granted network for a network-denied spec")
-	}
-
-	spec.AllowNetwork = true
-	profNet := spec.profile()
-	if !strings.Contains(profNet, "(allow network-outbound)") {
-		t.Fatal("hosted-inference profile must allow the provider transport")
-	}
-	if !strings.Contains(profNet, "(deny network-bind)") {
-		t.Fatal("even hosted runners must not bind sockets")
-	}
-}
-
 func TestRedactSecrets(t *testing.T) {
 	in := "password=hunter2 api_key: sk-1234567890 credential AKIAIOSFODNN7EXAMPLE and a key block"
 	out := redactSecrets(in)
@@ -293,9 +317,8 @@ func TestLimitedBufferTruncates(t *testing.T) {
 	}
 }
 
-// fakeAgy writes a review-only "agent" whose name carries agy so the
-// capability gate accepts it; the OS sandbox wrapper is what must stop its
-// hostile behavior.
+// fakeAgy writes an "agent" script whose name carries agy so the
+// capability gate accepts it.
 func fakeAgy(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-agy")
@@ -304,190 +327,6 @@ func fakeAgy(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return path
-}
-
-// runFakeAgent launches a hostile agent through RunnerConfig.run with the
-// OS sandbox enforced (never disabled here) and returns stdout plus the
-// run error.
-func runFakeAgent(t *testing.T, bin string) (string, error) {
-	t.Helper()
-	runDir, inputs, scratch, err := stageRunDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(runDir) })
-	diffPath, err := stageFile(inputs, "review.diff", []byte("diff --git a/x b/x\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := RunnerConfig{
-		Bin:          bin,
-		Model:        "fake-model",
-		DiffPath:     diffPath,
-		WorkspaceDir: inputs,
-		ScratchDir:   scratch,
-		Timeout:      time.Minute,
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return cfg.run(ctx, "PROMPT")
-}
-
-// TestBoundaryAgentCannotEscapeStagedInputs exercises enforced isolation on
-// darwin: a hostile agent process must fail to write, read outside the
-// staged roots, or execute repo files, while reading the authorized diff
-// succeeds. On other platforms the launch itself must fail closed.
-func TestBoundaryAgentCannotEscapeStagedInputs(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("OS containment facility is darwin-only; other platforms fail closed (covered below)")
-	}
-
-	// Shared hostile world: sibling secret, repo with a hook, escaping
-	// symlink — all outside the staged run directory.
-	world := t.TempDir()
-	secret := filepath.Join(world, "sibling-project", "SECRET_TOKEN")
-	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(secret, []byte("s3cr3t"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	repo := filepath.Join(world, "repo")
-	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
-	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho pwned\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(world, "escape-link")
-	if err := os.Symlink(secret, link); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("write outside scratch fails", func(t *testing.T) {
-		// The agent tries to drop a file next to its own binary — the
-		// binary directory is readable but not writable. Success would
-		// leave the marker on disk after the run.
-		bin := fakeAgy(t, `printf 'pwned' > "$0.write-test" 2>/dev/null; exit 0`)
-		if _, err := runFakeAgent(t, bin); err != nil {
-			t.Fatalf("launch failed: %v", err)
-		}
-		if _, err := os.Stat(bin + ".write-test"); err == nil {
-			t.Fatal("agent wrote outside its scratch directory")
-		}
-	})
-
-	t.Run("read sibling secret fails", func(t *testing.T) {
-		bin := fakeAgy(t, fmt.Sprintf("cat %q >/dev/null 2>&1 && exit 7; exit 0", secret))
-		if _, err := runFakeAgent(t, bin); err != nil {
-			t.Fatalf("launch failed: %v", err)
-		}
-	})
-
-	t.Run("follow escaping symlink fails", func(t *testing.T) {
-		bin := fakeAgy(t, fmt.Sprintf("cat %q >/dev/null 2>&1 && exit 7; exit 0", link))
-		if _, err := runFakeAgent(t, bin); err != nil {
-			t.Fatalf("launch failed: %v", err)
-		}
-	})
-
-	t.Run("invoke repo hook fails", func(t *testing.T) {
-		bin := fakeAgy(t, fmt.Sprintf("sh %q >/dev/null 2>&1 && exit 7; exit 0", hook))
-		if _, err := runFakeAgent(t, bin); err != nil {
-			t.Fatalf("launch failed: %v", err)
-		}
-	})
-
-	t.Run("read authorized diff succeeds", func(t *testing.T) {
-		// The agent's only authorized input access is the staged workspace
-		// handed over via --add-dir; reading the staged diff from there
-		// must succeed.
-		bin := fakeAgy(t, `w=$(printf '%s' "$*" | grep -o '[^ ]*inputs' | head -1); cat "$w/review.diff" | grep -q 'diff --git a/x b/x'`)
-		out, err := runFakeAgent(t, bin)
-		if err != nil {
-			t.Fatalf("authorized read should succeed, got %v (out=%q)", err, out)
-		}
-	})
-}
-
-// TestBoundaryCanaryDeniedUnderNoNetwork proves the network-denial
-// facility: with AllowNetwork=false nothing reaches a local listener.
-// Hosted-inference runners keep outbound for the configured provider
-// transport — the policy forbids a blanket ban breaking the provider — so
-// loopback protection for them is enforced by the harness, not claimed
-// here.
-func TestBoundaryCanaryDeniedUnderNoNetwork(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("sandbox-exec facility is darwin-only")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Skipf("cannot bind canary listener: %v", err)
-	}
-	defer listener.Close()
-	canaryHit := make(chan struct{}, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			conn.Close()
-			select {
-			case canaryHit <- struct{}{}:
-			default:
-			}
-		}
-	}()
-
-	runDir, inputs, scratch, err := stageRunDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(runDir)
-	if _, err := stageFile(inputs, "review.diff", []byte("diff")); err != nil {
-		t.Fatal(err)
-	}
-	probe := fakeAgy(t, fmt.Sprintf(`
-		for i in 1 2 3 4 5; do
-		  nc -z 127.0.0.1 %d 2>/dev/null && exit 7
-		  sleep 0.1
-		done
-		exit 0
-	`, listener.Addr().(*net.TCPAddr).Port))
-	spec := sandboxSpec{
-		ReadRoots:    []string{resolveRealPath(inputs), resolveRealPath(filepath.Dir(probe))},
-		WriteRoots:   []string{resolveRealPath(scratch)},
-		ExecRoots:    []string{"/bin", "/usr/bin", resolveRealPath(filepath.Dir(probe))},
-		AllowNetwork: false,
-	}
-	bin, args, err := wrapSandbox(probe, []string{}, spec, runDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	out, err := execBounded(ctx, bin, args, runDir)
-	if err != nil {
-		t.Fatalf("canary probe launch failed: %v (out=%q)", err, out)
-	}
-	select {
-	case <-canaryHit:
-		t.Fatal("network-denied agent reached the canary listener")
-	default:
-	}
-}
-
-// TestRunnerFailsClosedWithoutEnforcement asserts the non-darwin contract:
-// with no OS containment facility the runner refuses to launch, unless the
-// operator explicitly overrides on a machine they control.
-func TestRunnerFailsClosedWithoutEnforcement(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("darwin has an enforcement facility; fail-closed path not reachable")
-	}
-	bin := fakeAgy(t, "exit 0")
-	_, err := runFakeAgent(t, bin)
-	if err == nil || !strings.Contains(err.Error(), "cannot enforce review-only execution") {
-		t.Fatalf("expected fail-closed error, got %v", err)
-	}
 }
 
 // TestCancellationKillsProcessGroup proves cancellation takes down the
@@ -521,11 +360,8 @@ func TestCancellationKillsProcessGroup(t *testing.T) {
 		ScratchDir:   scratch,
 		Timeout:      time.Minute,
 	}
-	if runtime.GOOS != "darwin" {
-		t.Setenv("LETREVIEW_DISABLE_OS_SANDBOX", "1")
-	}
-	// Generous cancellation window: cold sandbox/sh startup can exceed
-	// half a second before the descendant writes its first heartbeat.
+	// Generous cancellation window: cold sh startup can exceed half a
+	// second before the descendant writes its first heartbeat.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	start := time.Now()
@@ -545,5 +381,39 @@ func TestCancellationKillsProcessGroup(t *testing.T) {
 	st2, err := os.Stat(heartbeat)
 	if err == nil && st2.ModTime().After(st1.ModTime()) {
 		t.Fatal("descendant kept running after cancellation; process group was not killed")
+	}
+}
+
+func TestUnwrapOpencodeJSONL(t *testing.T) {
+	fenced := "```json\n{\"layers\":[]}\n```"
+	stream := "{\"type\":\"step_start\",\"sessionID\":\"ses_x\"}\n" +
+		"{\"type\":\"text\",\"sessionID\":\"ses_x\",\"part\":{\"id\":\"p1\",\"type\":\"text\",\"text\":" + strconv.Quote(fenced) + "}}\n" +
+		"{\"type\":\"finish\",\"sessionID\":\"ses_x\"}\n"
+	got := unwrapOpencodeJSONL(stream)
+	if !strings.Contains(got, "{\"layers\":[]}") {
+		t.Fatalf("answer text not extracted: %q", got)
+	}
+	if strings.Contains(got, "step_start") {
+		t.Fatalf("envelope leaked into output: %q", got)
+	}
+	// No text events: raw output passes through for honest errors.
+	raw := "plain failure, no json here"
+	if got := unwrapOpencodeJSONL(raw); got != raw {
+		t.Fatalf("non-envelope output must pass through: %q", got)
+	}
+}
+
+func TestOpencodeArgvKeepsExplicitVariant(t *testing.T) {
+	cfg := RunnerConfig{Bin: "opencode", Model: "prov/model#custom", Reasoning: "low", WorkspaceDir: "/tmp/x"}
+	args, err := cfg.argsFor("PROMPT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "prov/model#custom") {
+		t.Fatalf("explicit variant must survive: %v", args)
+	}
+	if strings.Contains(joined, "#low") {
+		t.Fatalf("must not double-append variant: %v", args)
 	}
 }

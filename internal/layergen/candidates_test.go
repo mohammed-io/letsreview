@@ -255,7 +255,7 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
-func TestPipelinePublishesFindingsWhenLayersFail(t *testing.T) {
+func TestPipelineStopsAnalysisWhenLayersFail(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	out := t.TempDir()
 	layersFail := cannedRunner{out: "not json at all"}
@@ -277,12 +277,16 @@ func TestPipelinePublishesFindingsWhenLayersFail(t *testing.T) {
 	if snap.Passes[0].Status != PassFailed {
 		t.Fatalf("layers should be failed: %+v", snap.Passes[0])
 	}
-	if snap.Passes[1].Status != PassDone || snap.Passes[2].Status != PassDone {
-		t.Fatalf("security/review must survive a layer failure: %+v", snap.Passes)
+	// Layering runs first: analysis never starts against an ungrouped
+	// diff, so its passes stay pending with no artifacts.
+	for i, name := range []PassName{PassDescribe, PassSecurity, PassReview} {
+		if snap.Passes[i+1].Status != PassPending {
+			t.Fatalf("%s must not run after a layer failure: %+v", name, snap.Passes)
+		}
 	}
 	for _, name := range []string{"security-output.json", "review-output.json", "findings-output.json"} {
-		if _, statErr := os.Stat(filepath.Join(out, name)); statErr != nil {
-			t.Fatalf("validated findings must be visible despite the layer failure (%s): %v", name, statErr)
+		if _, statErr := os.Stat(filepath.Join(out, name)); !os.IsNotExist(statErr) {
+			t.Fatalf("no analysis artifacts may exist after a layer failure (%s)", name)
 		}
 	}
 }

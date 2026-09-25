@@ -2,6 +2,30 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* Semantic tokens shared by the review UI and shadcn-style components. */
+  --background: 240 7% 5%;
+  --foreground: 240 7% 93%;
+  --card: 240 6% 8%;
+  --card-foreground: 240 7% 93%;
+  --popover: 240 6% 11%;
+  --popover-foreground: 240 7% 93%;
+  --primary: 217 100% 78%;
+  --primary-foreground: 224 31% 10%;
+  --secondary: 240 5% 15%;
+  --secondary-foreground: 240 5% 75%;
+  --muted: 240 5% 11%;
+  --muted-foreground: 240 5% 60%;
+  --accent: 217 32% 17%;
+  --accent-foreground: 217 100% 78%;
+  --destructive: 5 83% 68%;
+  --destructive-foreground: 240 7% 5%;
+  --border: 240 7% 19%;
+  --input: 240 6% 40%;
+  --ring: 217 100% 78%;
+  --radius: 0.5rem;
+}
+
 html,
 body,
 #root {
@@ -80,3 +104,12 @@ body {
 .react-flow__controls-button svg { fill: #b4b4bc; }
 .react-flow__controls-button:hover { background: #26262b; }
 .react-flow__handle { opacity: 0; }
+
+/* vim-style keyboard cursor over diff rows (files view) */
+[data-kbd-line].kbd-cursor > div {
+  background: rgba(88, 166, 255, 0.16);
+  box-shadow: inset 2px 0 0 #58a6ff;
+}
+[data-kbd-line].kbd-range > div {
+  background: rgba(88, 166, 255, 0.07);
+}

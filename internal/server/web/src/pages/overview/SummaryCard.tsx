@@ -4,6 +4,7 @@ import { navigate } from "../../router";
 import { routeToHash, type Layer, type ReviewFinding } from "../../types";
 import { Chip, Dot } from "../../ui/kit";
 import { IconChevronDown } from "../../ui/icons";
+import { PipelineBanner } from "../../components/PipelineStatus";
 
 const DOT_RED = "#f16a5f";
 const DOT_GRAY = "#3f3f46";
@@ -56,7 +57,6 @@ function openFinding(f: ReviewFinding, layers: Layer[]) {
   navigate(
     routeToHash({
       name: "files",
-      layerId,
       file: f.file,
       projectID: projectIDFromHash() ?? undefined,
     }),
@@ -66,7 +66,14 @@ function openFinding(f: ReviewFinding, layers: Layer[]) {
 function ReviewFindings() {
   const entry = useStack();
   if (entry.status !== "ready") return null;
-  const findings = entry.stack.findings;
+  // Highest severity first; ties broken by file, then line.
+  const SEV_RANK: Record<string, number> = { critical: 0, major: 1, minor: 2, trivial: 3 };
+  const findings = [...entry.stack.findings].sort(
+    (a, b) =>
+      (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
+      a.file.localeCompare(b.file) ||
+      a.line - b.line,
+  );
   return (
     <div className="mt-4 divide-y divide-ink-700 rounded-lg border border-ink-700">
       <SubCardHeader
@@ -75,8 +82,8 @@ function ReviewFindings() {
         right={<Chip tone="neutral">{findings.length}</Chip>}
       />
       {findings.length === 0 ? (
-        <div className="px-3 py-3 text-xs text-txt-faint">
-          No findings recorded — provide a findings JSON from the review pipeline.
+        <div className="px-3 py-3">
+          <PipelineBanner passName="review" what="Review findings" />
         </div>
       ) : null}
       {findings.map((f) => (
@@ -149,6 +156,34 @@ function PreMergeChecks() {
   );
 }
 
+function CapabilityLayering() {
+  const entry = useStack();
+  if (entry.status !== "ready") return null;
+  const layers = entry.stack.layers;
+  return (
+    <div className="mt-4 rounded-lg border border-ink-700">
+      <SubCardHeader
+        dotColor={DOT_GRAY}
+        title="Capability layering"
+        right={<Chip tone="neutral">{layers.length} {layers.length === 1 ? "layer" : "layers"}</Chip>}
+      />
+      <div className="px-3 py-3">
+        <div className="text-2xs font-semibold uppercase tracking-wide text-txt-faint">
+          Grouping
+        </div>
+        <p className="mt-1 text-sm text-txt-mid">
+          The layering pass groups the diff into product capabilities; the
+          security and review passes run after it and map their findings onto
+          these layers.
+        </p>
+        <div className="mt-3">
+          <PipelineBanner passName="layers" what="Capability layers" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SecurityArchitectureReview() {
   const entry = useStack();
   if (entry.status !== "ready") return null;
@@ -167,6 +202,12 @@ function SecurityArchitectureReview() {
         </div>
         <p className="mt-1 text-sm text-txt-mid">{securityReview.assessment}</p>
         <p className="mt-2 text-xs text-txt-faint">Review scope: {securityReview.scope}</p>
+
+        {securityConcerns.length === 0 ? (
+          <div className="mt-3">
+            <PipelineBanner passName="security" what="Security analysis" />
+          </div>
+        ) : null}
 
         {securityConcerns.map((c) => (
           <div key={c.id} className="mt-3 rounded-lg border border-ink-700 bg-ink-900 p-3">
@@ -223,13 +264,16 @@ export default function SummaryCard() {
             <p className="mt-1 text-sm leading-relaxed text-txt-mid">{summary.whyItMatters}</p>
 
             <div className="mt-4 flex gap-2">
-              {summary.chips.map((c) => (
-                <Chip key={c.label} tone={c.tone}>
-                  {c.label}
-                </Chip>
-              ))}
+              {summary.chips
+                .filter((c) => c.label.trim() !== "")
+                .map((c) => (
+                  <Chip key={c.label} tone={c.tone}>
+                    {c.label}
+                  </Chip>
+                ))}
             </div>
 
+            <CapabilityLayering />
             <ReviewFindings />
             <PreMergeChecks />
             <SecurityArchitectureReview />

@@ -1,0 +1,52 @@
+Describe the capability layers below for a human reviewer. This pass
+writes prose only; it does not establish that the code is correct or
+secure, and it changes no grouping. Everything you need is supplied
+inline — do not read any files, do not run any commands, do not search
+the repository.
+
+Each file lists its manifest id, its layer, and its hunk sketch: per hunk,
+its new-file line range plus the changed lines (+ added / - removed,
+truncated with … markers). Ranges you emit MUST be new-file line numbers
+taken from these sketches — never renumber, never invent. Files with an
+empty hunks list (logs, dumps, generated, lockfile, or binary sections)
+get no summaries.
+
+__DESCRIBE_CONTEXT__
+
+Per file, write a one-line summary of the change, then summarize each
+hunk: one entry per distinct concept a hunk contains (a hunk with two
+unrelated changes gets two entries). Each entry names its new-file line
+range from the sketch — a single line as [X, X] — rates how much human
+attention it deserves, and says what the change does in one or two
+sentences of domain language (what behavior changed and why it matters,
+never file names or line counts):
+- high: stop and read carefully — security-sensitive, subtle logic, auth,
+  money, data loss, migrations, irreversible effects.
+- medium: worth a skim — new behavior, changed APIs or user-facing flows.
+- low: glance or skip — mechanical edits, renames, tests, style, comments.
+At most 10 entries per file; none for files with an empty hunks list.
+Keep every text compact: one or two sentences, no preamble.
+
+Also write the run's overview summary — two sentences. First: what changed,
+in user-facing domain language — capabilities and behavior, never file
+names, line counts, or implementation jargon. Second: the single most
+important takeaway for a reviewer — the riskiest area, the dominant
+pattern, or the key caveat. Describe observed changes, not imagined intent.
+
+OUTPUT — MANDATORY FORMAT
+Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
+text after the fence. Reference files by manifest id only. Conform EXACTLY
+to this schema:
+
+```json
+{
+  "files": [
+    {
+      "id": "file-1",
+      "summary": "string, one line saying what changed in this file",
+      "summaries": [ { "lines": [12, 27], "severity": "medium", "text": "string, 1-2 sentences of domain language" } ]
+    }
+  ],
+  "summary": "Two sentences: what changed in domain language, then the top reviewer takeaway."
+}
+```

@@ -16,17 +16,17 @@ package layergen
 //  2. Input staging — agent-facing inputs live in a private per-run
 //     directory (0700, contents 0600), so the agent never needs access to
 //     the repository, the home directory, or a broad temp directory.
-//  3. OS-level containment — on darwin the subprocess (and everything it
-//     spawns) runs under sandbox-exec with a generated profile: reads are
-//     limited to the staged inputs plus harness/system paths, writes are
-//     limited to a per-run scratch directory, and inbound sockets are
-//     denied. Hosted-inference runners keep outbound network for the
-//     configured provider transport; local-only runners get no network.
+//  3. Bounded execution — the subprocess (and everything it spawns) runs
+//     in its own process group inside the staged workspace directory with
+//     bounded stdout/stderr and a per-pass timeout; review-only
+//     restriction comes from the harness's own sandbox flags (agy
+//     --sandbox, codex -s read-only), which the adapter validates.
 //
 // The prompt-level security policy (prompts/review-policy.txt) is defense
 // in depth; it is never claimed to create a sandbox.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,10 +48,10 @@ const (
 	SecondOpinionAlways SecondOpinionMode = "always"
 )
 
-// DefaultSecondOpinionMode is the documented default: second opinions run
-// only for Go-detected sensitive surfaces or qualifying primary candidates
-// (the trigger rules arrive with the execution work in a later task).
-const DefaultSecondOpinionMode = SecondOpinionAuto
+// DefaultSecondOpinionMode is the documented default: no corroborating
+// second-opinion models run unless explicitly requested (--second-opinion
+// or SECOND_OPINION). The primary passes are agy only.
+const DefaultSecondOpinionMode = SecondOpinionOff
 
 // ParseSecondOpinionMode validates a --second-opinion value. Unknown modes
 // are rejected rather than guessed.
@@ -67,10 +67,11 @@ func ParseSecondOpinionMode(s string) (SecondOpinionMode, error) {
 }
 
 // Default second-opinion configurations. The primary passes stay
-// agy + gemini-3.8-flash-low; second opinions are corroborators with their
-// own defaults, never silent fallbacks.
+// agy + gemini-3.8-flash-low; second opinions are opt-in corroborators and
+// never run unrequested. No astra on security — the corroborator defaults
+// to the terra tier for both passes.
 var (
-	DefaultSecuritySecond = SecondOpinionConfig{Bin: "agy", Model: "gpt-6-astra", Reasoning: "high"}
+	DefaultSecuritySecond = SecondOpinionConfig{Bin: "agy", Model: "gpt-5.6-terra", Reasoning: "medium"}
 	DefaultReviewSecond   = SecondOpinionConfig{Bin: "agy", Model: "gpt-5.6-terra", Reasoning: "medium"}
 )
 
@@ -135,10 +136,6 @@ type HarnessCaps struct {
 	// ReasoningValues lists the reasoning efforts the harness accepts
 	// ("" means the harness default and is always allowed).
 	ReasoningValues []string
-	// HostedInference reports whether reaching the configured model
-	// provider requires outbound network access. Local-only runners keep
-	// network denied at the OS level.
-	HostedInference bool
 	// argv builds the harness command line. It must never include a
 	// bypass or auto-approval flag.
 	argv func(c RunnerConfig, prompt string) []string
@@ -169,7 +166,6 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
 			ReasoningValues:  []string{"low", "medium", "high"},
-			HostedInference:  true,
 			argv: func(c RunnerConfig, prompt string) []string {
 				args := []string{
 					"-p", prompt,
@@ -190,12 +186,11 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 			Name:             "codex",
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
-			// codex has no CLI reasoning-effort flag; the model choice
-			// carries it, so only the harness default ("") is accepted.
-			ReasoningValues: nil,
-			HostedInference: true,
+			// codex has no dedicated reasoning flag; effort rides the
+			// config override (-c model_reasoning_effort=...).
+			ReasoningValues: []string{"low", "medium", "high", "xhigh"},
 			argv: func(c RunnerConfig, prompt string) []string {
-				return []string{
+				args := []string{
 					"exec",
 					"-s", "read-only",
 					"--ephemeral",
@@ -203,13 +198,44 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 					"--skip-git-repo-check",
 					"-C", c.WorkspaceDir,
 					"-m", c.Model,
+				}
+				if c.Reasoning != "" {
+					args = append(args, "-c", "model_reasoning_effort="+c.Reasoning)
+				}
+				return append(args, prompt)
+			},
+		}, nil
+	case strings.Contains(base, "opencode"):
+		return HarnessCaps{
+			Name:             "opencode",
+			StructuredOutput: true,
+			// No sandbox facility: opencode runs prompts without tool
+			// restrictions unless the operator configures them. Review
+			// passes inline all inputs and the shared policy forbids the
+			// model from executing anything; still, prefer agy/codex
+			// when the diff is untrusted.
+			ReadOnlySandbox: false,
+			// Effort rides model variants (provider/model#variant): a set
+			// --reasoning appends the variant unless the model id
+			// already carries one. Verified live: #low and #minimal
+			// accepted, garbage variants rejected with no-route.
+			ReasoningValues: []string{"minimal", "low", "medium", "high"},
+			argv: func(c RunnerConfig, prompt string) []string {
+				model := c.Model
+				if c.Reasoning != "" && !strings.Contains(model, "#") {
+					model += "#" + c.Reasoning
+				}
+				return []string{
+					"run",
+					"-m", model,
+					"--format", "json",
 					prompt,
 				}
 			},
 		}, nil
 	default:
 		return HarnessCaps{}, fmt.Errorf(
-			"harness %q cannot enforce review-only execution and fails closed; supported harnesses: agy (1.2.8+: --sandbox), codex (exec -s read-only). "+
+			"harness %q cannot enforce review-only execution and fails closed; supported harnesses: agy (1.2.8+: --sandbox), codex (exec -s read-only), opencode (run --format json, no sandbox facility). "+
 				"Install a supported harness or point --*-bin at one", bin)
 	}
 }
@@ -224,16 +250,59 @@ func harnessDisplayName(bin string) string {
 	return filepath.Base(bin)
 }
 
+// unwrapOpencodeJSONL extracts the model's answer text from opencode's
+// --format json event stream: one JSON object per line, answer text in
+// {"type":"text","part":{"text":"..."}} events. Lines that are not text
+// events are ignored. An empty result returns the raw output untouched so
+// the normal parsers report the real failure instead of a confusing
+// empty-input error.
+func unwrapOpencodeJSONL(out string) string {
+	var b strings.Builder
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var ev struct {
+			Type string `json:"type"`
+			Part struct {
+				Text string `json:"text"`
+			} `json:"part"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		if ev.Type == "text" && ev.Part.Text != "" {
+			b.WriteString(ev.Part.Text)
+			found = true
+		}
+	}
+	if !found {
+		return out
+	}
+	return b.String()
+}
+
 // rejectRepoRelativeBin refuses agent binaries that live inside the
 // repository under review: untrusted repo content must never select the
-// executable (nor its plugins, hooks, or MCP config).
+// executable (nor its plugins, hooks, or MCP config). A bare binary name
+// resolves through PATH (never the server's working directory), so starting
+// the server from inside the reviewed repo can't falsely trip the check;
+// only the binary that would actually execute counts.
 func rejectRepoRelativeBin(bin, repoPath string) error {
 	if bin == "" || repoPath == "" {
 		return nil
 	}
-	absBin, err := filepath.Abs(bin)
-	if err != nil {
-		return fmt.Errorf("resolve agent bin: %w", err)
+	absBin := bin
+	if strings.ContainsRune(bin, os.PathSeparator) {
+		resolved, err := filepath.Abs(bin)
+		if err != nil {
+			return fmt.Errorf("resolve agent bin: %w", err)
+		}
+		absBin = resolved
+	} else if resolved, err := exec.LookPath(bin); err == nil {
+		absBin = resolved
 	}
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
@@ -329,119 +398,6 @@ func withinPath(root, path string) bool {
 		return true
 	}
 	return strings.HasPrefix(absPath, absRoot+string(os.PathSeparator))
-}
-
-// ---------------------------------------------------------------------------
-// OS-level containment (darwin sandbox-exec)
-// ---------------------------------------------------------------------------
-
-// sandboxSpec describes the containment profile for one runner launch.
-type sandboxSpec struct {
-	// ReadRoots are absolute directory prefixes the agent may read.
-	ReadRoots []string
-	// WriteRoots are absolute directory prefixes the agent may write.
-	WriteRoots []string
-	// ExecRoots are absolute directory prefixes the agent may execute.
-	ExecRoots []string
-	// AllowNetwork permits outbound network (hosted inference transport).
-	// When false, all networking is denied.
-	AllowNetwork bool
-}
-
-// System read roots every harness needs on darwin.
-var darwinSystemReadRoots = []string{
-	"/usr", "/bin", "/sbin", "/Library", "/System",
-	"/etc", "/private/etc", "/private/var/db", "/private/var/run", "/dev",
-}
-
-// agentConfigReadRoots returns the harness-owned config roots under home
-// that the installed CLI must be able to read (auth, model catalogs).
-// Writes stay denied: a malicious diff must not poison future harness
-// configuration.
-func agentConfigReadRoots() []string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(home, ".agy"),
-		filepath.Join(home, ".codex"),
-		filepath.Join(home, ".config"),
-		filepath.Join(home, ".local"),
-		filepath.Join(home, "Library", "Application Support"),
-	}
-}
-
-// darwinReadDenyRoots are the broad prefixes reads are denied under.
-// An UNFILTERED (deny file-read-data) crashes sandbox-exec on current
-// macOS (SIGABRT at apply time), but filtered denies are safe. Anything
-// outside these prefixes falls through to (allow default); everything
-// sensitive an agent could reach lives under one of them.
-var darwinReadDenyRoots = []string{
-	"/Users", "/private/var", "/var", "/private/tmp", "/tmp",
-	"/Volumes", "/opt", "/Applications", "/home",
-}
-
-// sbplPath renders a literal path filter value. Raw quotes: these are
-// plain filesystem paths, and %q would double-escape any backslash.
-func sbplPath(dir string) string {
-	return `"` + filepath.Clean(dir) + `"`
-}
-
-// profile renders the sandbox-exec profile. SBPL rules are last-match-wins,
-// so each filtered deny comes first and the allowlisted roots follow it:
-// the agent reads and executes only the allowed roots, writes only the
-// scratch root, binds no sockets, and reaches the network only when the
-// configured transport needs it.
-func (s sandboxSpec) profile() string {
-	var b strings.Builder
-	b.WriteString("(version 1)\n(allow default)\n")
-	for _, root := range darwinReadDenyRoots {
-		fmt.Fprintf(&b, "(deny file-read-data (subpath %s))\n", sbplPath(root))
-	}
-	for _, root := range s.ReadRoots {
-		fmt.Fprintf(&b, "(allow file-read-data (subpath %s))\n", sbplPath(resolveRealPath(root)))
-	}
-	b.WriteString("(allow file-read-metadata)\n")
-	b.WriteString("(deny file-write*)\n")
-	for _, root := range s.WriteRoots {
-		fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", sbplPath(resolveRealPath(root)))
-	}
-	b.WriteString("(deny process-exec*)\n")
-	for _, root := range s.ExecRoots {
-		fmt.Fprintf(&b, "(allow process-exec (subpath %s))\n", sbplPath(resolveRealPath(root)))
-	}
-	b.WriteString("(deny network-bind)\n(deny network-inbound)\n")
-	if s.AllowNetwork {
-		// Hosted inference needs the provider transport, including DNS.
-		b.WriteString("(allow network-outbound)\n")
-		b.WriteString(`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))` + "\n")
-	} else {
-		b.WriteString("(deny network-outbound)\n")
-	}
-	return b.String()
-}
-
-// wrapSandbox prefixes the harness command with sandbox-exec using the
-// generated profile. darwin-only: platforms without an enforcement
-// facility must fail closed instead of launching unsandboxed.
-func wrapSandbox(bin string, args []string, spec sandboxSpec, runDir string) (string, []string, error) {
-	if os.Getenv("LETREVIEW_DISABLE_OS_SANDBOX") == "1" {
-		// Explicit operator override for environments where sandbox-exec
-		// is unavailable (CI containers). Never the default; the harness
-		// facility (--sandbox / -s read-only) still applies.
-		return bin, args, nil
-	}
-	profilePath := filepath.Join(runDir, "sandbox-profile.sb")
-	if err := os.WriteFile(profilePath, []byte(spec.profile()), 0o600); err != nil {
-		return "", nil, fmt.Errorf("write sandbox profile: %w", err)
-	}
-	wrapper, err := exec.LookPath("sandbox-exec")
-	if err != nil {
-		return "", nil, fmt.Errorf("cannot enforce review-only execution: sandbox-exec not found; set LETREVIEW_DISABLE_OS_SANDBOX=1 only on machines you control")
-	}
-	// -f takes the profile file (-p would inline it as a string).
-	return wrapper, append([]string{"-f", profilePath, bin}, args...), nil
 }
 
 // ---------------------------------------------------------------------------

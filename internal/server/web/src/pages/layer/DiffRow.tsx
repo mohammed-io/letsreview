@@ -1,5 +1,8 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import type { CommitChip, DiffRow as DiffRowT, GutterChip, ReviewFinding } from "../../types";
+import { projectIDFromHash } from "../../lib/api";
+import { keys, queryClient } from "../../lib/query";
+import { useGpuLine, type SideName } from "../../lib/gpu-highlight";
 import { Chip } from "../../ui/kit";
 import { highlight } from "./Syntax";
 
@@ -13,17 +16,18 @@ function NumCell({ n }: { n?: number }) {
   return <span className={NUM_CLS}>{n ?? ""}</span>;
 }
 
-function CodeCell({ code, lang }: { code: string; lang: string }) {
-  const spans = useMemo(() => highlight(code, lang), [code, lang]);
-  return <span className={CODE_CLS}>{spans}</span>;
+/** Code cell: gpu-lexer spans when ready, regex fallback otherwise. */
+function CodeCell({ code, lang, side, no }: { code: string; lang: string; side: SideName; no?: number }) {
+  const gpu = useGpuLine(side, no, code);
+  return <span className={CODE_CLS}>{gpu ?? highlight(code, lang)}</span>;
 }
 
 /** Plain pane for context rows. */
-function CtxPane({ no, code, lang }: { no: number; code: string; lang: string }) {
+function CtxPane({ no, code, lang, side }: { no: number; code: string; lang: string; side: SideName }) {
   return (
-    <div className="flex">
+    <div className="flex min-w-0">
       <NumCell n={no} />
-      <CodeCell code={code} lang={lang} />
+      <CodeCell code={code} lang={lang} side={side} no={no} />
     </div>
   );
 }
@@ -65,15 +69,21 @@ export function CommentBlock({
           </button>
         ) : null}
       </div>
-      <p className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-txt-mid">
-        {comment.body}
-      </p>
+      <RichText
+        text={comment.body}
+        ctx={{
+          filePath: comment.filePath,
+          startLine: comment.startLine,
+          endLine: comment.endLine > comment.startLine ? comment.endLine : comment.startLine,
+        }}
+      />
     </div>
   );
 }
 
 export interface CommentDisplay {
   id: string;
+  filePath: string;
   startLine: number;
   endLine: number;
   body: string;
@@ -98,6 +108,134 @@ const FINDING_LABEL_TONE: Record<string, "red" | "orange" | "blue" | "green" | "
 
 export function severityTone(severity: string) {
   return SEVERITY_TONE[severity] ?? SEVERITY_TONE.trivial;
+}
+
+// ---------- rich bodies: prose + suggested-change code blocks ----------
+
+/** Guess a highlight language from the file path (for unlabeled fences). */
+function langFromPath(path: string): string {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const map: Record<string, string> = {
+    ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
+    rb: "ruby", go: "go", py: "python", rs: "rust", sql: "sql", sh: "bash",
+    yml: "yaml", yaml: "yaml", json: "json", css: "css", erb: "ruby",
+  };
+  return map[ext] ?? "";
+}
+
+/**
+ * "Apply changes" for a suggested-change code block: replaces the anchored
+ * line range in the working tree via the server, then the stack refreshes
+ * with the applied edit on the next poll.
+ */
+export function SuggestionBlock({
+  code,
+  lang,
+  filePath,
+  startLine,
+  endLine,
+}: {
+  code: string;
+  lang: string;
+  filePath?: string;
+  startLine: number;
+  endLine: number;
+}) {
+  const [state, setState] = useState<"idle" | "saving" | "applied" | "error">("idle");
+  const [err, setErr] = useState<string | null>(null);
+  const canApply = !!filePath && startLine >= 1 && endLine >= startLine;
+  const apply = async () => {
+    if (!canApply || state === "saving") return;
+    setState("saving");
+    setErr(null);
+    try {
+      const projectID = projectIDFromHash();
+      const res = await fetch(`/api/projects/${projectID}/apply-suggestion`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filePath, startLine, endLine, code }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      setState("applied");
+      // The working tree changed under us — reload the stack now instead
+      // of waiting for the revision poll; it re-records the baseline.
+      if (projectID) {
+        void queryClient.invalidateQueries({
+          queryKey: keys.stack(projectID),
+        });
+      }
+    } catch {
+      setState("error");
+      setErr("Apply failed — check the server log");
+    }
+  };
+  return (
+    <div className="mt-1.5 overflow-hidden rounded-md border border-acc-green/30">
+      <div className="flex items-center gap-1.5 bg-[#12261a] px-2 py-1 text-2xs font-medium text-acc-green">
+        <span>Suggested change</span>
+        <button
+          type="button"
+          onClick={() => void apply()}
+          disabled={!canApply || state === "saving" || state === "applied"}
+          title={canApply ? "Write this suggestion into the file" : "No file/line to anchor this suggestion to"}
+          className={`ml-auto rounded border px-2 py-px font-medium transition-colors ${
+            state === "applied"
+              ? "border-acc-green/40 text-acc-green/70"
+              : "border-acc-green/60 text-acc-green hover:bg-acc-green/10 disabled:pointer-events-none disabled:opacity-40"
+          }`}
+        >
+          {state === "applied" ? "Applied ✓" : state === "saving" ? "Applying…" : "Apply changes"}
+        </button>
+      </div>
+      <pre className="overflow-x-auto bg-[#0f1512] px-2 py-1.5 font-mono text-[12px] leading-[20px] text-[#c9d1d9]">
+        {highlight(code, lang || (filePath ? langFromPath(filePath) : ""))}
+      </pre>
+      {state === "error" ? <div className="bg-[#12261a] px-2 py-1 text-2xs text-crit">{err}</div> : null}
+    </div>
+  );
+}
+
+/** Finding/comment body: prose paragraphs with fenced code as suggestions. */
+export function RichText({
+  text,
+  ctx,
+}: {
+  text: string;
+  ctx?: { filePath?: string; startLine?: number; endLine?: number };
+}) {
+  const parts: ReactNode[] = [];
+  const re = /```(\w*)\n([\s\S]*?)```/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let key = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      parts.push(
+        <p key={key++} className="whitespace-pre-wrap text-[13px] leading-relaxed text-txt-mid">
+          {text.slice(last, m.index)}
+        </p>,
+      );
+    }
+    parts.push(
+      <SuggestionBlock
+        key={key++}
+        code={m[2].replace(/\n$/, "")}
+        lang={m[1] ?? ""}
+        filePath={ctx?.filePath}
+        startLine={ctx?.startLine ?? 0}
+        endLine={ctx?.endLine ?? 0}
+      />,
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(
+      <p key={key++} className="whitespace-pre-wrap text-[13px] leading-relaxed text-txt-mid">
+        {text.slice(last)}
+      </p>,
+    );
+  }
+  return <div className="mt-0.5">{parts}</div>;
 }
 
 /** Pipeline finding rendered inline under the diff line it reports. */
@@ -125,9 +263,10 @@ export function FindingBlock({
       </div>
       <p className="mt-1 text-[13px] font-medium leading-relaxed text-txt-hi">{finding.title}</p>
       {finding.detail ? (
-        <p className="mt-0.5 whitespace-pre-wrap text-[13px] leading-relaxed text-txt-mid">
-          {finding.detail}
-        </p>
+        <RichText
+          text={finding.detail}
+          ctx={{ filePath: finding.file, startLine: finding.line, endLine: finding.line }}
+        />
       ) : null}
       {finding.labels.length > 0 ? (
         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -206,10 +345,10 @@ export const DiffRow = memo(function DiffRow({
     return (
       <>
         {commitNode}
-        <div className="grid grid-cols-[1fr_6px_1fr]">
-          <CtxPane no={row.oldNo} code={row.oldCode} lang={lang} />
+        <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
+          <CtxPane no={row.oldNo} code={row.oldCode} lang={lang} side="old" />
           <div />
-          <CtxPane no={row.newNo} code={row.newCode} lang={lang} />
+          <CtxPane no={row.newNo} code={row.newCode} lang={lang} side="new" />
         </div>
       </>
     );
@@ -229,7 +368,7 @@ export const DiffRow = memo(function DiffRow({
     return (
       <>
         {commitNode}
-        <div className="grid grid-cols-[1fr_6px_1fr]">
+        <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
           <div className="hatch" />
           <div />
           <div className="min-w-0">
@@ -239,7 +378,7 @@ export const DiffRow = memo(function DiffRow({
               className={`group flex border-l-2 border-diff-addBar bg-diff-addBg ${cursor}`}
             >
               <NumCell n={row.newNo} />
-              <CodeCell code={row.newCode} lang={lang} />
+              <CodeCell code={row.newCode} lang={lang} side="new" no={row.newNo} />
               <span className="mr-2 hidden shrink-0 self-center text-xs text-txt-lo group-hover:inline">
                 ＋
               </span>
@@ -263,7 +402,7 @@ export const DiffRow = memo(function DiffRow({
   return (
     <>
       {commitNode}
-      <div className="grid grid-cols-[1fr_6px_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
         <div className="min-w-0">
           <div
             {...clickable}
@@ -271,7 +410,7 @@ export const DiffRow = memo(function DiffRow({
             className={`group flex border-l-2 border-diff-delBar bg-diff-delBg ${cursor}`}
           >
             <NumCell n={row.oldNo} />
-            <CodeCell code={row.oldCode} lang={lang} />
+            <CodeCell code={row.oldCode} lang={lang} side="old" no={row.oldNo} />
             <span className="mr-2 hidden shrink-0 self-center text-xs text-txt-lo group-hover:inline">
               ＋
             </span>
