@@ -305,6 +305,117 @@ func TestDefaultTOMLDecodesCleanly(t *testing.T) {
 	}
 }
 
+// TestWriteDefault covers the `letsreview init` write path: the template
+// lands byte-identical, an existing file is never clobbered without force,
+// and the created modes are dir 0700 / file 0644 (chosen over 0600 because
+// the config carries no secrets — same readability as other dotfile
+// configs).
+func TestWriteDefault(t *testing.T) {
+	t.Run("fresh write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), ".letsreview", "config.toml")
+
+		written, err := WriteDefault(path, false)
+		if err != nil {
+			t.Fatalf("WriteDefault: %v", err)
+		}
+		if !written {
+			t.Fatal("fresh write must report written")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read written config: %v", err)
+		}
+		if string(raw) != DefaultTOML() {
+			t.Errorf("written config must be byte-identical to DefaultTOML()")
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat config: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Errorf("file mode = %o, want 644", got)
+		}
+		dirInfo, err := os.Stat(filepath.Dir(path))
+		if err != nil {
+			t.Fatalf("stat .letsreview dir: %v", err)
+		}
+		if got := dirInfo.Mode().Perm(); got != 0o700 {
+			t.Errorf("dir mode = %o, want 700", got)
+		}
+	})
+
+	t.Run("existing file refused without force", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, ".letsreview", "config.toml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		userEdit := "[server]\naddr = \"127.0.0.1:60000\"\n"
+		if err := os.WriteFile(path, []byte(userEdit), 0o644); err != nil {
+			t.Fatalf("seed config: %v", err)
+		}
+
+		written, err := WriteDefault(path, false)
+		if err == nil {
+			t.Fatal("existing config must be refused without force")
+		}
+		if written {
+			t.Error("refused write must not report written")
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("error %q must name the config path", err)
+		}
+		if !strings.Contains(err.Error(), "--force") {
+			t.Errorf("error %q must hint at --force", err)
+		}
+		// The user's edit survives untouched.
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if string(raw) != userEdit {
+			t.Errorf("existing config changed: got %q, want %q", raw, userEdit)
+		}
+	})
+
+	t.Run("force overwrites existing file", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, ".letsreview", "config.toml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("[server]\naddr = \"x\"\n"), 0o600); err != nil {
+			t.Fatalf("seed config: %v", err)
+		}
+
+		written, err := WriteDefault(path, true)
+		if err != nil {
+			t.Fatalf("WriteDefault force: %v", err)
+		}
+		if !written {
+			t.Error("forced overwrite must report written")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if string(raw) != DefaultTOML() {
+			t.Error("forced overwrite must contain DefaultTOML()")
+		}
+	})
+
+	t.Run("creates missing nested directories", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "deep", ".letsreview", "config.toml")
+
+		if _, err := WriteDefault(path, false); err != nil {
+			t.Fatalf("WriteDefault into missing dirs: %v", err)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != DefaultTOML() {
+			t.Errorf("config not written into nested dir: %v", err)
+		}
+	})
+}
+
 func homeDir(t *testing.T) string {
 	t.Helper()
 	home, err := os.UserHomeDir()

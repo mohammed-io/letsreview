@@ -116,3 +116,36 @@ CREATE TABLE events (
   created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX idx_events_project ON events(project_id, seq);
+
+-- §3 diagrams: sequence diagrams produced by the diagrams pass, one row set
+-- per (pipeline run, layer). Wire shape lives in the server adapter; these
+-- rows hold the pure JSON data (no mermaid/SVG).
+CREATE TABLE diagrams (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  pipeline_run_id INTEGER NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+  layer_id        INTEGER NOT NULL,          -- layer id from the layers pass
+  title           TEXT NOT NULL,
+  sort_order      INTEGER NOT NULL DEFAULT 0,
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
+  UNIQUE (pipeline_run_id, layer_id, sort_order)
+);
+
+CREATE TABLE diagram_participants (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (diagram_id, sort_order)
+);
+
+CREATE TABLE diagram_messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  diagram_id INTEGER NOT NULL REFERENCES diagrams(id) ON DELETE CASCADE,
+  from_idx   INTEGER NOT NULL,
+  to_idx     INTEGER NOT NULL,
+  label      TEXT NOT NULL,
+  self       INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  CHECK (from_idx >= 0 AND to_idx >= 0),
+  UNIQUE (diagram_id, sort_order)
+);

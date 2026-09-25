@@ -161,6 +161,26 @@ Available flags:
     builds show only the version and Go version.
 ```
 
+### `letsreview init`
+
+Writes a starter config file so you can edit it in place:
+
+```sh
+letsreview init                 # writes <cwd>/.letsreview/config.toml
+letsreview init /path/to/repo   # explicit repo
+letsreview init -g              # writes ~/.letsreview/config.toml
+```
+
+- Without `-g`/`--global` the target is the project config, so `<repo>`
+  (default: current directory) must be a git repository — the project
+  config lives inside the repo. `-g` ignores any repo argument and writes
+  the global config instead.
+- The file is written verbatim as the default template under
+  [Configuration](#configuration). Created `.letsreview` directories get
+  mode `0700`, the file itself `0644`.
+- An existing config file is never overwritten (the CLI's hard rule): the
+  command exits 1 naming the path; pass `--force` to replace it.
+
 ### `letsreview layers`
 
 Generates the capability-layer, describe, security, and review JSON for a repo:

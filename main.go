@@ -400,8 +400,73 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 		},
 	}
 
-	rootCmd.AddCommand(mcpCmd, stopCmd, layersCmd, findingsCmd, commentsCmd)
+	initCmd := &cobra.Command{
+		Use:   "init [-g|--global] [--force] [<repo>]",
+		Short: "Write the default letsreview config.toml",
+		Long: "Write the default letsreview config file so you can edit it in place.\n\n" +
+			"Without -g, writes <repo>/.letsreview/config.toml (repo defaults to the\n" +
+			"current directory and must be a git repository — the project config lives\n" +
+			"inside the repo). With -g/--global, writes the global\n" +
+			"~/.letsreview/config.toml instead and ignores any repo argument.\n\n" +
+			"An existing config file is never overwritten; pass --force to replace it.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			global, _ := cmd.Flags().GetBool("global")
+			force, _ := cmd.Flags().GetBool("force")
+			return runInit(cmd.OutOrStdout(), global, force, args)
+		},
+	}
+	initCmd.Flags().BoolP("global", "g", false, "write the global ~/.letsreview/config.toml instead of the project one")
+	initCmd.Flags().Bool("force", false, "overwrite an existing config file")
+
+	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd)
 	return rootCmd
+}
+
+// runInit writes the default config file: the global one under $HOME with
+// -g (repo argument ignored), otherwise the project one inside a git
+// repository. The write itself is config.WriteDefault's "never overwrite
+// user changes" contract; a successful write prints the path.
+func runInit(stdout io.Writer, global bool, force bool, args []string) error {
+	var target string
+	if global {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("resolve home directory: %w", err)
+		}
+		target = filepath.Join(home, ".letsreview", "config.toml")
+	} else {
+		repo := "."
+		if len(args) == 1 {
+			repo = args[0]
+		}
+		absRepo, err := filepath.Abs(repo)
+		if err != nil {
+			return fmt.Errorf("resolve repo path: %w", err)
+		}
+		if err := checkGitRepo(absRepo); err != nil {
+			return err
+		}
+		target = filepath.Join(absRepo, ".letsreview", "config.toml")
+	}
+	written, err := config.WriteDefault(target, force)
+	if err != nil {
+		return err
+	}
+	if written {
+		fmt.Fprintf(stdout, "wrote %s\n", target)
+	}
+	return nil
+}
+
+// checkGitRepo refuses to init a project config outside a git repository,
+// letting git itself decide via `git rev-parse --git-dir` (the same way the
+// rest of the CLI relies on existing repos).
+func checkGitRepo(dir string) error {
+	if err := exec.Command("git", "-C", dir, "rev-parse", "--git-dir").Run(); err != nil {
+		return fmt.Errorf("%s is not a git repository; a project config belongs inside one — run `git init` first, or use -g to write the global config", dir)
+	}
+	return nil
 }
 
 func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, genOpts layergen.Options) error {

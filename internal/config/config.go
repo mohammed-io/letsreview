@@ -247,3 +247,30 @@ review_name    = "agy"
 review_model   = "gpt-5.6-terra"
 `
 }
+
+// WriteDefault writes DefaultTOML() to path and reports whether the file
+// was written. Missing parent directories are created with mode 0700; a
+// fresh file gets mode 0644. An existing file is never overwritten — the
+// one hard rule — unless force is set, so user edits always win: without
+// force the call returns an error naming the path. written is true exactly
+// when the file was created or overwritten (false always pairs with a
+// non-nil error).
+func WriteDefault(path string, force bool) (written bool, err error) {
+	if !force {
+		_, err := os.Stat(path)
+		if err == nil {
+			return false, fmt.Errorf("%s already exists; use --force to overwrite", path)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("check %s: %w", path, err)
+		}
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("create %s: %w", dir, err)
+	}
+	if err := os.WriteFile(path, []byte(DefaultTOML()), 0o644); err != nil {
+		return false, fmt.Errorf("write %s: %w", path, err)
+	}
+	return true, nil
+}

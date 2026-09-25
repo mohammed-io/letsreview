@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -769,5 +770,186 @@ func TestResolveAddrPrecedence(t *testing.T) {
 	var zero config.Config
 	if got := resolveAddr(newRootCmd(context.Background()), &zero); got != defaultAddr {
 		t.Errorf("addr = %q, want built-in default %s", got, defaultAddr)
+	}
+}
+
+// ---- letsreview init ----
+
+// buildBinary compiles the repo's letsreview binary for the init e2e tests.
+func buildBinary(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "letsreview")
+	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
+	if err != nil {
+		t.Fatalf("build letsreview: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// runInitBinary runs the built binary with cwd=dir and HOME=home, returning
+// combined output and the exit code — the way a user's shell would.
+func runInitBinary(t *testing.T, bin, dir, home string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	code := 0
+	if exit, ok := err.(*exec.ExitError); ok {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run %v: %v", args, err)
+	}
+	return out.String(), code
+}
+
+// gitInitRepo seeds a fixture repository. Test setup only — the app itself
+// never runs git init (AGENTS hard rule); this merely creates the
+// environment `letsreview init` documents.
+func gitInitRepo(t *testing.T, dir string) {
+	t.Helper()
+	out, err := exec.Command("git", "init", "-q", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init %s: %v\n%s", dir, err, out)
+	}
+}
+
+// TestInitEndToEnd drives the built binary through the init contract: a
+// fresh project write, the refuse-without-force path, --force, the -g
+// global write with HOME overridden (ignoring the repo argument), the
+// non-repo refusal, the help line, and a final config.Load round-trip
+// proving the written template parses under the strict decoder.
+func TestInitEndToEnd(t *testing.T) {
+	bin := buildBinary(t, t.TempDir())
+	home := t.TempDir()
+	repo := t.TempDir()
+	gitInitRepo(t, repo)
+	nowhere := t.TempDir() // deliberately not a git repo
+	projectConfig := filepath.Join(repo, ".letsreview", "config.toml")
+
+	// Fresh write: exit 0, prints the path, byte-identical template.
+	out, code := runInitBinary(t, bin, repo, home, "init")
+	if code != 0 {
+		t.Fatalf("init exit = %d, output:\n%s", code, out)
+	}
+	if !strings.Contains(out, projectConfig) {
+		t.Errorf("init output %q must name the written path", out)
+	}
+	raw, err := os.ReadFile(projectConfig)
+	if err != nil {
+		t.Fatalf("read project config: %v", err)
+	}
+	if string(raw) != config.DefaultTOML() {
+		t.Error("project config must be byte-identical to DefaultTOML()")
+	}
+
+	// Second run refuses: exit 1 naming the path and the --force hint.
+	out, code = runInitBinary(t, bin, repo, home, "init")
+	if code != 1 {
+		t.Fatalf("second init exit = %d, want 1, output:\n%s", code, out)
+	}
+	if !strings.Contains(out, projectConfig) || !strings.Contains(out, "--force") {
+		t.Errorf("refusal output %q must name the path and hint at --force", out)
+	}
+
+	// --force overwrites, even over user edits.
+	if err := os.WriteFile(projectConfig, []byte("[server]\naddr = \"127.0.0.1:60000\"\n"), 0o644); err != nil {
+		t.Fatalf("edit config: %v", err)
+	}
+	out, code = runInitBinary(t, bin, repo, home, "init", "--force")
+	if code != 0 {
+		t.Fatalf("init --force exit = %d, output:\n%s", code, out)
+	}
+	raw, err = os.ReadFile(projectConfig)
+	if err != nil {
+		t.Fatalf("read config after force: %v", err)
+	}
+	if string(raw) != config.DefaultTOML() {
+		t.Error("init --force must restore DefaultTOML()")
+	}
+
+	// -g writes the global file under the overridden HOME, outside any git
+	// repo, and ignores the repo argument.
+	globalConfig := filepath.Join(home, ".letsreview", "config.toml")
+	out, code = runInitBinary(t, bin, nowhere, home, "init", "-g", repo)
+	if code != 0 {
+		t.Fatalf("init -g exit = %d, output:\n%s", code, out)
+	}
+	if !strings.Contains(out, globalConfig) {
+		t.Errorf("init -g output %q must name the global path", out)
+	}
+	raw, err = os.ReadFile(globalConfig)
+	if err != nil {
+		t.Fatalf("read global config: %v", err)
+	}
+	if string(raw) != config.DefaultTOML() {
+		t.Error("global config must be byte-identical to DefaultTOML()")
+	}
+
+	// Never-overwrite applies to the global file too.
+	out, code = runInitBinary(t, bin, nowhere, home, "init", "--global")
+	if code != 1 || !strings.Contains(out, "--force") {
+		t.Fatalf("global re-init exit = %d, want 1 with --force hint, output:\n%s", code, out)
+	}
+
+	// init inside a non-repo errors instead of dropping a stray config.
+	out, code = runInitBinary(t, bin, nowhere, home, "init")
+	if code != 1 || !strings.Contains(out, "not a git repository") {
+		t.Fatalf("non-repo init exit = %d, want 1 with not-a-repo error, output:\n%s", code, out)
+	}
+
+	// Help lists the documented usage line.
+	out, code = runInitBinary(t, bin, repo, home, "init", "--help")
+	if code != 0 || !strings.Contains(out, "init [-g|--global] [--force] [<repo>]") {
+		t.Fatalf("init --help exit = %d, usage line missing from:\n%s", code, out)
+	}
+
+	// Round-trip: both written files decode cleanly through the strict
+	// loader with the redirected HOME (global present, project wins).
+	t.Setenv("HOME", home)
+	cfg, err := config.Load(repo)
+	if err != nil {
+		t.Fatalf("config.Load on written config: %v", err)
+	}
+	if cfg.Server.Addr != "127.0.0.1:55492" ||
+		cfg.DB.Path != filepath.Join(home, ".letsreview", "letsreview.db") ||
+		cfg.Harness.Name != "agy" || cfg.Harness.Model != "gemini-3.8-flash-low" ||
+		cfg.Harness.Timeout != "30m" || cfg.SecondOpinion.Mode != "off" {
+		t.Errorf("loaded config = %+v, want the documented defaults", cfg)
+	}
+}
+
+// TestInitCommandIsWired pins the cobra surface: the init subcommand exists
+// with the documented usage line and the -g/--global and --force flags.
+func TestInitCommandIsWired(t *testing.T) {
+	rootCmd := newRootCmd(context.Background())
+	var initCmd *cobra.Command
+	for _, cmd := range rootCmd.Commands() {
+		if cmd.Name() == "init" {
+			initCmd = cmd
+			break
+		}
+	}
+	if initCmd == nil {
+		t.Fatal("expected init subcommand")
+	}
+	if initCmd.Use != "init [-g|--global] [--force] [<repo>]" {
+		t.Errorf("init usage = %q, want the documented form", initCmd.Use)
+	}
+	global := initCmd.Flags().Lookup("global")
+	if global == nil || global.Shorthand != "g" {
+		t.Error("init must define -g/--global")
+	}
+	if initCmd.Flags().Lookup("force") == nil {
+		t.Error("init must define --force")
+	}
+	if err := initCmd.Args(initCmd, []string{"a", "b"}); err == nil {
+		t.Error("init must reject more than one positional argument")
+	}
+	if err := initCmd.Args(initCmd, []string{}); err != nil {
+		t.Errorf("init must accept zero args: %v", err)
 	}
 }
