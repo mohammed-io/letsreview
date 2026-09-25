@@ -182,7 +182,7 @@ func addFeedback(t *testing.T, base, scope, sessionID string) string {
 func TestMCPToolsRegistered(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
 	names := toolNames(t, srv)
-	expected := []string{"request_code_review", "get_pending_events", "get_review_result", "cancel_review", "resolve_feedback", "submit_explanation"}
+	expected := []string{"request_code_review", "get_pending_events", "get_review_result", "cancel_review", "resolve_feedback", "submit_explanation", "get_feedback", "mark_feedback_applied"}
 	for _, name := range expected {
 		found := false
 		for _, n := range names {

@@ -19,14 +19,18 @@ export interface CommentDisplay {
   endLine: number;
   body: string;
   resolved: boolean;
+  /** Set once the comment was sent to the review agent. */
+  sentAt?: string;
 }
 
 export function CommentBlock({
   comment,
   onResolve,
+  onSend,
 }: {
   comment: CommentDisplay;
   onResolve?: (id: string) => void;
+  onSend?: (id: string) => void;
 }) {
   return (
     <div
@@ -47,15 +51,34 @@ export function CommentBlock({
           <span className="ml-auto rounded border border-acc-green/40 px-1.5 text-[10px] font-medium text-acc-green">
             Resolved ✓
           </span>
-        ) : onResolve ? (
-          <button
-            type="button"
-            onClick={() => onResolve(comment.id)}
-            className="ml-auto rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi"
-          >
-            Resolve
-          </button>
-        ) : null}
+        ) : (
+          <span className="ml-auto flex items-center gap-1.5">
+            {onSend ? (
+              comment.sentAt ? (
+                <span className="rounded border border-acc-blue/40 px-1.5 py-px text-[10px] font-medium text-acc-blue">
+                  Sent to agent ✓
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSend(comment.id)}
+                  className="rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi"
+                >
+                  Send to agent
+                </button>
+              )
+            ) : null}
+            {onResolve ? (
+              <button
+                type="button"
+                onClick={() => onResolve(comment.id)}
+                className="rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi"
+              >
+                Resolve
+              </button>
+            ) : null}
+          </span>
+        )}
       </div>
       <RichText
         text={comment.body}

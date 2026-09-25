@@ -31,6 +31,8 @@ export interface ReviewState {
   composer: ComposerState | null;
   submitting: boolean;
   lastSubmit: { commentCount: number; at: string } | null;
+  sending: boolean;
+  lastSent: { commentCount: number; at: string } | null;
 }
 
 // ---------- local UI state (composer, submit progress) ----------
@@ -39,9 +41,17 @@ interface LocalState {
   composer: ComposerState | null;
   submitting: boolean;
   lastSubmit: { commentCount: number; at: string } | null;
+  sending: boolean;
+  lastSent: { commentCount: number; at: string } | null;
 }
 
-let local: LocalState = { composer: null, submitting: false, lastSubmit: null };
+let local: LocalState = {
+  composer: null,
+  submitting: false,
+  lastSubmit: null,
+  sending: false,
+  lastSent: null,
+};
 const localListeners = new Set<() => void>();
 
 function patchLocal(next: Partial<LocalState>) {
@@ -176,6 +186,45 @@ export async function resolveComment(id: string): Promise<void> {
   }
 }
 
+/**
+ * Send comments to the review agent ("Send to agent" gate). The server
+ * stamps each comment with sentAt (the gate get_feedback reads) and skips
+ * already-sent or resolved ones; the returned count is what actually went.
+ */
+export async function sendToAgent(ids: string[]): Promise<boolean> {
+  const projectID = await getProjectID();
+  if (!projectID || ids.length === 0 || local.sending) return false;
+  const sessions =
+    queryClient.getQueryData<ReviewSession[]>(keys.sessions(projectID)) ?? [];
+  const session = activeSession(sessions);
+  if (!session) return false;
+  patchLocal({ sending: true });
+  try {
+    const res = await fetch(
+      `/api/projects/${projectID}/sessions/${session.id}/feedback/send-to-agent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ commentIds: ids }),
+      },
+    );
+    if (!res.ok) return false;
+    const json = (await res.json()) as { commentCount?: number };
+    const commentCount = json.commentCount ?? 0;
+    if (commentCount > 0) {
+      patchLocal({
+        lastSent: { commentCount, at: new Date().toLocaleTimeString() },
+      });
+    }
+    await queryClient.invalidateQueries({
+      queryKey: keys.feedback(projectID, session.id),
+    });
+    return true;
+  } finally {
+    patchLocal({ sending: false });
+  }
+}
+
 export async function submitReview(): Promise<number | null> {
   const projectID = await getProjectID();
   if (!projectID || local.submitting) return null;
@@ -223,6 +272,10 @@ export function useReview(): ReviewState {
         : (["feedback", "none"] as const),
     enabled: !!projectID && !!session,
     queryFn: () => fetchFeedback(projectID!, session!.id),
+    // The agent resolves comments out-of-band (resolve_feedback /
+    // mark_feedback_applied); poll with the app's 2s cadence so resolved
+    // chips and the unresolved count keep up without a reload.
+    refetchInterval: 2000,
   });
   if (!projectID) {
     return {
@@ -232,6 +285,8 @@ export function useReview(): ReviewState {
       composer: null,
       submitting: false,
       lastSubmit: null,
+      sending: false,
+      lastSent: null,
     };
   }
   if (sessionsQuery.isPending || (session && feedbackQuery.isPending)) {
@@ -242,6 +297,8 @@ export function useReview(): ReviewState {
       composer: ui.composer,
       submitting: ui.submitting,
       lastSubmit: ui.lastSubmit,
+      sending: ui.sending,
+      lastSent: ui.lastSent,
     };
   }
   if (sessionsQuery.isError || feedbackQuery.isError) {
@@ -252,6 +309,8 @@ export function useReview(): ReviewState {
       composer: ui.composer,
       submitting: ui.submitting,
       lastSubmit: ui.lastSubmit,
+      sending: ui.sending,
+      lastSent: ui.lastSent,
     };
   }
   return {
@@ -261,10 +320,45 @@ export function useReview(): ReviewState {
     composer: ui.composer,
     submitting: ui.submitting,
     lastSubmit: ui.lastSubmit,
+    sending: ui.sending,
+    lastSent: ui.lastSent,
   };
 }
 
 /** Unresolved comments for the current session (what Submit review sends). */
 export function unresolvedCount(feedback: Feedback[]): number {
   return feedback.filter((f) => !f.resolved).length;
+}
+
+/** One recorded apply note from the review agent (feedback_applied event). */
+export interface AppliedNote {
+  commentId: string;
+  note?: string;
+  seq: number;
+  appliedAt: string;
+}
+
+/**
+ * The session's agent apply notes, polled every 2s like the rest of the
+ * live review state: keyed by comment id so comment feeds can render
+ * "applied by agent: <note>" without extra wiring.
+ */
+export function useAppliedNotes(sessionID: string | null): AppliedNote[] {
+  const projectID = useProjectID();
+  const appliedQuery = useQuery({
+    queryKey:
+      projectID && sessionID
+        ? keys.applied(projectID, sessionID)
+        : (["feedback-applied", "none"] as const),
+    enabled: !!projectID && !!sessionID,
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/projects/${projectID}/sessions/${sessionID}/feedback/applied`,
+      );
+      if (!res.ok) throw new Error(String(res.status));
+      return (await res.json()) as AppliedNote[];
+    },
+    refetchInterval: 2000,
+  });
+  return appliedQuery.data ?? [];
 }

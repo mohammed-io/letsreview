@@ -143,6 +143,7 @@ type Feedback struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 	Resolved   bool       `json:"resolved"`
 	ResolvedAt *time.Time `json:"resolvedAt,omitempty"`
+	SentAt     *time.Time `json:"sentAt,omitempty"` // set once the comment was sent to the review agent
 }
 
 type SubmittedReview struct {
@@ -676,6 +677,10 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 	// project row and detached comment history always survive.
 	sweepGoneBranchesAtBoot(db)
 
+	// And the run-retention policy (newest 20 per project, plus anything
+	// newer than 30 days) right after the sweep.
+	pruneRunsAtBoot(db)
+
 	importLegacyRepo(db, project.RepoPath, server.findingsJSONPath)
 
 	if _, err := server.registerProjectRow(context.Background(), project.RepoPath, store.ProjectActive); err != nil {
@@ -718,6 +723,8 @@ func NewWithStore(store *Store, static fs.FS) *Server {
 	recoverOrphanRuns(s.store.db)
 	// And not inherit gone-branch rows either (same boot sweep as New).
 	sweepGoneBranchesAtBoot(s.store.db)
+	// Nor run rows the retention policy would have pruned (same as New).
+	pruneRunsAtBoot(s.store.db)
 	s.routes()
 	return s
 }
@@ -805,6 +812,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/feedback", s.projectAddFeedback)
 	s.mux.HandleFunc("DELETE /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}", s.projectDeleteFeedback)
 	s.mux.HandleFunc("PATCH /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/resolve", s.projectResolveFeedback)
+	// Agent feedback loop (QALAMIO-28): gate comments to the agent, serve
+	// the agent's gated queue, record/read apply notes.
+	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/feedback/send-to-agent", s.projectSendFeedbackToAgent)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/feedback/pending", s.projectPendingFeedback)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/feedback/applied", s.projectListAppliedFeedback)
+	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/applied", s.projectFeedbackApplied)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/agent-payload", s.projectAgentPayload)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/submit-review", s.projectSubmitReview)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/explanations", s.projectAddExplanation)
@@ -1810,6 +1823,7 @@ func (s *Server) session(projectID string, id string) (Session, bool) {
 	}
 	session := wireSession(row, project.RepoPath)
 	session.Feedback = wireComments(comments)
+	s.stampSentAt(session.Feedback)
 	return session, true
 }
 

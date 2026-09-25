@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,14 +153,14 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		// a run outlive shutdown. Finish the row so it cannot linger as a
 		// phantom running run.
 		cancel()
-		s.finishPipelineRun(rowID, errors.New("server is shutting down"))
+		s.finishPipelineRun(projectID, rowID, errors.New("server is shutting down"))
 		return pipe, errors.New("server is shutting down")
 	}
 	go func() {
 		defer s.pipelineDone()
 		outcome, err := pipe.Run(runCtx)
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
-		s.finishPipelineRun(rowID, err)
+		s.finishPipelineRun(projectID, rowID, err)
 		s.pipelineMu.Lock()
 		if s.pipelineCancels[projectID] == entry {
 			delete(s.pipelineCancels, projectID)
@@ -229,11 +230,72 @@ func storePassState(p layergen.PassState) store.PassState {
 	}
 }
 
+// Durable harness-output bounds. The persisted raw_output keeps the first
+// rawOutputHeadBytes and the last rawOutputTailBytes of what the adapter
+// captured, with an elision marker between them. layergen's in-memory
+// capture (32 MiB) stays intact for parsing; only this bounded form is
+// durable, and the store's MaxRawOutputBytes (1 MiB trailing window)
+// remains the backstop while a run is still in flight.
+const (
+	rawOutputHeadBytes = 8 << 10  // 8 KiB
+	rawOutputTailBytes = 64 << 10 // 64 KiB
+)
+
+// rawOutputElisionMarker is the note stitched between head and tail;
+// omitted counts only the bytes this bound elided.
+func rawOutputElisionMarker(omitted int) string {
+	return fmt.Sprintf("\n[letsreview] output elided: %d bytes omitted\n", omitted)
+}
+
+// boundRawOutput caps durable harness output at head + marker + tail.
+// Output within the budget passes through unchanged.
+func boundRawOutput(full string) string {
+	budget := rawOutputHeadBytes + rawOutputTailBytes
+	if len(full) <= budget {
+		return full
+	}
+	omitted := len(full) - budget
+	return full[:rawOutputHeadBytes] + rawOutputElisionMarker(omitted) + full[len(full)-rawOutputTailBytes:]
+}
+
+// finalizeRunOutput rewrites the run's raw_output into the bounded durable
+// form (head + elision marker + tail) once, at the terminal write. While a
+// run is in flight the store's MaxRawOutputBytes trailing window is the
+// only bound; after this write the row never exceeds ~72 KiB again. The
+// marker honestly reports what THIS bound elided — for outputs that also
+// outgrew the store's 1 MiB in-flight backstop, the store has already
+// dropped the head, and the bounded form covers the surviving window.
+func (s *Server) finalizeRunOutput(rowID int64) {
+	if rowID == 0 {
+		return
+	}
+	var full string
+	err := s.store.db.QueryRow(`SELECT raw_output FROM pipeline_runs WHERE id = ?`, rowID).Scan(&full)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			fmt.Fprintf(os.Stderr, "letsreview: read pipeline output of run %d: %v\n", rowID, err)
+		}
+		return
+	}
+	bounded := boundRawOutput(full)
+	if bounded == full {
+		return
+	}
+	if _, err := s.store.db.Exec(`UPDATE pipeline_runs SET raw_output = ? WHERE id = ?`, bounded, rowID); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: bound pipeline output of run %d: %v\n", rowID, err)
+	}
+}
+
 // finishPipelineRun moves the run row to its terminal state: errored with
 // the (secret-redacted) failure message on pass failure, successful after a
-// clean merge. Retried completions on an already-terminal row are ignored —
-// the row records the first run's outcome.
-func (s *Server) finishPipelineRun(rowID int64, runErr error) {
+// clean merge. The terminal write also finalizes the durable raw_output
+// into the bounded head+marker+tail form and applies the project's run
+// retention — the single durable shape choice: nothing is re-bounded while
+// the run is in flight (the store's 1 MiB backstop covers that), and the
+// bounded form is written once here. Retried completions on an
+// already-terminal row are ignored — the row records the first run's
+// outcome; the bound and prune are idempotent no-ops then.
+func (s *Server) finishPipelineRun(projectID string, rowID int64, runErr error) {
 	if rowID == 0 {
 		return
 	}
@@ -246,10 +308,13 @@ func (s *Server) finishPipelineRun(rowID int64, runErr error) {
 	if err != nil && !errors.Is(err, store.ErrInvalidTransition) {
 		fmt.Fprintf(os.Stderr, "letsreview: finish pipeline run %d: %v\n", rowID, err)
 	}
+	s.finalizeRunOutput(rowID)
+	s.pruneRunsForProject(projectID)
 }
 
 // recordSkippedRun persists an empty-diff skip as a ready pipeline_runs
-// row: the run finished without launching any AI pass.
+// row: the run finished without launching any AI pass. The ready write is a
+// terminal write, so it applies the project's run retention too.
 func (s *Server) recordSkippedRun(projectID string, branch store.Branch, opts layergen.Options) {
 	if branch.ID == 0 {
 		return
@@ -263,7 +328,9 @@ func (s *Server) recordSkippedRun(projectID string, branch store.Branch, opts la
 		CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "letsreview: record skipped run for %s: %v\n", projectID, err)
+		return
 	}
+	s.pruneRunsForProject(projectID)
 }
 
 // pipelinePassDone refreshes one project's stack cache so the UI picks up a

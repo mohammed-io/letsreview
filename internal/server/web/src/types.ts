@@ -262,6 +262,8 @@ export interface Feedback {
   createdAt: string;
   resolved: boolean;
   resolvedAt?: string;
+  /** Set once the comment was sent to the review agent ("Send to agent" gate). */
+  sentAt?: string;
 }
 
 export interface ReviewSession {

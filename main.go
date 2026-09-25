@@ -479,7 +479,61 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	sweepCmd.Flags().Bool("live", false, "perform the sweep (the default is a dry run that only reports)")
 	sweepCmd.Flags().Bool("merged", false, "also sweep branches that exist but are fully merged into main/master")
 
-	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd, sweepCmd)
+	pruneCmd := &cobra.Command{
+		Use:   "prune",
+		Short: "Delete old pipeline runs under the retention policy",
+		Long: "Apply the pipeline-run retention policy: keep the newest --keep runs " +
+			"per project and every run created within the last --days days, delete " +
+			"the rest. Summaries and diagrams of deleted runs cascade away with " +
+			"them; comment history always survives (comments detach from the run, " +
+			"keeping their text). Review events are session-scoped and are never " +
+			"pruned.\n\n" +
+			"The default is a dry run: per-project candidate counts are printed, " +
+			"nothing is deleted. Pass --live to perform the prune. --vacuum runs " +
+			"VACUUM after a live prune to reclaim disk space and reports the " +
+			"database size before and after. The server applies the same policy " +
+			"(20 runs / 30 days) on every boot and after every run finishes.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// No repo argument, so only the global config file applies (the
+			// same rule the sweep command follows).
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			// Same database tiers as the sweep command: --db > config
+			// [db].path > LETSREVIEW_DB > the store default.
+			dbPath := flagString(cmd, "db")
+			if dbPath == "" {
+				dbPath = cfg.DB.Path
+			}
+			if dbPath == "" {
+				dbPath, err = server.DefaultStorePath()
+				if err != nil {
+					return err
+				}
+			}
+			live, _ := cmd.Flags().GetBool("live")
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			keep, _ := cmd.Flags().GetInt("keep")
+			days, _ := cmd.Flags().GetInt("days")
+			vacuum, _ := cmd.Flags().GetBool("vacuum")
+			if !dryRun {
+				live = true
+			}
+			if keep <= 0 && days <= 0 {
+				return errors.New("--keep and --days are both non-positive: that would delete every pipeline run; refusing")
+			}
+			return runPrune(cmd.OutOrStdout(), dbPath, live, keep, days, vacuum)
+		},
+	}
+	pruneCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
+	pruneCmd.Flags().Bool("dry-run", true, "report what would be deleted without touching the database (the default)")
+	pruneCmd.Flags().Bool("live", false, "perform the prune (overrides --dry-run)")
+	pruneCmd.Flags().Int("keep", server.DefaultRunKeep, "always keep the newest N runs per project")
+	pruneCmd.Flags().Int("days", server.DefaultRunDays, "additionally keep runs created within the last D days")
+	pruneCmd.Flags().Bool("vacuum", false, "after a live prune, VACUUM the database and report its size before/after")
+
+	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd, sweepCmd, pruneCmd)
 	return rootCmd
 }
 
@@ -513,6 +567,90 @@ func runSweep(stdout io.Writer, dbPath string, live, merged bool) error {
 		fmt.Fprintf(stdout, "%d branch(es) would be swept; rerun with --live to delete\n", len(swept))
 	}
 	return nil
+}
+
+// runPrune opens the review database and applies the run retention policy
+// (keep --keep newest per project, plus anything newer than --days days).
+// Without live it is a dry run: per-project candidate counts print, nothing
+// is written. With --vacuum after a live prune, the database is VACUUMed to
+// reclaim the space the deleted rows freed; the write-ahead log is
+// checkpointed before each size measurement so the reported bytes describe
+// the file on disk, not pending WAL pages.
+func runPrune(stdout io.Writer, dbPath string, live bool, keep, days int, vacuum bool) error {
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return fmt.Errorf("open review store: %w", err)
+	}
+	defer db.Close()
+
+	var sizeBefore int64 = -1
+	if live && vacuum {
+		checkpointWAL(db)
+		sizeBefore = dbFileSize(dbPath)
+	}
+
+	results, err := server.PrunePipelineRuns(db, server.PruneOptions{
+		Live:   live,
+		Policy: server.RetentionPolicy{Keep: keep, Days: days},
+		Now:    time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	var total int64
+	for _, result := range results {
+		total += result.Pruned
+		if result.Pruned == 0 {
+			continue
+		}
+		if live {
+			fmt.Fprintf(stdout, "%s\n", result)
+			continue
+		}
+		fmt.Fprintf(stdout, "would prune %s: %d of %d run(s) deleted, %d kept\n",
+			result.ProjectPath, result.Pruned, result.Runs, result.Kept)
+	}
+	switch {
+	case len(results) == 0:
+		fmt.Fprintln(stdout, "no projects with pipeline runs")
+	case total == 0:
+		fmt.Fprintln(stdout, "nothing to prune")
+	case !live:
+		fmt.Fprintf(stdout, "%d run(s) would be pruned; rerun with --live to delete\n", total)
+	case vacuum:
+		checkpointWAL(db)
+		if _, err := db.Exec(`VACUUM`); err != nil {
+			return fmt.Errorf("vacuum review store: %w", err)
+		}
+		checkpointWAL(db)
+		sizeAfter := dbFileSize(dbPath)
+		fmt.Fprintf(stdout, "vacuumed %s: %s -> %s\n", dbPath, formatBytes(sizeBefore), formatBytes(sizeAfter))
+	}
+	return nil
+}
+
+// checkpointWAL folds the write-ahead log back into the database file so a
+// size measurement reflects real content instead of pending WAL pages.
+func checkpointWAL(db *store.DB) {
+	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+}
+
+// dbFileSize reports the database file's size in bytes, or -1 when it
+// cannot be stated (the caller prints "unknown").
+func dbFileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return st.Size()
+}
+
+// formatBytes renders a byte count for the prune/vacuum report.
+func formatBytes(n int64) string {
+	if n < 0 {
+		return "unknown"
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // runInit writes the default config file: the global one under $HOME with

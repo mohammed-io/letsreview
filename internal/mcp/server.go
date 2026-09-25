@@ -122,6 +122,16 @@ func newMCPServer(addr, dbPath string) *MCPServer {
 		mcp.WithInteger("endLine", mcp.Required(), mcp.Description("End line")),
 		mcp.WithString("explanation", mcp.Required(), mcp.Description("The explanation text")),
 	), m.handleSubmitExplanation)
+	s.AddTool(mcp.NewTool("get_feedback",
+		mcp.WithDescription("Fetch the reviewer comments that were sent to you and are still unresolved. The reviewer gates comments from the web UI (\"Send to agent\"); comments they never sent are invisible here. Each comment carries file/line anchors, the body, and a status: fresh (the anchor matches the session's diff) or stale (the diff changed or a newer session exists — re-check the code around the anchor before editing). The response also carries the session-level staleness (fresh|diff_changed|superseded) and the session's summary for context. Call this after get_pending_events reports a feedback_sent event, or whenever the reviewer says they sent comments. After applying a comment's change, close it with mark_feedback_applied."),
+		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID from request_code_review")),
+	), m.handleGetFeedback)
+	s.AddTool(mcp.NewTool("mark_feedback_applied",
+		mcp.WithDescription("Close a comment after you applied the requested change. Resolves the comment (same effect as resolve_feedback) and records your note so the reviewer sees \"applied by agent: <note>\" in the UI feed. Only comments the reviewer actually sent to you (visible via get_feedback) can be closed: unknown or unsent comments are rejected with an error. The optional note is one line describing what you changed."),
+		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID from request_code_review")),
+		mcp.WithString("commentId", mcp.Required(), mcp.Description("The id field of the comment from get_feedback")),
+		mcp.WithString("note", mcp.Description("One line describing the applied change, shown to the reviewer as 'applied by agent: <note>'. Optional.")),
+	), m.handleMarkFeedbackApplied)
 	m.mcpsrv = s
 	return m
 }
@@ -218,6 +228,34 @@ func (m *MCPServer) handleSubmitExplanation(ctx context.Context, req mcp.CallToo
 		return toolErr(err)
 	}
 	out, err := m.doSubmitExplanation(ctx, sessionID, filePath, req.GetInt("startLine", 0), req.GetInt("endLine", 0), explanation)
+	if err != nil {
+		return toolErr(err)
+	}
+	return toolOK(toJSON(out))
+}
+
+func (m *MCPServer) handleGetFeedback(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	sessionID, err := req.RequireString("sessionId")
+	if err != nil {
+		return toolErr(err)
+	}
+	out, err := m.doGetFeedback(ctx, sessionID)
+	if err != nil {
+		return toolErr(err)
+	}
+	return toolOK(toJSON(out))
+}
+
+func (m *MCPServer) handleMarkFeedbackApplied(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	sessionID, err := req.RequireString("sessionId")
+	if err != nil {
+		return toolErr(err)
+	}
+	commentID, err := req.RequireString("commentId")
+	if err != nil {
+		return toolErr(err)
+	}
+	out, err := m.doMarkFeedbackApplied(ctx, sessionID, commentID, req.GetString("note", ""))
 	if err != nil {
 		return toolErr(err)
 	}
@@ -579,6 +617,70 @@ func (m *MCPServer) doSubmitExplanation(ctx context.Context, sessionID, filePath
 		return nil, err
 	}
 	return map[string]any{"status": "submitted", "sessionId": sessionID, "explanationId": created.ID}, nil
+}
+
+// doGetFeedback reads the session's gated feedback queue: only comments
+// the reviewer sent (sent_at set) and has not resolved since. Staleness
+// and per-comment status are computed server-side (StalenessFor) and
+// passed through unchanged — the MCP layer owns no staleness rules.
+func (m *MCPServer) doGetFeedback(ctx context.Context, sessionID string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/pending", projectID, sessionID)
+	var pending server.PendingFeedback
+	if err := m.api(ctx, http.MethodGet, path, nil, &pending); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("session %s not found", sessionID)
+		}
+		return nil, err
+	}
+	return pending, nil
+}
+
+// doMarkFeedbackApplied closes one gated comment: the gate is checked
+// first (only comments the reviewer sent, still unresolved, may be closed
+// by the agent), the comment is resolved via the existing resolve
+// endpoint, and the note is recorded as a feedback_applied event the UI
+// renders under the comment.
+func (m *MCPServer) doMarkFeedbackApplied(ctx context.Context, sessionID, commentID, note string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	pendingPath := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/pending", projectID, sessionID)
+	var pending server.PendingFeedback
+	if err := m.api(ctx, http.MethodGet, pendingPath, nil, &pending); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("session %s not found", sessionID)
+		}
+		return nil, err
+	}
+	gated := false
+	for _, comment := range pending.Comments {
+		if comment.ID == commentID {
+			gated = true
+			break
+		}
+	}
+	if !gated {
+		return nil, fmt.Errorf("comment %s has not been sent to you (or is already resolved) in session %s", commentID, sessionID)
+	}
+
+	resolvePath := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/%s/resolve", projectID, sessionID, commentID)
+	if err := m.api(ctx, http.MethodPatch, resolvePath, nil, nil); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("comment %s not found in session %s", commentID, sessionID)
+		}
+		return nil, err
+	}
+	appliedPath := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/%s/applied", projectID, sessionID, commentID)
+	if err := m.api(ctx, http.MethodPost, appliedPath, map[string]string{"note": note}, nil); err != nil {
+		return nil, fmt.Errorf("comment %s resolved, but recording the note failed: %w", commentID, err)
+	}
+	return map[string]string{"status": "applied", "sessionId": sessionID, "commentId": commentID}, nil
 }
 
 // startHeartbeat keeps a registered project alive for as long as this

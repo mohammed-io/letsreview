@@ -413,6 +413,29 @@ The default is a dry run — candidates print with the rows that would go.
 `--live` performs the sweep; `--merged` adds branches that still exist but
 are fully merged into their base (`main`, else `master`).
 
+### `letsreview prune`
+
+Applies the pipeline-run retention policy (see
+[Run retention](#run-retention-prune) for the full semantics). The database
+is resolved exactly like `sweep`: `--db`, then config `[db].path`, then
+`LETSREVIEW_DB`, then `~/.letsreview/letsreview.db`.
+
+```sh
+letsreview prune                        # dry run: per-project candidate counts, deletes nothing
+letsreview prune --live                 # perform the prune (20 newest per project + newer than 30 days stay)
+letsreview prune --live --keep 10 --days 14   # override the defaults
+letsreview prune --live --vacuum        # prune, then VACUUM and report the db size before/after
+letsreview prune --db /path/to/review.db --live
+```
+
+The default is a dry run — per-project counts of what would go. `--live`
+performs the prune (and overrides `--dry-run`); `--keep N` sets how many
+newest runs per project always stay (default 20); `--days D` sets the extra
+age window in days (default 30). `--vacuum` only acts together with
+`--live`: after the prune it checkpoints the WAL, runs `VACUUM` to reclaim
+the freed space, and prints the database file size before and after. Passing
+`--keep 0 --days 0` is refused: that would delete every run.
+
 ## Configuration
 
 Two optional TOML files configure letsreview:
@@ -864,6 +887,15 @@ Comment behavior:
 - `Escape` closes the composer without saving
 - comments can be resolved from the diff (`Resolve` on the comment block) or
   by the AI agent; resolved comments show a green `Resolved ✓` badge
+- comments stay private until the reviewer sends them: `Send to agent` on a
+  comment block, or select several in "Your comments" and use
+  `Send selected (n)` — the server stamps each comment with `sentAt` and
+  publishes one `feedback_sent` event for the batch; sent comments show a
+  blue `Sent to agent ✓` badge until resolved
+- after the agent applies a sent comment it records a note via
+  `mark_feedback_applied`, rendered as `Applied by agent: <note>` under the
+  comment (both comment lists and the diff blocks poll every 2s, so
+  out-of-band agent actions appear without a reload)
 - the header shows the unresolved count for the active review
 
 API:
@@ -873,6 +905,10 @@ POST   /api/projects/{projectID}/sessions/{id}/feedback
 DELETE /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}
 PATCH  /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/resolve
 GET    /api/projects/{projectID}/sessions/{id}/agent-payload
+POST   /api/projects/{projectID}/sessions/{id}/feedback/send-to-agent      {commentIds: []}
+GET    /api/projects/{projectID}/sessions/{id}/feedback/pending
+POST   /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/applied  {note}
+GET    /api/projects/{projectID}/sessions/{id}/feedback/applied
 ```
 
 Agent payload includes comment ID and resolved status:
@@ -1205,6 +1241,65 @@ Input:
 
 Returns `resolved` status. Returns error if session or comment not found.
 
+### `get_feedback`
+
+Fetch the reviewer comments that were sent to you and are still unresolved — the agent side of the "Send to agent" gate. Comments the reviewer never sent are invisible here, and comments they resolved since are dropped. Call after `get_pending_events` reports a `feedback_sent` event, or whenever the reviewer says they sent comments.
+
+Input:
+
+```json
+{
+  "sessionId": "..."
+}
+```
+
+Response:
+
+```json
+{
+  "sessionId": "...",
+  "staleness": "fresh",
+  "summary": "1 files changed with ...",
+  "comments": [
+    {
+      "id": "abc123",
+      "filePath": "main.go",
+      "startLine": 1,
+      "endLine": 2,
+      "body": "Rename this for clarity.",
+      "createdAt": "2026-05-15T...",
+      "sentAt": "2026-05-15T...",
+      "status": "fresh"
+    }
+  ]
+}
+```
+
+- `staleness` is the session-level verdict: `fresh`, `diff_changed` (the live
+  diff no longer matches the diff the session was created against), or
+  `superseded` (a newer session exists for the project)
+- `status` collapses staleness per comment to `fresh` or `stale`; a stale
+  anchor means re-check the code around it before editing
+- `summary` is the session's AI summary, for context
+
+After applying a comment's change, close it with `mark_feedback_applied`.
+
+### `mark_feedback_applied`
+
+Close a comment after you applied the requested change. Resolves the comment (same effect as `resolve_feedback`) and records your note so the reviewer sees `Applied by agent: <note>` in the UI. Only comments the reviewer actually sent to you (i.e. visible via `get_feedback`) can be closed — unknown or unsent comments are rejected with a clean error. The plain `resolve_feedback` tool stays unchanged and still works regardless of the gate.
+
+Input:
+
+```json
+{
+  "sessionId": "...",
+  "commentId": "abc123",
+  "note": "Renamed value() to count()"
+}
+```
+
+`note` is optional (one line describing the applied change). The note is stored as a `feedback_applied` event; the response echoes `status: "applied"`.
+
 ### `submit_explanation`
 
 Submit an explanation for specific code lines. Call when `get_pending_events` returns an `explanation_requested` event.
@@ -1231,8 +1326,8 @@ Recommended agent flow:
    - `status: "needs_input"` instead? Relay the question and options to the user, then re-call with their chosen `harness` (and optionally `model`)
 2. Periodically call `get_pending_events` with `sessionId` + `afterSeq`
 3. On `explanation_requested` → call `submit_explanation`
-4. On `review_submitted` → call `get_review_result` to get comments
-5. Apply each comment as a code change, then call `resolve_feedback` with the comment `id`
+4. On `review_submitted` → call `get_review_result` to get comments; on `feedback_sent` → call `get_feedback` to get the comments the reviewer sent you
+5. Apply each comment as a code change, then close it: `mark_feedback_applied` with a short note (resolve + record), or plain `resolve_feedback` with the comment `id`
 6. Update `afterSeq` from `lastSeq` after each poll
 
 ## HTTP API Summary
@@ -1301,6 +1396,10 @@ POST   /api/projects/{projectID}/sessions/{id}/explain
 POST   /api/projects/{projectID}/sessions/{id}/feedback
 DELETE /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}
 PATCH  /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/resolve
+POST   /api/projects/{projectID}/sessions/{id}/feedback/send-to-agent
+GET    /api/projects/{projectID}/sessions/{id}/feedback/pending
+GET    /api/projects/{projectID}/sessions/{id}/feedback/applied
+POST   /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}/applied
 GET    /api/projects/{projectID}/sessions/{id}/agent-payload
 POST   /api/projects/{projectID}/sessions/{id}/submit-review
 POST   /api/projects/{projectID}/sessions/{id}/explanations
@@ -1412,6 +1511,50 @@ swept <project path> <branch>: N runs, M sessions, K comments kept
 ```
 
 The manual sweep (dry run by default) is [`letsreview sweep`](#letsreview-sweep).
+
+### Run retention (prune)
+
+Pipeline runs are kept under a simple retention rule — a run survives when
+
+- it is among the **newest 20 of its project**, or
+- it was created within the last **30 days**.
+
+Everything else is deleted. The delete cascades to the run's summaries and
+diagrams; **comment history always survives** (comments detach — their run
+reference goes NULL — and keep their text), and the project row always
+stays. **Review events are never pruned by run retention**: events are
+session-scoped (they hang off sessions, which cascade from branches, not
+runs), so old events only go when their session or branch does.
+
+The policy runs in three places:
+
+- **On every server boot**, right after the gone-branch sweep.
+- **After every run reaches a terminal state** (successful, errored, or the
+  ready skip), for that run's project — so a busy project never grows past
+  the window between runs.
+- On demand via [`letsreview prune`](#letsreview-prune), dry run by
+  default, with `--keep` / `--days` overrides and an optional `--vacuum`.
+
+Each application logs one line per affected project:
+
+```txt
+pruned <project path>: N of M run(s) deleted, K kept
+```
+
+With `LETSREVIEW_PIPELINE_DEBUG=1` the boot prune additionally reports the
+surviving run count and the database file size.
+
+### Harness output bound (raw_output)
+
+The `raw_output` capture of a pipeline run is bounded where it becomes
+durable: while a run is in flight the store keeps a trailing 1 MiB window
+(`MaxRawOutputBytes`, failures surface at the end of stdout). When the run
+reaches a terminal state the adapter rewrites the column once into the
+final bounded form — the **first 8 KiB**, an elision note
+(`[letsreview] output elided: N bytes omitted`), and the **last 64 KiB**.
+layergen's in-memory capture (32 MiB) is untouched and stays available for
+parsing; only the bounded form is stored, so a captured row never exceeds
+~72 KiB.
 
 ### Legacy import (one-time, best-effort)
 

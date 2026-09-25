@@ -107,6 +107,8 @@ Harness, model, server address, and second-opinion settings can also live in TOM
 
 Merged-and-deleted branches leave stale rows in the review database. `letsreview sweep` cleans them up — dry run by default, `--live` to delete, `--merged` to also drop fully merged branches — and the server sweeps gone branches on every boot. Comment history always survives a sweep.
 
+Old pipeline runs are pruned under a retention policy — the newest 20 per project plus anything newer than 30 days survive; the server applies it on boot and after every run, and `letsreview prune` applies it on demand (dry run by default, `--live` to delete, `--vacuum` to reclaim disk space). Comment history always survives a prune.
+
 ### Multiple repos in one server
 
 The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects are deleted from the SQLite review store (their sessions and comments go with them).
@@ -132,6 +134,8 @@ The MCP server talks to your review server over HTTP: if one already listens on 
 | `request_code_review` | Clarifies harness/model when unconfigured (`needs_input`), then creates session, opens browser, echoes what runs + returns `sessionId` + `lastEventSeq` |
 | `get_pending_events` | Non-blocking poll for new events since last `seq` |
 | `get_review_result` | Returns latest submitted review with unresolved comments |
+| `get_feedback` | Returns the comments the reviewer sent to the agent ("Send to agent" gate), with fresh/stale anchors |
+| `mark_feedback_applied` | Closes a sent comment after applying it: resolves it and records the agent's note for the reviewer |
 | `resolve_feedback` | Marks a comment as resolved after agent applies the change |
 | `submit_explanation` | Responds to an explanation request from the reviewer |
 | `cancel_review` | Cancels a review session |
@@ -141,6 +145,8 @@ Events you can receive from `get_pending_events`:
 - `explanation_requested` — reviewer selected code and wants an explanation
 - `explanation_submitted` — agent sent an explanation back
 - `review_submitted` — reviewer submitted comments
+- `feedback_sent` — reviewer sent comments to the agent ("Send to agent"); read them with `get_feedback`
+- `feedback_applied` — agent closed a sent comment and recorded its note
 
 Full details in [HANDBOOK.md](./HANDBOOK.md).
 

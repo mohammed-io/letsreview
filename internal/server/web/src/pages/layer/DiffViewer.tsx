@@ -6,7 +6,7 @@ import { buildCanvasRows } from "../../components/canvas/rows";
 import { toggleViewed, setFileCollapsed, useUi } from "../../store";
 import { useStack } from "../../lib/api";
 import { useStackFile, useStackFiles } from "../../lib/layer-api";
-import { addComment, closeComposer, openComposer, resolveComment, useReview } from "../../lib/feedback";
+import { addComment, closeComposer, openComposer, resolveComment, sendToAgent, useReview } from "../../lib/feedback";
 import { resetSeen, setSeen, summaryKey, useSeen } from "../../lib/seen";
 import {
   IconArrowUpRight,
@@ -130,6 +130,7 @@ function toDisplay(f: {
   endLine: number;
   body: string;
   resolved: boolean;
+  sentAt?: string;
 }): CommentDisplay {
   return {
     id: f.id,
@@ -138,6 +139,7 @@ function toDisplay(f: {
     endLine: f.endLine,
     body: f.body,
     resolved: f.resolved,
+    sentAt: f.sentAt,
   };
 }
 
@@ -444,6 +446,8 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
 
   const resolve = (id: string) => void resolveComment(id);
 
+  const send = (id: string) => void sendToAgent([id]);
+
   // Pipeline findings for this file, anchored at their reported line. They
   // render inline under the diff line, mirroring reviewer comments.
   const stackEntry = useStack();
@@ -652,7 +656,7 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
             {fileComments
               .filter((c) => c.startLine === 0)
               .map((c) => (
-                <CommentBlock key={c.id} comment={c} onResolve={resolve} />
+                <CommentBlock key={c.id} comment={c} onResolve={resolve} onSend={send} />
               ))}
             {/* findings whose line is not a rendered change (context,
                 collapsed, or truncated) render once at the top */}
@@ -669,6 +673,7 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
               canComment={canComment}
               onCommentLine={onCommentLine}
               onResolve={resolve}
+              onSend={send}
               composer={lineComposer}
             />
           </div>

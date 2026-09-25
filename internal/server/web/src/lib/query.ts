@@ -46,5 +46,7 @@ export const keys = {
   sessions: (project: string) => ["sessions", project] as const,
   feedback: (project: string, session: string) =>
     ["feedback", project, session] as const,
+  applied: (project: string, session: string) =>
+    ["feedback-applied", project, session] as const,
   reviews: (project: string) => ["reviews", project] as const,
 };

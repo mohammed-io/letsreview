@@ -105,6 +105,8 @@ export interface CanvasDiffViewProps {
   canComment: boolean;
   onCommentLine?: (kind: "add" | "del", line: number) => void;
   onResolve?: (id: string) => void;
+  /** Single-comment "Send to agent" action, mirroring onResolve. */
+  onSend?: (id: string) => void;
   /** Prebuilt composer panel + anchor, pinned under its row (always
    * mounted while open so the draft survives scrolling). */
   composer?: { kind: "add" | "del"; line: number; node: ReactNode } | null;
@@ -129,6 +131,7 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   canComment,
   onCommentLine,
   onResolve,
+  onSend,
   composer,
 }: CanvasDiffViewProps) {
   const spacerRef = useRef<HTMLDivElement | null>(null);
@@ -534,7 +537,7 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     blocks.push(
       <div key={rowIdx} className="absolute inset-x-0 z-10" style={{ top: (rowIdx + 1) * LINE_HEIGHT }}>
         {b.comments.map((c) => (
-          <CommentBlock key={c.id} comment={c} onResolve={onResolve} />
+          <CommentBlock key={c.id} comment={c} onResolve={onResolve} onSend={onSend} />
         ))}
         {b.findings.map((f) => (
           <FindingBlock key={f.id} finding={f} />

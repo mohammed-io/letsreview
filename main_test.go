@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1131,5 +1133,162 @@ func TestSweepCommandDryRunDefaultAndLive(t *testing.T) {
 	}
 	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM branches WHERE name = 'done'`); got != 0 {
 		t.Fatalf("merged branch must be swept with --merged: %d left", got)
+	}
+}
+
+// seedPruneRuns plants one project with n terminal runs for the CLI prune
+// tests: run i (oldest first) is i days older than `newestAge` days ago and
+// carries a raw_output blob of rawPerRun bytes.
+func seedPruneRuns(t *testing.T, dbPath, projectPath string, n, newestAge, rawPerRun int) {
+	t.Helper()
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	pid, _, err := db.UpsertProject(projectPath, store.ProjectActive)
+	if err != nil {
+		t.Fatalf("upsert project: %v", err)
+	}
+	branch, err := db.UpsertBranch(pid, "main")
+	if err != nil {
+		t.Fatalf("upsert branch: %v", err)
+	}
+	now := time.Now().UTC()
+	for i := 0; i < n; i++ {
+		age := newestAge + n - 1 - i // oldest first: run 0 is the oldest
+		if _, err := db.CreatePipelineRun(store.PipelineRun{
+			RunID:     fmt.Sprintf("prune-run-%03d", i),
+			ProjectID: pid,
+			BranchID:  branch.ID,
+			State:     store.RunSuccessful,
+			RawOutput: strings.Repeat("x", rawPerRun),
+			CreatedAt: now.AddDate(0, 0, -age),
+		}); err != nil {
+			t.Fatalf("create run %d: %v", i, err)
+		}
+	}
+}
+
+// runPruneCLI drives `letsreview prune` through cobra and returns stdout.
+// Unlike runSweepCLI it tolerates a wanted error (the refusing case).
+func runPruneCLI(t *testing.T, dbPath string, args ...string) (string, error) {
+	t.Helper()
+	root := newRootCmd(context.Background())
+	root.SetArgs(append([]string{"prune", "--db", dbPath}, args...))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	err := root.Execute()
+	return out.String(), err
+}
+
+// TestPruneCommandDryRunDefaultAndLive drives `letsreview prune` end to
+// end: the default is a dry run with per-project candidate counts and no
+// deletes; --live performs them and leaves exactly the kept rows.
+func TestPruneCommandDryRunDefaultAndLive(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home) // no config files: the --db flag decides
+	dbPath := filepath.Join(t.TempDir(), "prune.db")
+	seedPruneRuns(t, dbPath, "/repos/prune-cli", 25, 76, 0) // all 76..100 days old
+
+	// Default: dry run. Five stale runs past the newest-20 are reported;
+	// nothing is deleted.
+	out, err := runPruneCLI(t, dbPath)
+	if err != nil {
+		t.Fatalf("prune dry run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "would prune /repos/prune-cli: 5 of 25 run(s) deleted, 20 kept") {
+		t.Fatalf("dry run must list the candidate counts, got:\n%s", out)
+	}
+	if !strings.Contains(out, "5 run(s) would be pruned; rerun with --live to delete") {
+		t.Fatalf("dry run summary missing, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs`); got != 25 {
+		t.Fatalf("dry run deleted rows: %d of 25 remain", got)
+	}
+
+	// --live performs exactly the reported deletes.
+	out, err = runPruneCLI(t, dbPath, "--live")
+	if err != nil {
+		t.Fatalf("prune live: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "pruned /repos/prune-cli: 5 of 25 run(s) deleted, 20 kept") {
+		t.Fatalf("live log line missing, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs`); got != 20 {
+		t.Fatalf("live prune left %d runs, want 20", got)
+	}
+	// The newest survive, the oldest go.
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs WHERE run_id = 'prune-run-000'`); got != 0 {
+		t.Fatal("oldest run must be pruned live")
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs WHERE run_id = 'prune-run-024'`); got != 1 {
+		t.Fatal("newest run must survive the live prune")
+	}
+}
+
+// --keep and --days override the shipped 20/30 defaults.
+func TestPruneCommandKeepDaysOverrides(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dbPath := filepath.Join(t.TempDir(), "prune-override.db")
+	// Ten runs, all 40..49 days old: beyond any small keep window.
+	seedPruneRuns(t, dbPath, "/repos/prune-override", 10, 40, 0)
+
+	out, err := runPruneCLI(t, dbPath, "--live", "--keep", "3", "--days", "10")
+	if err != nil {
+		t.Fatalf("prune --keep --days: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "pruned /repos/prune-override: 7 of 10 run(s) deleted, 3 kept") {
+		t.Fatalf("override log line missing, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs`); got != 3 {
+		t.Fatalf("runs after override prune = %d, want 3", got)
+	}
+
+	// A policy that would delete every run is refused.
+	dbPath2 := filepath.Join(t.TempDir(), "prune-refused.db")
+	seedPruneRuns(t, dbPath2, "/repos/prune-refused", 5, 40, 0)
+	out, err = runPruneCLI(t, dbPath2, "--live", "--keep", "0", "--days", "0")
+	if err == nil {
+		t.Fatalf("keep=0 days=0 must be refused, got:\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("refusal must name the reason, got: %v", err)
+	}
+	if got := sweepCount(t, dbPath2, `SELECT COUNT(*) FROM pipeline_runs`); got != 5 {
+		t.Fatalf("refused prune must delete nothing: %d of 5 remain", got)
+	}
+}
+
+// --vacuum after a live prune reclaims the freed space: the reported file
+// size shrinks when the deleted rows carried real bytes.
+func TestPruneCommandVacuumReclaimsSize(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dbPath := filepath.Join(t.TempDir(), "prune-vacuum.db")
+	// 25 runs x 256 KiB raw_output; the live prune drops the 5 oldest.
+	seedPruneRuns(t, dbPath, "/repos/prune-vacuum", 25, 76, 256<<10)
+
+	out, err := runPruneCLI(t, dbPath, "--live", "--vacuum")
+	if err != nil {
+		t.Fatalf("prune --vacuum: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "pruned /repos/prune-vacuum: 5 of 25 run(s) deleted, 20 kept") {
+		t.Fatalf("prune log line missing, got:\n%s", out)
+	}
+	re := regexp.MustCompile(`vacuumed \S+: (\d+) bytes -> (\d+) bytes`)
+	m := re.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("vacuum report missing or unparsable, got:\n%s", out)
+	}
+	before, _ := strconv.ParseInt(m[1], 10, 64)
+	after, _ := strconv.ParseInt(m[2], 10, 64)
+	if after >= before {
+		t.Fatalf("vacuum must shrink the file: %d -> %d bytes", before, after)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs`); got != 20 {
+		t.Fatalf("vacuum prune left %d runs, want 20", got)
 	}
 }

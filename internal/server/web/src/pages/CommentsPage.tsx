@@ -1,16 +1,28 @@
-import { resolveComment, submitReview, useReview } from "../lib/feedback";
+import { useState } from "react";
+import {
+  resolveComment,
+  sendToAgent,
+  submitReview,
+  useAppliedNotes,
+  useReview,
+} from "../lib/feedback";
 import { useRoute, navigate } from "../router";
 import { routeToHash } from "../types";
 import { Chip } from "../ui/kit";
 import { IconComment, IconSpinner } from "../ui/icons";
 import { RichText } from "./layer/blocks";
 
-// All of the reviewer's comments for this session, plus the submit action
-// (submit hands unresolved comments to the review agent).
+// All of the reviewer's comments for this session, plus the agent gate
+// ("Send to agent", single per comment or batch-selected) and the submit
+// action (submit hands unresolved comments to the review agent). Apply
+// notes the agent records via mark_feedback_applied surface under their
+// comments through the applied-notes poll.
 export default function CommentsPage() {
   useRoute(); // re-render on navigation
   const { projectID } = useRoute();
   const review = useReview();
+  const appliedNotes = useAppliedNotes(review.session?.id ?? null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   if (review.status === "loading") {
     return (
@@ -22,6 +34,25 @@ export default function CommentsPage() {
 
   const feedback = review.feedback;
   const unresolved = feedback.filter((f) => !f.resolved).length;
+  const noteByComment = new Map(appliedNotes.map((n) => [n.commentId, n.note ?? ""]));
+
+  const toggle = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const sendIds = async (ids: string[]) => {
+    if (await sendToAgent(ids)) {
+      setSelected(new Set());
+    }
+  };
 
   return (
     <div className="h-full min-w-0 flex-1 overflow-y-auto bg-[#0d0d0f]">
@@ -30,17 +61,33 @@ export default function CommentsPage() {
           <h1 className="text-[22px] font-bold text-txt-hi">Your comments</h1>
           <Chip tone="neutral">{feedback.length}</Chip>
           {unresolved > 0 ? <Chip tone="orange">{unresolved} unresolved</Chip> : null}
+          {selected.size > 0 ? (
+            <button
+              type="button"
+              disabled={review.sending}
+              onClick={() => void sendIds([...selected])}
+              className="flex items-center gap-1.5 rounded-md border border-acc-blue/40 bg-acc-blue/10 px-2.5 py-1 text-xs font-medium text-txt-hi transition-colors hover:bg-acc-blue/20 disabled:opacity-50"
+            >
+              {review.sending ? <IconSpinner size={14} className="animate-spin" /> : null}
+              Send selected ({selected.size})
+            </button>
+          ) : null}
           <button
             type="button"
+            disabled={review.submitting}
             onClick={() => void submitReview()}
-            disabled={review.submitting || unresolved === 0}
-            title="Send unresolved comments to the review agent"
-            className="ml-auto flex h-8 items-center gap-2 rounded-lg border border-acc-green/60 px-3 text-sm font-medium text-acc-green transition-colors hover:bg-acc-green/10 disabled:pointer-events-none disabled:opacity-40"
+            className="ml-auto flex items-center gap-1.5 rounded-md border border-acc-green/40 bg-acc-green/10 px-2.5 py-1 text-xs font-medium text-txt-hi transition-colors hover:bg-acc-green/20 disabled:opacity-50"
           >
             {review.submitting ? <IconSpinner size={14} className="animate-spin" /> : null}
             Submit review
           </button>
         </div>
+        {review.lastSent ? (
+          <div className="mt-1 text-2xs text-acc-blue">
+            Sent {review.lastSent.commentCount} comment
+            {review.lastSent.commentCount === 1 ? "" : "s"} to the agent at {review.lastSent.at}
+          </div>
+        ) : null}
         {review.lastSubmit ? (
           <div className="mt-1 text-2xs text-txt-faint">
             Last submitted at {review.lastSubmit.at} · {review.lastSubmit.commentCount} comments
@@ -76,15 +123,39 @@ export default function CommentsPage() {
                   </span>
                   {f.resolved ? (
                     <Chip tone="green">Resolved ✓</Chip>
+                  ) : f.sentAt ? (
+                    <Chip tone="blue">Sent to agent ✓</Chip>
                   ) : (
+                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-txt-mid">
+                      <input
+                        type="checkbox"
+                        checked={selected.has(f.id)}
+                        onChange={() => toggle(f.id)}
+                        className="h-3 w-3 accent-acc-blue"
+                      />
+                      select
+                    </label>
+                  )}
+                  <span className="flex-1" />
+                  {!f.resolved && !f.sentAt ? (
+                    <button
+                      type="button"
+                      disabled={review.sending}
+                      onClick={() => void sendIds([f.id])}
+                      className="rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi disabled:opacity-50"
+                    >
+                      Send to agent
+                    </button>
+                  ) : null}
+                  {!f.resolved ? (
                     <button
                       type="button"
                       onClick={() => void resolveComment(f.id)}
-                      className="ml-auto rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi"
+                      className="rounded border border-ink-500 px-1.5 py-px text-[10px] text-txt-mid transition-colors hover:bg-ink-700 hover:text-txt-hi"
                     >
                       Resolve
                     </button>
-                  )}
+                  ) : null}
                 </div>
                 <div className="mt-1">
                   <RichText
@@ -96,6 +167,11 @@ export default function CommentsPage() {
                     }}
                   />
                 </div>
+                {noteByComment.has(f.id) ? (
+                  <div className="mt-1 border-l-2 border-acc-blue/40 pl-2 text-2xs text-acc-blue">
+                    Applied by agent{noteByComment.get(f.id) ? `: ${noteByComment.get(f.id)}` : ""}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

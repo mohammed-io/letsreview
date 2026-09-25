@@ -82,10 +82,12 @@ CREATE TABLE comments (
   source          TEXT NOT NULL DEFAULT 'human' CHECK (source IN ('human','agent')),
   created_at      INTEGER NOT NULL DEFAULT (unixepoch()),
   resolved        INTEGER NOT NULL DEFAULT 0,
-  resolved_at     INTEGER
+  resolved_at     INTEGER,
+  sent_at         INTEGER                                  -- set when the comment was sent to the review agent
 );
 CREATE INDEX idx_comments_session   ON comments(session_id, created_at);
 CREATE INDEX idx_comments_unresolved ON comments(project_id, resolved) WHERE resolved = 0;
+CREATE INDEX idx_comments_sent ON comments(session_id, sent_at) WHERE sent_at IS NOT NULL;
 
 CREATE TABLE explanations (
   id         TEXT PRIMARY KEY,
