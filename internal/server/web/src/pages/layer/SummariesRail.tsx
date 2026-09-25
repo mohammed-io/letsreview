@@ -13,7 +13,8 @@ import {
   IconPanel,
   IconRefresh,
 } from "../../ui/icons";
-import { scrollToDiffLine, SummaryItem } from "./DiffViewer";
+import { scrollToCanvasLine } from "../../components/canvas/DiffCanvas";
+import { SummaryItem } from "./DiffViewer";
 
 type RailTab = "summaries" | "comments";
 type SevFilter = "all" | "high" | "medium" | "low";
@@ -214,7 +215,7 @@ export default function SummariesRail({ files }: { files: LayerFile[] }) {
                 <section key={group.file.path} className="space-y-1.5">
                   <button
                     type="button"
-                    onClick={() => scrollToDiffLine(group.file.path, group.entries[0].summary.start)}
+                    onClick={() => scrollToCanvasLine(group.file.path, group.entries[0].summary.start)}
                     title={`Jump to ${group.file.path}`}
                     className="block w-full truncate px-1 pt-1 text-left font-mono text-2xs text-txt-lo hover:text-txt-mid"
                   >

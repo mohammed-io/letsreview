@@ -18,10 +18,7 @@ func getStack[T any](t *testing.T, handler http.Handler, path string) T {
 
 func TestChangeStackOverviewFallback(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	overview := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/overview")
 	pr, _ := overview["pr"].(map[string]any)
@@ -53,10 +50,7 @@ func TestChangeStackOverviewFallback(t *testing.T) {
 
 func TestChangeStackLayerEndpointServesRawDiff(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	payload := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/layers/1")
 	layer, _ := payload["layer"].(map[string]any)
@@ -86,10 +80,7 @@ func TestChangeStackLayerEndpointServesRawDiff(t *testing.T) {
 
 func TestChangeStackRevisionChangesWithDiff(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	first := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/revision")["revision"].(string)
 	second := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/revision")["revision"].(string)
@@ -122,10 +113,7 @@ func TestChangeStackWithLayersJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app, err := New(repo, WithLayersJSON(layersPath))
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo, WithLayersJSON(layersPath))
 
 	overview := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/overview")
 	layers, _ := overview["layers"].([]any)
@@ -155,10 +143,7 @@ func TestChangeStackLayersJSONCoverageLayer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app, err := New(repo, WithLayersJSON(layersPath))
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo, WithLayersJSON(layersPath))
 
 	overview := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/overview")
 	layers, _ := overview["layers"].([]any)
@@ -176,10 +161,7 @@ func TestChangeStackLayersJSONCoverageLayer(t *testing.T) {
 
 func TestChangeStackBlastShape(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	blast := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/blast")
 	stats, _ := blast["stats"].([]any)
@@ -199,10 +181,8 @@ func TestChangeStackBlastShape(t *testing.T) {
 
 func TestChangeStackProjectScopedEndpoints(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	projectID := projectID(repo)
 
 	overview := getStack[map[string]any](t, app.Handler(), "/api/projects/"+projectID+"/change-stack/overview")
@@ -228,10 +208,7 @@ func TestChangeStackWithBaseRef(t *testing.T) {
 	run(t, repo, "git", "add", "-A")
 	run(t, repo, "git", "commit", "-m", "branch commit")
 
-	app, err := New(repo, WithBaseRef("main...HEAD"))
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo, WithBaseRef("main...HEAD"))
 
 	overview := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/overview")
 	pr, _ := overview["pr"].(map[string]any)
@@ -252,10 +229,7 @@ func TestChangeStackWithBaseRef(t *testing.T) {
 
 func TestChangeStackFilesEndpointServesFullDiffsBulk(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	payload := getStack[map[string]any](t, app.Handler(), scope(t, app)+"/change-stack/files")
 	files, _ := payload["files"].([]any)
@@ -289,10 +263,8 @@ func TestLayersReadyForStaticFile(t *testing.T) {
 	if err := os.WriteFile(layersPath, []byte(`{"layers":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	app, err := New(repo, WithLayersJSON(layersPath))
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo, WithLayersJSON(layersPath))
+
 	// No pipeline history: a static file counts as ready.
 	if !app.layersReadyFor(onlyProjectID(t, app), layersPath, "abc") {
 		t.Fatal("static layers file should count as ready")

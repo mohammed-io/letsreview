@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 // scope returns the project-scoped API prefix for the server's single
@@ -26,12 +28,23 @@ func scope(t *testing.T, app *Server) string {
 	return "/api/projects/" + onlyProjectID(t, app)
 }
 
-func TestWebUIIncludesReviewCockpit(t *testing.T) {
-	repo := makeRepo(t)
-	app, err := New(repo)
+// newTestServer builds a server on its own file-backed database: every
+// :memory: open inside one process shares a single shared-cache database,
+// so tests need real files (in the test's temp dir) for isolation.
+func newTestServer(t *testing.T, repo string, opts ...Option) *Server {
+	t.Helper()
+	opts = append([]Option{WithDBPath(filepath.Join(t.TempDir(), "test.db"))}, opts...)
+	app, err := New(repo, opts...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
+	t.Cleanup(func() { app.Close() })
+	return app
+}
+
+func TestWebUIIncludesReviewCockpit(t *testing.T) {
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -59,10 +72,7 @@ func TestWebUIIncludesReviewCockpit(t *testing.T) {
 
 func TestSessionFeedbackAndAgentPayload(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	if session.ID == "" {
@@ -122,10 +132,7 @@ func TestSessionFeedbackAndAgentPayload(t *testing.T) {
 
 func TestDeleteFeedbackRemovesCommentFromAgentPayload(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	feedback := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
@@ -154,10 +161,7 @@ func TestDeleteFeedbackRemovesCommentFromAgentPayload(t *testing.T) {
 
 func TestDeleteSessionRemovesFeedbackAndSession(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
@@ -182,10 +186,8 @@ func TestDeleteSessionRemovesFeedbackAndSession(t *testing.T) {
 
 func TestSubmitReviewStoresComments(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
 		"filePath":  "main.go",
@@ -241,10 +243,7 @@ func TestSubmitReviewStoresComments(t *testing.T) {
 
 func TestProjectRegistrationUsesMD5PathIDAndReusesDuplicates(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	first := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
 	second := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
@@ -268,10 +267,8 @@ func TestProjectRegistrationUsesMD5PathIDAndReusesDuplicates(t *testing.T) {
 func TestListProjectsOldestFirst(t *testing.T) {
 	repoA := makeRepo(t)
 	repoB := makeRepo(t)
-	app, err := New(repoA)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repoA)
+
 	projectB := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
 
 	projects := getJSON[[]Project](t, app.Handler(), "/api/projects")
@@ -289,10 +286,8 @@ func TestListProjectsOldestFirst(t *testing.T) {
 func TestRemoveProjectDropsStateAndIsIdempotent(t *testing.T) {
 	repoA := makeRepo(t)
 	repoB := makeRepo(t)
-	app, err := New(repoA)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repoA)
+
 	projectB := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
 	postJSON[Session](t, app.Handler(), "/api/projects/"+projectB.ID+"/sessions", map[string]string{"mode": "working"})
 
@@ -328,10 +323,7 @@ func TestRemoveProjectDropsStateAndIsIdempotent(t *testing.T) {
 // every hash navigation carries a stale /api/projects/<id>/ prefix.
 func TestUnknownAPIPathReturnsJSON(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	for _, path := range []string{"/api/unknown", "/api/projects/doesnotexist", "/api/projects/doesnotexist/"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -348,10 +340,7 @@ func TestUnknownAPIPathReturnsJSON(t *testing.T) {
 
 func TestHealthReportsStatusOnly(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	var body map[string]string
 	raw := getJSONRaw(t, app.Handler(), "/api/health")
@@ -363,53 +352,61 @@ func TestHealthReportsStatusOnly(t *testing.T) {
 	}
 }
 
-func TestPruneStaleExpiresOnlyStaleUnpinned(t *testing.T) {
+func TestPruneStaleMarksOnlyStaleUnpinned(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	now := time.Now().UTC()
 
 	// fresh: the owner project New() just registered.
 	freshID := onlyProjectID(t, app)
 
 	// stale but pinned: survives (MCP-owned projects never expire).
-	pinned := Project{ID: "pinned", RepoPath: "/tmp/pinned", Repo: "pinned", Pinned: true, LastPing: now.Add(-time.Hour)}
-	app.store.mu.Lock()
-	pinned.Sessions = map[string]Session{}
-	pinned.Feedback = map[string][]Feedback{}
-	pinned.Explanations = map[string][]Explanation{}
-	pinned.ExplanationReqs = map[string][]ExplanationRequest{}
-	app.store.Projects[pinned.ID] = &pinned
-
-	// stale and unpinned: pruned.
-	stale := Project{ID: "stale", RepoPath: "/tmp/stale", Repo: "stale", LastPing: now.Add(-time.Hour)}
-	stale.Sessions = map[string]Session{}
-	stale.Feedback = map[string][]Feedback{}
-	stale.Explanations = map[string][]Explanation{}
-	stale.ExplanationReqs = map[string][]ExplanationRequest{}
-	app.store.Projects[stale.ID] = &stale
-	app.store.mu.Unlock()
+	pinnedID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-pinned", store.ProjectPinned)
+	if err != nil {
+		t.Fatalf("seed pinned project: %v", err)
+	}
+	// stale and unpinned: marked stale by the reaper.
+	staleID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-stale", store.ProjectActive)
+	if err != nil {
+		t.Fatalf("seed stale project: %v", err)
+	}
+	old := now.Add(-time.Hour).Unix()
+	for _, id := range []string{pinnedID, staleID} {
+		if _, err := app.store.db.Exec(`UPDATE projects SET last_ping = ? WHERE id = ?`, old, id); err != nil {
+			t.Fatalf("backdate last_ping for %s: %v", id, err)
+		}
+	}
 
 	removed := app.pruneStale(now)
-	if len(removed) != 1 || removed[0] != stale.ID {
-		t.Fatalf("expected only the stale project pruned, got %v", removed)
+	if len(removed) != 1 || removed[0] != staleID {
+		t.Fatalf("expected only the stale project marked stale, got %v", removed)
 	}
-	for _, id := range []string{freshID, pinned.ID} {
-		if _, ok := app.store.Projects[id]; !ok {
-			t.Fatalf("expected project %s to survive pruning", id)
+	for _, tc := range []struct {
+		id   string
+		want string
+	}{{freshID, store.ProjectActive}, {pinnedID, store.ProjectPinned}, {staleID, store.ProjectStale}} {
+		row, err := app.store.db.GetProject(tc.id)
+		if err != nil {
+			t.Fatalf("get project %s: %v", tc.id, err)
 		}
+		if row.State != tc.want {
+			t.Fatalf("expected project %s state %q, got %q", tc.id, tc.want, row.State)
+		}
+	}
+
+	// Stale rows leave the live list: the UI sees exactly the pre-SQLite
+	// behavior (stale projects vanish from /api/projects).
+	live := getJSON[[]Project](t, app.Handler(), "/api/projects")
+	if len(live) != 2 {
+		t.Fatalf("expected 2 live projects after pruning, got %d", len(live))
 	}
 }
 
 func TestProjectScopedSessionsCanUseMultipleRepos(t *testing.T) {
 	repoA := makeRepo(t)
 	repoB := makeRepo(t)
-	app, err := New(repoA)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repoA)
 
 	projectB := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
 	sessionB := postJSON[Session](t, app.Handler(), "/api/projects/"+projectB.ID+"/sessions", map[string]string{"mode": "working"})
@@ -439,10 +436,7 @@ func TestProjectScopedSessionsCanUseMultipleRepos(t *testing.T) {
 
 func TestLiveDiffExposesRepoNameForUI(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	body := getJSON[map[string]any](t, app.Handler(), scope(t, app)+"/live")
 	meta, ok := body["meta"].(map[string]any)
@@ -459,10 +453,7 @@ func TestLiveDiffExposesRepoNameForUI(t *testing.T) {
 
 func TestLiveDiffAcceptsContextLineQuery(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	req := httptest.NewRequest(http.MethodGet, scope(t, app)+"/live?contextLines=20", nil)
 	rec := httptest.NewRecorder()
@@ -479,10 +470,7 @@ func md5Hex(value string) string {
 
 func TestWebUIStaticAssetsResolve(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -532,10 +520,7 @@ func TestWebUIRootServesStaticFilesFromDisk(t *testing.T) {
 		t.Fatalf("write dev index: %v", err)
 	}
 
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -551,10 +536,7 @@ func TestWebUIRootServesStaticFilesFromDisk(t *testing.T) {
 
 func TestCreateSessionRejectsPlainDirectoryWithoutInitializingGit(t *testing.T) {
 	dir := t.TempDir()
-	app, err := New(dir)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, dir)
 
 	req := httptest.NewRequest(http.MethodPost, scope(t, app)+"/sessions", bytes.NewReader([]byte(`{"mode":"working"}`)))
 	req.Header.Set("Content-Type", "application/json")
@@ -571,10 +553,7 @@ func TestCreateSessionRejectsPlainDirectoryWithoutInitializingGit(t *testing.T) 
 
 func TestResolveFeedbackMarksCommentAndExcludesFromSubmit(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	fb1 := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
@@ -643,10 +622,7 @@ func TestResolveFeedbackMarksCommentAndExcludesFromSubmit(t *testing.T) {
 
 func TestResolveNonexistentFeedbackReturns404(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	req := httptest.NewRequest(http.MethodPatch, scope(t, app)+"/sessions/"+session.ID+"/feedback/fake123/resolve", nil)
@@ -659,10 +635,7 @@ func TestResolveNonexistentFeedbackReturns404(t *testing.T) {
 
 func TestAgentPayloadIncludesResolvedStatus(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	fb := postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{
@@ -689,10 +662,7 @@ func TestAgentPayloadIncludesResolvedStatus(t *testing.T) {
 
 func TestExplainCreatesRequestAndAgentResponds(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 
@@ -837,10 +807,7 @@ func TestSubmitReviewDeliversToSinks(t *testing.T) {
 		return errors.New("github not implemented")
 	})
 
-	app, err := New(repo, WithReviewSink(recording), WithReviewSink(failing))
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo, WithReviewSink(recording), WithReviewSink(failing))
 
 	session := postJSON[Session](t, app.Handler(), scope(t, app)+"/sessions", map[string]string{"mode": "working"})
 	postJSON[Feedback](t, app.Handler(), scope(t, app)+"/sessions/"+session.ID+"/feedback", map[string]any{

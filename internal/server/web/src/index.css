@@ -104,12 +104,3 @@ body {
 .react-flow__controls-button svg { fill: #b4b4bc; }
 .react-flow__controls-button:hover { background: #26262b; }
 .react-flow__handle { opacity: 0; }
-
-/* vim-style keyboard cursor over diff rows (files view) */
-[data-kbd-line].kbd-cursor > div {
-  background: rgba(88, 166, 255, 0.16);
-  box-shadow: inset 2px 0 0 #58a6ff;
-}
-[data-kbd-line].kbd-range > div {
-  background: rgba(88, 166, 255, 0.07);
-}

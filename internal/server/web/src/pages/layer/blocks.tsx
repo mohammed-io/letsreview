@@ -1,38 +1,26 @@
-import { memo, useState, type ReactNode } from "react";
-import type { CommitChip, DiffRow as DiffRowT, GutterChip, ReviewFinding } from "../../types";
+import { useState, type ReactNode } from "react";
+import type { ReviewFinding } from "../../types";
 import { projectIDFromHash } from "../../lib/api";
 import { keys, queryClient } from "../../lib/query";
-import { useGpuLine, type SideName } from "../../lib/gpu-highlight";
 import { Chip } from "../../ui/kit";
 import { highlight } from "./Syntax";
 
-// ---------- shared class fragments ----------
-const NUM_CLS =
-  "flex w-12 shrink-0 select-none items-start justify-end border-r border-ink-700 pr-2 pt-px font-mono text-xs leading-[22px] text-[#6e7681]";
-const CODE_CLS =
-  "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:break-word] pl-3 font-mono text-[13px] leading-[22px] text-[#c9d1d9]";
-
-function NumCell({ n }: { n?: number }) {
-  return <span className={NUM_CLS}>{n ?? ""}</span>;
-}
-
-/** Code cell: gpu-lexer spans when ready, regex fallback otherwise. */
-function CodeCell({ code, lang, side, no }: { code: string; lang: string; side: SideName; no?: number }) {
-  const gpu = useGpuLine(side, no, code);
-  return <span className={CODE_CLS}>{gpu ?? highlight(code, lang)}</span>;
-}
-
-/** Plain pane for context rows. */
-function CtxPane({ no, code, lang, side }: { no: number; code: string; lang: string; side: SideName }) {
-  return (
-    <div className="flex min-w-0">
-      <NumCell n={no} />
-      <CodeCell code={code} lang={lang} side={side} no={no} />
-    </div>
-  );
-}
+// ---------- comment / finding panels ----------
+//
+// DOM blocks anchored under their diff rows by the canvas renderer (and by
+// the comments/history pages for full-comment bodies). Row painting itself
+// lives in components/canvas — nothing here renders diff rows.
 
 /** Inline reviewer comments rendered under the anchored diff line. */
+export interface CommentDisplay {
+  id: string;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  body: string;
+  resolved: boolean;
+}
+
 export function CommentBlock({
   comment,
   onResolve,
@@ -79,15 +67,6 @@ export function CommentBlock({
       />
     </div>
   );
-}
-
-export interface CommentDisplay {
-  id: string;
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  body: string;
-  resolved: boolean;
 }
 
 // ---------- review findings (pipeline bot comments) ----------
@@ -190,7 +169,7 @@ export function SuggestionBlock({
       <pre className="overflow-x-auto bg-[#0f1512] px-2 py-1.5 font-mono text-[12px] leading-[20px] text-[#c9d1d9]">
         {highlight(code, lang || (filePath ? langFromPath(filePath) : ""))}
       </pre>
-      {state === "error" ? <div className="bg-[#12261a] px-2 py-1 text-2xs text-crit">{err}</div> : null}
+      {state === "error" ? <div className="bg-[#12261a] px-3 py-1 text-2xs text-crit">{err}</div> : null}
     </div>
   );
 }
@@ -280,147 +259,3 @@ export function FindingBlock({
     </div>
   );
 }
-
-/** Gutter chip attached under a changed row inside its pane. */
-export function GutterChipBlock({ chip }: { chip: GutterChip }) {
-  const add = chip.kind === "add";
-  return (
-    <div
-      className={`flex items-center gap-1 border-y px-2 py-0.5 ${
-        add ? "border-acc-green/20 bg-[#1a2b1f]" : "border-crit/20 bg-[#2b1618]"
-      }`}
-    >
-      <span className={`font-mono text-[11px] ${add ? "text-acc-green" : "text-crit"}`}>
-        {add ? "+" : "−"} {chip.text}
-      </span>
-      <span className="text-[10px] text-txt-faint">
-        {add ? "added" : "deleted"} · {chip.range}
-      </span>
-    </div>
-  );
-}
-
-/** Floating commit attribution pill, rendered above the first changed row. */
-export function CommitChipRow({ commit }: { commit: CommitChip }) {
-  return (
-    <div className="flex justify-end py-1 pr-3">
-      <div className="flex items-center gap-1.5 rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-xs text-txt-mid shadow-pop">
-        <span className="h-4 w-4 rounded-full bg-gradient-to-br from-orange-400 to-pink-500" />
-        <b className="font-medium text-txt-hi">{commit.author}</b>
-        <span className="text-txt-faint">{commit.date}</span>
-      </div>
-    </div>
-  );
-}
-
-// ---------- one logical diff line: [1fr_6px_1fr] grid ----------
-
-export const DiffRow = memo(function DiffRow({
-  row,
-  lang,
-  showCommit = false,
-  commit,
-  comments,
-  onResolve,
-  onComment,
-}: {
-  row: DiffRowT;
-  lang: string;
-  showCommit?: boolean;
-  commit?: CommitChip;
-  comments?: CommentDisplay[];
-  onResolve?: (id: string) => void;
-  onComment?: (row: DiffRowT) => void;
-}) {
-  const commitNode: ReactNode = showCommit && commit ? <CommitChipRow commit={commit} /> : null;
-  const commentNode: ReactNode = comments?.length ? (
-    <>
-      {comments.map((c) => (
-        <CommentBlock key={c.id} comment={c} onResolve={onResolve} />
-      ))}
-    </>
-  ) : null;
-
-  if (row.type === "ctx") {
-    return (
-      <>
-        {commitNode}
-        <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
-          <CtxPane no={row.oldNo} code={row.oldCode} lang={lang} side="old" />
-          <div />
-          <CtxPane no={row.newNo} code={row.newCode} lang={lang} side="new" />
-        </div>
-      </>
-    );
-  }
-
-  const clickable = onComment ? { onClick: () => onComment(row) } : {};
-  const cursor = onComment ? "cursor-pointer" : "";
-
-  if (row.type === "add") {
-    const chipNode: ReactNode = row.chips?.length ? (
-      <>
-        {row.chips.map((c, i) => (
-          <GutterChipBlock key={i} chip={c} />
-        ))}
-      </>
-    ) : null;
-    return (
-      <>
-        {commitNode}
-        <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
-          <div className="hatch" />
-          <div />
-          <div className="min-w-0">
-            <div
-              {...clickable}
-              title={onComment ? "Click to comment on this line" : undefined}
-              className={`group flex border-l-2 border-diff-addBar bg-diff-addBg ${cursor}`}
-            >
-              <NumCell n={row.newNo} />
-              <CodeCell code={row.newCode} lang={lang} side="new" no={row.newNo} />
-              <span className="mr-2 hidden shrink-0 self-center text-xs text-txt-lo group-hover:inline">
-                ＋
-              </span>
-            </div>
-            {commentNode}
-            {chipNode}
-          </div>
-        </div>
-      </>
-    );
-  }
-
-  // del
-  const chipNode: ReactNode = row.chips?.length ? (
-    <>
-      {row.chips.map((c, i) => (
-        <GutterChipBlock key={i} chip={c} />
-      ))}
-    </>
-  ) : null;
-  return (
-    <>
-      {commitNode}
-      <div className="grid grid-cols-[minmax(0,1fr)_6px_minmax(0,1fr)]">
-        <div className="min-w-0">
-          <div
-            {...clickable}
-            title={onComment ? "Click to comment on this line" : undefined}
-            className={`group flex border-l-2 border-diff-delBar bg-diff-delBg ${cursor}`}
-          >
-            <NumCell n={row.oldNo} />
-            <CodeCell code={row.oldCode} lang={lang} side="old" no={row.oldNo} />
-            <span className="mr-2 hidden shrink-0 self-center text-xs text-txt-lo group-hover:inline">
-              ＋
-            </span>
-          </div>
-          {commentNode}
-          {chipNode}
-        </div>
-        <div />
-        <div className="hatch" />
-      </div>
-    </>
-  );
-});

@@ -23,6 +23,7 @@ import (
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 // The committed placeholder keeps the server bootable before the first
@@ -50,12 +51,22 @@ type Server struct {
 	mux    *http.ServeMux
 	store  *Store
 	static fs.FS
+	// ownsDB is true when this Server opened its own *store.DB (New): the
+	// database then closes with the server. Stores handed in via
+	// NewWithStore stay owned by their caller.
+	ownsDB bool
+	// dbPath is the store.Open argument requested via WithDBPath; nil means
+	// "no explicit path" and opens an ephemeral in-memory database (the
+	// safe default for embedded/test use).
+	dbPath *string
 	// staleAfter is how long a project survives without a heartbeat; the
 	// reaper sweeps every sweepInterval. Both are fields so tests can
 	// tighten them.
 	staleAfter    time.Duration
 	sweepInterval time.Duration
 	reaperOnce    sync.Once
+	reaperStop    chan struct{}
+	reaperDone    sync.Once
 
 	// change-stack config + revision-keyed build cache
 	layersJSONPath   string
@@ -71,18 +82,24 @@ type Server struct {
 	pipelineMu        sync.Mutex
 	pipelines         map[string]*layergen.Pipeline
 	pipelineArtifacts map[string]layergen.Result
+	// branchSeen remembers the last diff hash seen per project; a change
+	// refreshes the project's branch row so branch switches are picked up
+	// by the polled UI without a restart.
+	branchMu   sync.Mutex
+	branchSeen map[string]string
 	// reviewSinks receive submitted reviews (local store is implicit; see
 	// ReviewSink).
 	reviewSinks []ReviewSink
 }
 
+// Store is the server's persistence seam: SQLite via internal/store plus
+// the in-process event waiters that give long-poll clients a push path.
+// The events table is the replay source across restarts; waiters only
+// bridge the gap between polls inside one server process.
 type Store struct {
-	mu               sync.RWMutex
-	Projects         map[string]*Project
-	events           map[string][]ReviewEvent
-	waiters          map[string][]eventWaiter
-	nextEventSeq     int64
-	OnEventPublished func(event ReviewEvent)
+	db      *store.DB
+	mu      sync.Mutex
+	waiters map[string][]eventWaiter
 }
 
 type Project struct {
@@ -93,11 +110,7 @@ type Project struct {
 	LastPing  time.Time `json:"lastPing"`
 	// Pinned projects never expire from the stale reaper (MCP-owned
 	// projects have no CLI process heartbeating them).
-	Pinned          bool                            `json:"pinned"`
-	Sessions        map[string]Session              `json:"-"`
-	Feedback        map[string][]Feedback           `json:"-"`
-	Explanations    map[string][]Explanation        `json:"-"`
-	ExplanationReqs map[string][]ExplanationRequest `json:"-"`
+	Pinned bool `json:"pinned"`
 }
 
 type Session struct {
@@ -144,8 +157,16 @@ type AgentComment struct {
 	ResolvedAt *time.Time `json:"resolvedAt,omitempty"`
 }
 
-// ReviewRecord is one submitted review, persisted per project under
-// <repo>/.git/letsreview/reviews.json so history survives restarts.
+// reviewsPath is where the pre-SQLite server persisted submitted reviews.
+// The store is the source of truth now; the file is only read once by the
+// legacy import on first open of an empty database.
+func reviewsPath(repoPath string) string {
+	return filepath.Join(repoPath, ".git", "letsreview", "reviews.json")
+}
+
+// ReviewRecord is one submitted review as served by GET .../reviews
+// (newest first). Records are reconstructed from review_submitted events in
+// the store; the struct also parses the legacy reviews.json during import.
 type ReviewRecord struct {
 	ID           string         `json:"id"`
 	SessionID    string         `json:"sessionId"`
@@ -155,34 +176,6 @@ type ReviewRecord struct {
 	Branch       string         `json:"branch,omitempty"`
 	CommentCount int            `json:"commentCount"`
 	Comments     []AgentComment `json:"comments"`
-}
-
-func reviewsPath(repoPath string) string {
-	return filepath.Join(repoPath, ".git", "letsreview", "reviews.json")
-}
-
-// appendReviewRecord appends one submitted review to the project's on-disk
-// history, writing atomically (tmp + rename). Best-effort: history must not
-// fail the submit itself.
-func appendReviewRecord(repoPath string, rec ReviewRecord) {
-	path := reviewsPath(repoPath)
-	var list []ReviewRecord
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &list)
-	}
-	list = append(list, rec)
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
 }
 
 type Explanation struct {
@@ -219,22 +212,70 @@ type eventWaiter struct {
 	ch       chan ReviewEvent
 }
 
+// NewStore opens a store for callers without their own database path (the
+// MCP server today). Each store gets its own throwaway database file in the
+// OS temp directory: it persists for the process lifetime (reviews survive
+// across a session's HTTP calls) but never touches the user's default
+// database, and concurrent stores in one process stay isolated. Wiring the
+// MCP server to the configured database path is a later change.
 func NewStore() *Store {
-	return &Store{
-		Projects: map[string]*Project{},
-		events:   map[string][]ReviewEvent{},
-		waiters:  map[string][]eventWaiter{},
+	dir, err := os.MkdirTemp("", "letsreview-store-")
+	if err == nil {
+		if db, dbErr := store.Open(filepath.Join(dir, "letsreview.db")); dbErr == nil {
+			return &Store{db: db, waiters: map[string][]eventWaiter{}}
+		}
 	}
+	// A temp directory or database failed to open: fall back to the
+	// ephemeral in-memory store rather than refusing to serve.
+	db, err := store.Open(":memory:")
+	if err != nil {
+		panic(fmt.Sprintf("letsreview: even the in-memory store failed to open: %v", err))
+	}
+	return &Store{db: db, waiters: map[string][]eventWaiter{}}
 }
 
+// reviewEventPayload is the JSON stored in events.payload. Review carries
+// the wire SubmittedReview unchanged; DiffHash/BaseRef/Branch add the
+// provenance the reviews endpoint reconstructs without touching git.
+type reviewEventPayload struct {
+	Review             *SubmittedReview    `json:"review,omitempty"`
+	ExplanationRequest *ExplanationRequest `json:"explanationRequest,omitempty"`
+	Explanation        *Explanation        `json:"explanation,omitempty"`
+	DiffHash           string              `json:"diffHash,omitempty"`
+	BaseRef            string              `json:"baseRef,omitempty"`
+	Branch             string              `json:"branch,omitempty"`
+}
+
+// PublishReviewEvent persists one review event (the events table replaces
+// the old in-memory sequence counter) and wakes in-process waiters so
+// long-poll clients observe it immediately. Persistence failures are logged
+// and returned as a zero-seq event: the reviewers' flow must not die with
+// the log write.
 func (s *Store) PublishReviewEvent(event ReviewEvent) ReviewEvent {
-	s.mu.Lock()
-
-	s.nextEventSeq++
-	event.Seq = s.nextEventSeq
+	payload, err := json.Marshal(reviewEventPayload{
+		Review:             event.Review,
+		ExplanationRequest: event.ExplanationRequest,
+		Explanation:        event.Explanation,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: encode review event: %v\n", err)
+		return event
+	}
+	seq, err := s.db.PublishEvent(event.Type, event.ProjectID, event.SessionID, payload)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: persist review event: %v\n", err)
+		return event
+	}
+	event.Seq = seq
 	event.CreatedAt = time.Now().UTC()
-	s.events[event.SessionID] = append(s.events[event.SessionID], event)
+	s.notify(event)
+	return event
+}
 
+// notify wakes every in-process waiter of the session that waits for a seq
+// newer than the published event.
+func (s *Store) notify(event ReviewEvent) {
+	s.mu.Lock()
 	waiters := s.waiters[event.SessionID]
 	remaining := make([]eventWaiter, 0, len(waiters))
 	for _, waiter := range waiters {
@@ -253,43 +294,40 @@ func (s *Store) PublishReviewEvent(event ReviewEvent) ReviewEvent {
 	} else {
 		s.waiters[event.SessionID] = remaining
 	}
-	cb := s.OnEventPublished
 	s.mu.Unlock()
-
-	if cb != nil {
-		cb(event)
-	}
-	return event
 }
 
 func (s *Store) GetEventsAfter(sessionID string, afterSeq int64) []ReviewEvent {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var result []ReviewEvent
-	for _, event := range s.events[sessionID] {
-		if event.Seq > afterSeq {
-			result = append(result, event)
-		}
+	rows, err := s.db.ListEventsBySession(sessionID, afterSeq)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: list review events: %v\n", err)
+		return nil
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	result := make([]ReviewEvent, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, decodeStoreEvent(row))
 	}
 	return result
 }
 
 func (s *Store) LastEventSeq() int64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.nextEventSeq
+	var seq int64
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&seq); err != nil {
+		return 0
+	}
+	return seq
 }
 
 func (s *Store) WaitForReviewEvent(ctx context.Context, sessionID string, afterSeq int64) (ReviewEvent, bool) {
-	s.mu.Lock()
-	for _, event := range s.events[sessionID] {
-		if event.Seq > afterSeq {
-			s.mu.Unlock()
-			return event, true
-		}
+	if events := s.GetEventsAfter(sessionID, afterSeq); len(events) > 0 {
+		return events[0], true
 	}
 
 	waiter := eventWaiter{afterSeq: afterSeq, ch: make(chan ReviewEvent, 1)}
+	s.mu.Lock()
 	s.waiters[sessionID] = append(s.waiters[sessionID], waiter)
 	s.mu.Unlock()
 
@@ -320,108 +358,233 @@ func (s *Store) removeWaiter(sessionID string, ch chan ReviewEvent) {
 	}
 }
 
-// RegisterProject adds an in-process (MCP-owned) project. MCP projects have
-// no CLI heartbeating them, so they are pinned: the stale reaper never
-// expires them.
-func (s *Store) RegisterProject(project Project) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if existing, ok := s.Projects[project.ID]; ok {
-		existing.LastPing = time.Now().UTC()
-		existing.Pinned = true
-	} else {
-		project.Pinned = true
-		s.Projects[project.ID] = &project
+// decodeStoreEvent converts a stored event row into the wire shape by
+// unpacking its payload. The event type decides which pointer is filled —
+// the same types every producer publishes today.
+func decodeStoreEvent(row store.ReviewEvent) ReviewEvent {
+	var payload reviewEventPayload
+	_ = json.Unmarshal(row.Payload, &payload)
+	return ReviewEvent{
+		Seq:                row.Seq,
+		Type:               row.Type,
+		ProjectID:          row.ProjectID,
+		SessionID:          row.SessionID,
+		CreatedAt:          row.CreatedAt,
+		Review:             payload.Review,
+		ExplanationRequest: payload.ExplanationRequest,
+		Explanation:        payload.Explanation,
 	}
 }
 
-// ListProjects returns all registered projects, oldest first.
-func (s *Store) ListProjects() []Project {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	list := make([]Project, 0, len(s.Projects))
-	for _, p := range s.Projects {
-		list = append(list, *p)
+// RegisterProject adds an MCP-owned project. MCP projects have no CLI
+// heartbeating them, so they are pinned (projects.state 'pinned'): the
+// stale reaper never expires them.
+func (s *Store) RegisterProject(project Project) {
+	id, _, err := s.db.UpsertProject(project.RepoPath, store.ProjectPinned)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: register project %s: %v\n", project.RepoPath, err)
+		return
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
+	if branch := gitdiff.Branch(context.Background(), project.RepoPath); branch != "" {
+		if _, err := s.db.UpsertBranch(id, branch); err != nil {
+			fmt.Fprintf(os.Stderr, "letsreview: register branch %s of %s: %v\n", branch, project.RepoPath, err)
+		}
+	}
+}
+
+// ListProjects returns all registered projects, oldest first, including
+// stale ones (the HTTP layer filters those out of the UI list). The rowid
+// tiebreak keeps same-second registrations in true registration order
+// (projects.id is an opaque md5 hex, not an orderable counter).
+func (s *Store) ListProjects() []Project {
+	rows, err := s.db.Query(`
+		SELECT id, path, state, created_at, last_ping
+		FROM projects
+		ORDER BY created_at, rowid
+	`)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: list projects: %v\n", err)
+		return nil
+	}
+	defer rows.Close()
+
+	list := []Project{}
+	for rows.Next() {
+		var row store.Project
+		var created, ping int64
+		if err := rows.Scan(&row.ID, &row.Path, &row.State, &created, &ping); err != nil {
+			fmt.Fprintf(os.Stderr, "letsreview: list projects: scan: %v\n", err)
+			return nil
+		}
+		row.CreatedAt = time.Unix(created, 0).UTC()
+		row.LastPing = time.Unix(ping, 0).UTC()
+		list = append(list, storeProject(row))
+	}
+	if err := rows.Err(); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: list projects: %v\n", err)
+		return nil
+	}
 	return list
 }
 
-// RemoveProject drops a project and all its in-memory review state.
-// On-disk review history in the repo is untouched. Reports whether the
-// project existed.
+// RemoveProject drops a project and, via the schema's ON DELETE CASCADE,
+// every branch, session, run, and review row anchored to it. Reports
+// whether the project existed.
 func (s *Store) RemoveProject(projectID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.Projects[projectID]; !ok {
+	res, err := s.db.Exec(`DELETE FROM projects WHERE id = ?`, projectID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: remove project %s: %v\n", projectID, err)
 		return false
 	}
-	delete(s.Projects, projectID)
-	return true
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return false
+	}
+	return removed > 0
 }
 
 func (s *Store) AddExplanation(projectID string, sessionID string, explanation Explanation) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if project := s.Projects[projectID]; project != nil {
-		project.Explanations[sessionID] = append(project.Explanations[sessionID], explanation)
+	_, err := s.db.AddExplanation(store.Explanation{
+		ID:        explanation.ID,
+		SessionID: sessionID,
+		FilePath:  explanation.FilePath,
+		StartLine: explanation.StartLine,
+		EndLine:   explanation.EndLine,
+		Body:      explanation.Body,
+		CreatedAt: explanation.CreatedAt,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: store explanation %s: %v\n", explanation.ID, err)
 	}
 }
 
 func (s *Store) GetExplanations(projectID string, sessionID string) []Explanation {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	project, ok := s.Projects[projectID]
-	if !ok {
+	rows, err := s.db.ListExplanations(sessionID)
+	if err != nil {
 		return nil
 	}
-	return project.Explanations[sessionID]
+	list := make([]Explanation, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, Explanation{
+			ID:        row.ID,
+			FilePath:  row.FilePath,
+			StartLine: row.StartLine,
+			EndLine:   row.EndLine,
+			Body:      row.Body,
+			CreatedAt: row.CreatedAt,
+		})
+	}
+	return list
 }
 
 func (s *Store) GetExplanationRequests(sessionID string) []ExplanationRequest {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, project := range s.Projects {
-		if reqs, ok := project.ExplanationReqs[sessionID]; ok {
-			return reqs
-		}
+	rows, err := s.db.ListExplanationRequests(sessionID)
+	if err != nil {
+		return nil
 	}
-	return nil
+	list := make([]ExplanationRequest, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, ExplanationRequest{
+			ID:        row.ID,
+			FilePath:  row.FilePath,
+			StartLine: row.StartLine,
+			EndLine:   row.EndLine,
+			CreatedAt: row.CreatedAt,
+			Resolved:  row.Resolved,
+		})
+	}
+	return list
 }
 
 func (s *Store) FindProjectForSession(sessionID string) string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for pid, project := range s.Projects {
-		if _, ok := project.Sessions[sessionID]; ok {
-			return pid
-		}
+	var projectID string
+	if err := s.db.QueryRow(`SELECT project_id FROM sessions WHERE id = ?`, sessionID).Scan(&projectID); err != nil {
+		return ""
 	}
-	return ""
+	return projectID
 }
 
+// ResolveFeedback marks one human comment resolved. The comment must belong
+// to the given project and session; detached history rows (session deleted)
+// never match.
 func (s *Store) ResolveFeedback(projectID, sessionID, feedbackID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	project := s.Projects[projectID]
-	if project == nil {
+	comment, err := s.db.GetComment(feedbackID)
+	if err != nil || comment.SessionID != sessionID || comment.ProjectID != projectID {
 		return false
 	}
-
-	feedback := project.Feedback[sessionID]
-	for i := range feedback {
-		if feedback[i].ID == feedbackID {
-			feedback[i].Resolved = true
-			now := time.Now().UTC()
-			feedback[i].ResolvedAt = &now
-			project.Feedback[sessionID] = feedback
-			return true
-		}
+	if err := s.db.ResolveComment(feedbackID, time.Time{}); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: resolve comment %s: %v\n", feedbackID, err)
+		return false
 	}
-	return false
+	return true
 }
 
+// storeProject converts a stored project row into the wire shape.
+func storeProject(row store.Project) Project {
+	return Project{
+		ID:        row.ID,
+		RepoPath:  row.Path,
+		Repo:      filepath.Base(row.Path),
+		CreatedAt: row.CreatedAt,
+		LastPing:  row.LastPing,
+		Pinned:    row.State == store.ProjectPinned,
+	}
+}
+
+// wireComments converts stored comment rows into the session's feedback
+// list, preserving insertion order.
+func wireComments(comments []store.Comment) []Feedback {
+	out := make([]Feedback, 0, len(comments))
+	for _, c := range comments {
+		out = append(out, Feedback{
+			ID:         c.ID,
+			SessionID:  c.SessionID,
+			FilePath:   c.FilePath,
+			StartLine:  c.StartLine,
+			EndLine:    c.EndLine,
+			Body:       c.Body,
+			CreatedAt:  c.CreatedAt,
+			Resolved:   c.Resolved,
+			ResolvedAt: c.ResolvedAt,
+		})
+	}
+	return out
+}
+
+// wireSession converts a stored session row into the API's Session shape.
+// Files re-parse from the stored unified diff, so a session renders
+// identically after a restart without duplicating its parse in the store.
+func wireSession(row store.Session, repoPath string) Session {
+	meta := row.Meta
+	if meta == nil {
+		meta = map[string]string{}
+	}
+	statsMap := row.Stats
+	if statsMap == nil {
+		statsMap = map[string]int{}
+	}
+	return Session{
+		ID:        row.ID,
+		Title:     row.Title,
+		CreatedAt: row.CreatedAt,
+		Request: gitdiff.Request{
+			RepoPath: repoPath,
+			Mode:     gitdiff.Mode(row.Mode),
+			BaseRef:  row.BaseRef,
+			HeadRef:  row.HeadRef,
+		},
+		Files:   gitdiff.ParseUnified(row.Diff),
+		Summary: row.Summary,
+		Stats:   statsMap,
+		Meta:    meta,
+	}
+}
+
+// New builds a server for repoPath and opens its SQLite store. Without
+// WithDBPath the store is an ephemeral in-memory database — the safe choice
+// for tests and embedded use. The owning project is registered immediately
+// (projects row + current branch), and a legacy reviews.json /
+// findings-output.json pair is imported once when the database is empty.
 func New(repoPath string, opts ...Option) (*Server, error) {
 	static, err := webStaticFS()
 	if err != nil {
@@ -433,33 +596,76 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 
-	store := NewStore()
-	store.Projects[project.ID] = &project
-	server := &Server{
+	server := newServer(static)
+	for _, opt := range opts {
+		opt(server)
+	}
+	path := ":memory:"
+	if server.dbPath != nil {
+		path = *server.dbPath
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open review store: %w", err)
+	}
+	server.store = &Store{db: db, waiters: map[string][]eventWaiter{}}
+	server.ownsDB = true
+
+	importLegacyRepo(db, project.RepoPath, server.findingsJSONPath)
+
+	if _, err := server.registerProjectRow(context.Background(), project.RepoPath, store.ProjectActive); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("register project: %w", err)
+	}
+	server.routes()
+	return server, nil
+}
+
+// newServer builds the server shell (no store yet); New opens the database,
+// NewWithStore receives one.
+func newServer(static fs.FS) *Server {
+	return &Server{
 		mux:               http.NewServeMux(),
-		store:             store,
 		static:            static,
 		staleAfter:        defaultStaleAfter,
 		sweepInterval:     defaultSweepInterval,
 		stackCache:        map[string]*stackCacheEntry{},
 		pipelines:         map[string]*layergen.Pipeline{},
 		pipelineArtifacts: map[string]layergen.Result{},
+		branchSeen:        map[string]string{},
+		reaperStop:        make(chan struct{}),
 	}
-	for _, opt := range opts {
-		opt(server)
-	}
-	server.routes()
-	return server, nil
+}
+
+// WithDBPath points the server at a SQLite database file. The path is
+// resolved by internal/store: empty means LETSREVIEW_DB, then the default
+// ~/.letsreview/letsreview.db; ":memory:" opens the ephemeral database.
+func WithDBPath(path string) Option {
+	return func(s *Server) { s.dbPath = &path }
 }
 
 func NewWithStore(store *Store, static fs.FS) *Server {
-	s := &Server{mux: http.NewServeMux(), store: store, static: static, staleAfter: defaultStaleAfter, sweepInterval: defaultSweepInterval, stackCache: map[string]*stackCacheEntry{}, pipelines: map[string]*layergen.Pipeline{}, pipelineArtifacts: map[string]layergen.Result{}}
+	s := newServer(static)
+	s.store = store
 	s.routes()
 	return s
 }
 
 func (s *Server) Store() *Store {
 	return s.store
+}
+
+// Close releases the server's resources: the reaper goroutine stops and a
+// self-opened database (New) is closed. A store handed in via NewWithStore
+// stays with its owner.
+func (s *Server) Close() error {
+	s.reaperDone.Do(func() { close(s.reaperStop) })
+	if s.ownsDB && s.store != nil && s.store.db != nil {
+		err := s.store.db.Close()
+		s.store.db = nil
+		return err
+	}
+	return nil
 }
 
 func (s *Server) Serve(listener net.Listener) error {
@@ -636,6 +842,22 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// registerProjectRow upserts the project row (abs path + md5 id are
+// derived by the store) and refreshes the repo's current branch row, so
+// registration is idempotent per repo spelling.
+func (s *Server) registerProjectRow(ctx context.Context, repoPath string, projectState string) (store.Project, error) {
+	id, _, err := s.store.db.UpsertProject(repoPath, projectState)
+	if err != nil {
+		return store.Project{}, err
+	}
+	if branch := gitdiff.Branch(ctx, repoPath); branch != "" {
+		if _, err := s.store.db.UpsertBranch(id, branch); err != nil {
+			fmt.Fprintf(os.Stderr, "letsreview: register branch of %s: %v\n", repoPath, err)
+		}
+	}
+	return s.store.db.GetProject(id)
+}
+
 func (s *Server) registerProject(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RepoPath string `json:"repoPath"`
@@ -650,42 +872,75 @@ func (s *Server) registerProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.store.mu.Lock()
-	existing, ok := s.store.Projects[project.ID]
-	if ok {
-		existing.LastPing = time.Now().UTC()
-		project = *existing
-	} else {
-		s.store.Projects[project.ID] = &project
+	row, err := s.registerProjectRow(r.Context(), project.RepoPath, store.ProjectActive)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
-	s.store.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, project)
+	writeJSON(w, http.StatusOK, storeProject(row))
 }
 
 func (s *Server) heartbeatProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
-	s.store.mu.Lock()
-	project, ok := s.store.Projects[projectID]
-	if ok {
-		project.LastPing = time.Now().UTC()
-	}
-	s.store.mu.Unlock()
-	if !ok {
+	row, err := s.store.db.GetProject(projectID)
+	if err != nil {
 		writeError(w, http.StatusNotFound, errors.New("project session not found"))
 		return
+	}
+	if err := s.store.db.TouchProject(projectID, time.Now().UTC()); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// A heartbeat from a process the reaper already marked stale means the
+	// process came back (or its clock lagged): revive it.
+	if row.State == store.ProjectStale {
+		if err := s.store.db.SetProjectState(projectID, store.ProjectActive); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.store.ListProjects())
+	// Stale rows stay in the database for history but are dead to the UI —
+	// the pre-SQLite server removed them from this list entirely. The rowid
+	// tiebreak keeps same-second registrations in registration order
+	// (projects.id is an opaque md5 hex, not an orderable counter).
+	rows, err := s.store.db.Query(`
+		SELECT id, path, state, created_at, last_ping
+		FROM projects
+		WHERE state <> ?
+		ORDER BY created_at, rowid
+	`, store.ProjectStale)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer rows.Close()
+	list := make([]Project, 0, 4)
+	for rows.Next() {
+		var row store.Project
+		var created, ping int64
+		if err := rows.Scan(&row.ID, &row.Path, &row.State, &created, &ping); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		row.CreatedAt = time.Unix(created, 0).UTC()
+		row.LastPing = time.Unix(ping, 0).UTC()
+		list = append(list, storeProject(row))
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
-// removeProject deregisters a project: the UI's "close". In-memory
-// sessions/comments/explanations are dropped; the repo's on-disk review
-// history survives. The owning CLI process (if any) exits on its next
-// heartbeat 404.
+// removeProject deregisters a project: the UI's "close". The project row
+// (and via cascade its sessions, comments and runs) is deleted; the owning
+// CLI process exits on its next heartbeat 404.
 func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectID")
 	if !s.store.RemoveProject(projectID) {
@@ -695,36 +950,49 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-// pruneStale removes unpinned projects whose last heartbeat is older than
-// staleAfter. It returns the IDs removed — the reaper's ticker calls it
-// with time.Now, tests call it with fixed clocks.
+// pruneStale moves unpinned projects whose last heartbeat is older than
+// staleAfter to projects.state 'stale'. The rows survive in the database
+// (restart-visible history); the live list filters them out. It returns the
+// IDs newly marked stale — the reaper's ticker calls it with time.Now,
+// tests call it with fixed clocks.
 func (s *Server) pruneStale(now time.Time) []string {
 	cutoff := now.Add(-s.staleAfter)
+	rows, err := s.store.db.ListProjects()
+	if err != nil {
+		return nil
+	}
 	var removed []string
-	s.store.mu.Lock()
-	for id, p := range s.store.Projects {
-		if p.Pinned {
+	for _, row := range rows {
+		if row.State != store.ProjectActive {
 			continue
 		}
-		if p.LastPing.Before(cutoff) {
-			delete(s.store.Projects, id)
-			removed = append(removed, id)
+		if row.LastPing.Before(cutoff) {
+			if err := s.store.db.SetProjectState(row.ID, store.ProjectStale); err != nil {
+				fmt.Fprintf(os.Stderr, "letsreview: mark project %s stale: %v\n", row.ID, err)
+				continue
+			}
+			removed = append(removed, row.ID)
 		}
 	}
-	s.store.mu.Unlock()
 	sort.Strings(removed)
 	return removed
 }
 
 // startReaper periodically prunes projects whose CLI process died without
-// deregistering. Started with the HTTP server, exactly once per Server.
+// deregistering. Started with the HTTP server, exactly once per Server;
+// Close stops it.
 func (s *Server) startReaper() {
 	s.reaperOnce.Do(func() {
 		go func() {
 			ticker := time.NewTicker(s.sweepInterval)
 			defer ticker.Stop()
-			for range ticker.C {
-				s.pruneStale(time.Now().UTC())
+			for {
+				select {
+				case <-ticker.C:
+					s.pruneStale(time.Now().UTC())
+				case <-s.reaperStop:
+					return
+				}
 			}
 		}()
 	})
@@ -766,23 +1034,28 @@ func (s *Server) projectListSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSessionsFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-
-	project, ok := s.store.Projects[projectID]
+	project, ok := s.project(projectID)
 	if !ok {
 		writeError(w, http.StatusNotFound, errors.New("project session not found"))
 		return
 	}
 
-	sessions := make([]Session, 0, len(project.Sessions))
-	for _, session := range project.Sessions {
-		session.Feedback = project.Feedback[session.ID]
+	rows, err := s.store.db.ListSessions(projectID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	sessions := make([]Session, 0, len(rows))
+	for _, row := range rows {
+		comments, err := s.store.db.ListComments(row.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		session := wireSession(row, project.RepoPath)
+		session.Feedback = wireComments(humanComments(comments))
 		sessions = append(sessions, session)
 	}
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].CreatedAt.After(sessions[j].CreatedAt)
-	})
 	writeJSON(w, http.StatusOK, sessions)
 }
 
@@ -809,24 +1082,36 @@ func (s *Server) createSessionFor(w http.ResponseWriter, r *http.Request, projec
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	// The raw unified diff is the session's stored identity: it survives
+	// restarts and re-parses into the files the UI renders.
+	raw, err := gitdiff.Raw(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 
-	session := Session{
+	branch := s.upsertBranchRow(r.Context(), projectID, project.RepoPath)
+	row, err := s.store.db.CreateSession(store.Session{
 		ID:        newID(),
+		ProjectID: projectID,
+		BranchID:  branch.ID,
 		Title:     titleFor(req),
-		CreatedAt: time.Now().UTC(),
-		Request:   req,
-		Files:     files,
+		Mode:      string(req.Mode),
+		BaseRef:   req.BaseRef,
+		HeadRef:   req.HeadRef,
+		Diff:      raw,
 		Summary:   gitdiff.Summary(files),
 		Stats:     stats(files),
 		Meta:      map[string]string{"repo": project.Repo, "projectID": project.ID},
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
 
-	s.store.mu.Lock()
-	if project := s.store.Projects[projectID]; project != nil {
-		project.Sessions[session.ID] = session
-	}
-	s.store.mu.Unlock()
-
+	session := wireSession(row, project.RepoPath)
+	session.Files = files
 	writeJSON(w, http.StatusCreated, session)
 }
 
@@ -849,20 +1134,20 @@ func (s *Server) projectDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteSessionFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
 
-	project, ok := s.store.Projects[projectID]
-	if !ok {
+	if _, ok := s.project(projectID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("project session not found"))
 		return
 	}
-	if _, ok := project.Sessions[sessionID]; !ok {
+	row, err := s.store.db.GetSession(sessionID)
+	if err != nil || row.ProjectID != projectID {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
-	delete(project.Sessions, sessionID)
-	delete(project.Feedback, sessionID)
+	if err := s.store.db.DeleteSession(sessionID); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -872,8 +1157,7 @@ func (s *Server) projectExplain(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) explainFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	_, ok := s.session(projectID, sessionID)
-	if !ok {
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
@@ -888,31 +1172,35 @@ func (s *Server) explainFor(w http.ResponseWriter, r *http.Request, projectID st
 		return
 	}
 
-	explanationReq := ExplanationRequest{
+	stored, err := s.store.db.AddExplanationRequest(store.ExplanationRequest{
 		ID:        newID(),
+		SessionID: sessionID,
 		FilePath:  req.FilePath,
 		StartLine: req.StartLine,
 		EndLine:   req.EndLine,
-		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
 
-	storedReq := explanationReq
-	s.store.mu.Lock()
-	if project := s.store.Projects[projectID]; project != nil {
-		project.ExplanationReqs[sessionID] = append(project.ExplanationReqs[sessionID], explanationReq)
-		storedReq = project.ExplanationReqs[sessionID][len(project.ExplanationReqs[sessionID])-1]
+	explanationReq := ExplanationRequest{
+		ID:        stored.ID,
+		FilePath:  stored.FilePath,
+		StartLine: stored.StartLine,
+		EndLine:   stored.EndLine,
+		CreatedAt: stored.CreatedAt,
 	}
-	s.store.mu.Unlock()
 	s.store.PublishReviewEvent(ReviewEvent{
 		Type:               "explanation_requested",
 		ProjectID:          projectID,
 		SessionID:          sessionID,
-		ExplanationRequest: &storedReq,
+		ExplanationRequest: &explanationReq,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary": "Explanation requested — waiting for agent response.",
-		"request": storedReq,
+		"request": explanationReq,
 	})
 }
 
@@ -928,37 +1216,27 @@ func (s *Server) resolveFeedbackFor(w http.ResponseWriter, r *http.Request, proj
 	sessionID := r.PathValue("id")
 	feedbackID := r.PathValue("feedbackID")
 
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-
-	project := s.store.Projects[projectID]
-	if project == nil {
+	if _, ok := s.project(projectID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("project not found"))
 		return
 	}
 
-	feedback := project.Feedback[sessionID]
-	found := false
-	for i := range feedback {
-		if feedback[i].ID == feedbackID {
-			feedback[i].Resolved = true
-			now := time.Now().UTC()
-			feedback[i].ResolvedAt = &now
-			found = true
-			break
-		}
-	}
-	if !found {
+	comment, err := s.store.db.GetComment(feedbackID)
+	if err != nil || comment.SessionID != sessionID || comment.ProjectID != projectID {
 		writeError(w, http.StatusNotFound, errors.New("feedback not found"))
 		return
 	}
-	project.Feedback[sessionID] = feedback
+	if err := s.store.db.ResolveComment(feedbackID, time.Now().UTC()); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "resolved"})
 }
 
 func (s *Server) addFeedbackFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	if _, ok := s.session(projectID, sessionID); !ok {
+	sessionRow, _, ok := s.sessionRow(projectID, sessionID)
+	if !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
@@ -978,23 +1256,34 @@ func (s *Server) addFeedbackFor(w http.ResponseWriter, r *http.Request, projectI
 		return
 	}
 
-	feedback := Feedback{
+	row, err := s.store.db.AddComment(store.Comment{
 		ID:        newID(),
 		SessionID: sessionID,
+		BranchID:  sessionRow.BranchID,
+		ProjectID: projectID,
 		FilePath:  req.FilePath,
 		StartLine: req.StartLine,
 		EndLine:   req.EndLine,
 		Body:      req.Body,
+		Source:    store.CommentSourceHuman,
 		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
 
-	s.store.mu.Lock()
-	if project := s.store.Projects[projectID]; project != nil {
-		project.Feedback[sessionID] = append(project.Feedback[sessionID], feedback)
-	}
-	s.store.mu.Unlock()
-
-	writeJSON(w, http.StatusCreated, feedback)
+	writeJSON(w, http.StatusCreated, Feedback{
+		ID:         row.ID,
+		SessionID:  row.SessionID,
+		FilePath:   row.FilePath,
+		StartLine:  row.StartLine,
+		EndLine:    row.EndLine,
+		Body:       row.Body,
+		CreatedAt:  row.CreatedAt,
+		Resolved:   row.Resolved,
+		ResolvedAt: row.ResolvedAt,
+	})
 }
 
 func (s *Server) projectDeleteFeedback(w http.ResponseWriter, r *http.Request) {
@@ -1003,31 +1292,21 @@ func (s *Server) projectDeleteFeedback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteFeedbackFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	if _, ok := s.session(projectID, sessionID); !ok {
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
 
 	feedbackID := r.PathValue("feedbackID")
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
-
-	project := s.store.Projects[projectID]
-	feedback := project.Feedback[sessionID]
-	next := make([]Feedback, 0, len(feedback))
-	found := false
-	for _, item := range feedback {
-		if item.ID == feedbackID {
-			found = true
-			continue
-		}
-		next = append(next, item)
-	}
-	if !found {
+	comment, err := s.store.db.GetComment(feedbackID)
+	if err != nil || comment.SessionID != sessionID || comment.ProjectID != projectID {
 		writeError(w, http.StatusNotFound, errors.New("feedback not found"))
 		return
 	}
-	project.Feedback[sessionID] = next
+	if err := s.store.db.DeleteComment(feedbackID); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -1035,16 +1314,20 @@ func (s *Server) projectAgentPayload(w http.ResponseWriter, r *http.Request) {
 	s.agentPayloadFor(w, r, r.PathValue("projectID"))
 }
 
+func (s *Server) projectSubmitReview(w http.ResponseWriter, r *http.Request) {
+	s.submitReviewFor(w, r, r.PathValue("projectID"))
+}
+
 func (s *Server) agentPayloadFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	session, ok := s.session(projectID, r.PathValue("id"))
+	_, comments, ok := s.sessionRow(projectID, r.PathValue("id"))
 	if !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
 
-	comments := make([]AgentComment, 0, len(session.Feedback))
-	for _, feedback := range session.Feedback {
-		comments = append(comments, AgentComment{
+	payload := make([]AgentComment, 0, len(comments))
+	for _, feedback := range wireComments(comments) {
+		payload = append(payload, AgentComment{
 			ID:         feedback.ID,
 			FilePath:   feedback.FilePath,
 			StartLine:  feedback.StartLine,
@@ -1055,15 +1338,11 @@ func (s *Server) agentPayloadFor(w http.ResponseWriter, r *http.Request, project
 			ResolvedAt: feedback.ResolvedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string][]AgentComment{"comments": comments})
-}
-
-func (s *Server) projectSubmitReview(w http.ResponseWriter, r *http.Request) {
-	s.submitReviewFor(w, r, r.PathValue("projectID"))
+	writeJSON(w, http.StatusOK, map[string][]AgentComment{"comments": payload})
 }
 
 func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	session, ok := s.session(projectID, r.PathValue("id"))
+	sessionRow, comments, ok := s.sessionRow(projectID, r.PathValue("id"))
 	if !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
@@ -1075,12 +1354,14 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 		return
 	}
 
-	comments := make([]AgentComment, 0, len(session.Feedback))
-	for _, feedback := range session.Feedback {
+	// Only unresolved comments travel to the agent, exactly as before.
+	submitted := make([]AgentComment, 0, len(comments))
+	agentRows := make([]store.Comment, 0, len(comments))
+	for _, feedback := range wireComments(comments) {
 		if feedback.Resolved {
 			continue
 		}
-		comments = append(comments, AgentComment{
+		comment := AgentComment{
 			ID:         feedback.ID,
 			FilePath:   feedback.FilePath,
 			StartLine:  feedback.StartLine,
@@ -1089,71 +1370,123 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 			CreatedAt:  feedback.CreatedAt,
 			Resolved:   feedback.Resolved,
 			ResolvedAt: feedback.ResolvedAt,
+		}
+		submitted = append(submitted, comment)
+		agentRows = append(agentRows, store.Comment{
+			// The submitted snapshot rows are the review history; their ids
+			// are fresh so they never collide with the human rows they
+			// mirror (the wire payload keeps the original ids the agent
+			// resolves against).
+			ID:        newID(),
+			SessionID: sessionRow.ID,
+			BranchID:  sessionRow.BranchID,
+			ProjectID: projectID,
+			FilePath:  comment.FilePath,
+			StartLine: comment.StartLine,
+			EndLine:   comment.EndLine,
+			Body:      comment.Body,
+			Source:    store.CommentSourceAgent,
+			CreatedAt: comment.CreatedAt,
 		})
 	}
 
-	filePaths := make([]string, 0, len(session.Files))
-	for _, f := range session.Files {
+	filePaths := make([]string, 0, len(sessionFiles(sessionRow)))
+	for _, f := range sessionFiles(sessionRow) {
 		filePaths = append(filePaths, f.Path)
 	}
 
 	review := SubmittedReview{
-		SessionID:   session.ID,
-		Comments:    comments,
+		SessionID:   sessionRow.ID,
+		Comments:    submitted,
 		SubmittedAt: time.Now().UTC(),
 		RepoPath:    project.RepoPath,
 		Files:       filePaths,
-		Summary:     session.Summary,
+		Summary:     sessionRow.Summary,
 	}
 
-	s.store.PublishReviewEvent(ReviewEvent{
+	// One transaction: the agent comment rows plus the announcing event, or
+	// nothing. This replaces the reviews.json append.
+	diffHash, _ := s.currentDiffHash(r, projectID)
+	branch := gitdiff.Branch(r.Context(), project.RepoPath)
+	payload, err := json.Marshal(reviewEventPayload{
+		Review:   &review,
+		DiffHash: diffHash,
+		BaseRef:  s.baseRef,
+		Branch:   branch,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	seq, err := s.store.db.SubmitReview(store.ReviewSubmission{
+		SessionID: sessionRow.ID,
+		ProjectID: projectID,
+		EventType: "review_submitted",
+		Payload:   payload,
+		Comments:  agentRows,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.store.notify(ReviewEvent{
+		Seq:       seq,
 		Type:      "review_submitted",
 		ProjectID: projectID,
-		SessionID: session.ID,
+		SessionID: sessionRow.ID,
+		CreatedAt: review.SubmittedAt,
 		Review:    &review,
 	})
+
 	// Auxiliary sinks (e.g. GitHub PR comments) get the review too; the
-	// local store already holds it, so sink failures must not fail the
-	// reviewer's submit.
+	// store already holds it, so sink failures must not fail the submit.
 	for _, sink := range s.reviewSinks {
 		if err := sink.PublishReview(r.Context(), projectID, review); err != nil {
 			fmt.Fprintf(os.Stderr, "letsreview: review sink: %v\n", err)
 		}
 	}
-	// Persist the review into the project's on-disk history so it survives
-	// restarts (<repo>/.git/letsreview/reviews.json).
-	diffHash, _ := s.currentDiffHash(r, projectID)
-	record := ReviewRecord{
-		ID:           fmt.Sprintf("%s-%d", session.ID, review.SubmittedAt.Unix()),
-		SessionID:    session.ID,
-		SubmittedAt:  review.SubmittedAt,
-		DiffHash:     diffHash,
-		BaseRef:      s.baseRef,
-		Branch:       gitdiff.Branch(r.Context(), project.RepoPath),
-		CommentCount: len(comments),
-		Comments:     comments,
-	}
-	appendReviewRecord(project.RepoPath, record)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "submitted", "sessionId": session.ID, "commentCount": len(comments)})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "submitted", "sessionId": sessionRow.ID, "commentCount": len(submitted)})
+}
+
+// sessionFiles re-parses the stored diff into the session's files.
+func sessionFiles(row store.Session) []gitdiff.File {
+	return gitdiff.ParseUnified(row.Diff)
 }
 
 // projectListReviews returns the project's persisted review history, newest
-// first.
+// first, rebuilt from the project's review_submitted events.
 func (s *Server) projectListReviews(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.project(r.PathValue("projectID"))
-	if !ok {
+	projectID := r.PathValue("projectID")
+	if _, ok := s.project(projectID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("project not found"))
 		return
 	}
-	var list []ReviewRecord
-	if data, err := os.ReadFile(reviewsPath(project.RepoPath)); err == nil {
-		_ = json.Unmarshal(data, &list)
+	events, err := s.store.db.ListEvents(projectID, 0)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
-	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
-		list[i], list[j] = list[j], list[i]
-	}
-	if list == nil {
-		list = []ReviewRecord{}
+	list := []ReviewRecord{}
+	for i := len(events) - 1; i >= 0; i-- {
+		event := events[i]
+		if event.Type != "review_submitted" {
+			continue
+		}
+		var payload reviewEventPayload
+		if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.Review == nil {
+			continue
+		}
+		review := payload.Review
+		list = append(list, ReviewRecord{
+			ID:           fmt.Sprintf("%s-%d", review.SessionID, review.SubmittedAt.Unix()),
+			SessionID:    review.SessionID,
+			SubmittedAt:  review.SubmittedAt,
+			DiffHash:     payload.DiffHash,
+			BaseRef:      payload.BaseRef,
+			Branch:       payload.Branch,
+			CommentCount: len(review.Comments),
+			Comments:     review.Comments,
+		})
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -1164,7 +1497,7 @@ func (s *Server) projectAddExplanation(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) addExplanationFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	if _, ok := s.session(projectID, sessionID); !ok {
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
@@ -1193,19 +1526,39 @@ func (s *Server) addExplanationFor(w http.ResponseWriter, r *http.Request, proje
 		CreatedAt: time.Now().UTC(),
 	}
 
-	s.store.mu.Lock()
-	if project := s.store.Projects[projectID]; project != nil {
-		project.Explanations[sessionID] = append(project.Explanations[sessionID], explanation)
-		for i := range project.ExplanationReqs[sessionID] {
-			r := &project.ExplanationReqs[sessionID][i]
-			if r.FilePath == req.FilePath && r.StartLine == req.StartLine && r.EndLine == req.EndLine && !r.Resolved {
-				r.Resolved = true
+	if _, err := s.store.db.AddExplanation(store.Explanation{
+		ID:        explanation.ID,
+		SessionID: sessionID,
+		FilePath:  explanation.FilePath,
+		StartLine: explanation.StartLine,
+		EndLine:   explanation.EndLine,
+		Body:      explanation.Body,
+		CreatedAt: explanation.CreatedAt,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// An agent explanation answers the matching open request.
+	for _, reqRow := range mustListRequests(s.store.db, sessionID) {
+		if reqRow.FilePath == req.FilePath && reqRow.StartLine == req.StartLine && reqRow.EndLine == req.EndLine && !reqRow.Resolved {
+			if err := s.store.db.ResolveExplanationRequest(reqRow.ID); err != nil {
+				fmt.Fprintf(os.Stderr, "letsreview: resolve explanation request %s: %v\n", reqRow.ID, err)
 			}
 		}
 	}
-	s.store.mu.Unlock()
 
 	writeJSON(w, http.StatusCreated, explanation)
+}
+
+// mustListRequests lists a session's explanation requests, logging instead
+// of failing: the list is derived state.
+func mustListRequests(db *store.DB, sessionID string) []store.ExplanationRequest {
+	rows, err := db.ListExplanationRequests(sessionID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: list explanation requests: %v\n", err)
+		return nil
+	}
+	return rows
 }
 
 func (s *Server) projectListExplanations(w http.ResponseWriter, r *http.Request) {
@@ -1214,15 +1567,12 @@ func (s *Server) projectListExplanations(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) listExplanationsFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	if _, ok := s.session(projectID, sessionID); !ok {
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
 
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	project := s.store.Projects[projectID]
-	explanations := project.Explanations[sessionID]
+	explanations := s.store.GetExplanations(projectID, sessionID)
 	if explanations == nil {
 		explanations = []Explanation{}
 	}
@@ -1235,15 +1585,12 @@ func (s *Server) projectListExplanationRequests(w http.ResponseWriter, r *http.R
 
 func (s *Server) listExplanationRequestsFor(w http.ResponseWriter, r *http.Request, projectID string) {
 	sessionID := r.PathValue("id")
-	if _, ok := s.session(projectID, sessionID); !ok {
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
 		writeError(w, http.StatusNotFound, errors.New("session not found"))
 		return
 	}
 
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-	project := s.store.Projects[projectID]
-	requests := project.ExplanationReqs[sessionID]
+	requests := s.store.GetExplanationRequests(sessionID)
 	if requests == nil {
 		requests = []ExplanationRequest{}
 	}
@@ -1251,64 +1598,125 @@ func (s *Server) listExplanationRequestsFor(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) CreateSessionForProject(ctx context.Context, projectID string, req gitdiff.Request) (*Session, error) {
-	s.store.mu.RLock()
-	p, ok := s.store.Projects[projectID]
-	s.store.mu.RUnlock()
+	project, ok := s.project(projectID)
 	if !ok {
 		return nil, errors.New("project not found")
 	}
-	req.RepoPath = p.RepoPath
+	req.RepoPath = project.RepoPath
 
 	files, err := gitdiff.Load(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("load diff: %w", err)
 	}
+	raw, err := gitdiff.Raw(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("render diff: %w", err)
+	}
 
-	session := Session{
+	branch := s.upsertBranchRow(ctx, projectID, project.RepoPath)
+	row, err := s.store.db.CreateSession(store.Session{
 		ID:        newID(),
+		ProjectID: projectID,
+		BranchID:  branch.ID,
 		Title:     titleFor(req),
-		CreatedAt: time.Now().UTC(),
-		Request:   req,
-		Files:     files,
+		Mode:      string(req.Mode),
+		BaseRef:   req.BaseRef,
+		HeadRef:   req.HeadRef,
+		Diff:      raw,
 		Summary:   gitdiff.Summary(files),
 		Stats:     stats(files),
-		Meta:      map[string]string{"repo": p.Repo, "projectID": p.ID},
+		Meta:      map[string]string{"repo": project.Repo, "projectID": project.ID},
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create session: %w", err)
 	}
 
-	s.store.mu.Lock()
-	if proj := s.store.Projects[projectID]; proj != nil {
-		proj.Sessions[session.ID] = session
-	}
-	s.store.mu.Unlock()
-
+	session := wireSession(row, project.RepoPath)
+	session.Files = files
 	return &session, nil
 }
 
 func (s *Server) project(id string) (Project, bool) {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-
-	project, ok := s.store.Projects[id]
-	if !ok {
+	row, err := s.store.db.GetProject(id)
+	if err != nil {
 		return Project{}, false
 	}
-	return *project, true
+	return storeProject(row), true
+}
+
+// humanComments keeps only reviewer-written rows: agent-source snapshots
+// (submitted reviews, imported history) are review history, never live
+// feedback a human resolves.
+func humanComments(comments []store.Comment) []store.Comment {
+	human := make([]store.Comment, 0, len(comments))
+	for _, c := range comments {
+		if c.Source == store.CommentSourceHuman {
+			human = append(human, c)
+		}
+	}
+	return human
+}
+
+// sessionRow loads the stored session plus its human comments, verifying
+// the session belongs to projectID. Agent-source rows (submitted snapshots,
+// imported history) are review history, not live feedback.
+func (s *Server) sessionRow(projectID, id string) (store.Session, []store.Comment, bool) {
+	row, err := s.store.db.GetSession(id)
+	if err != nil || row.ProjectID != projectID {
+		return store.Session{}, nil, false
+	}
+	comments, err := s.store.db.ListComments(id)
+	if err != nil {
+		return store.Session{}, nil, false
+	}
+	return row, humanComments(comments), true
 }
 
 func (s *Server) session(projectID string, id string) (Session, bool) {
-	s.store.mu.RLock()
-	defer s.store.mu.RUnlock()
-
-	project, ok := s.store.Projects[projectID]
+	row, comments, ok := s.sessionRow(projectID, id)
 	if !ok {
 		return Session{}, false
 	}
-	session, ok := project.Sessions[id]
+	project, ok := s.project(projectID)
 	if !ok {
 		return Session{}, false
 	}
-	session.Feedback = project.Feedback[id]
+	session := wireSession(row, project.RepoPath)
+	session.Feedback = wireComments(comments)
 	return session, true
+}
+
+// upsertBranchRow registers the repo's current branch row, best-effort: a
+// git or store failure returns the zero Branch (callers that strictly need
+// the row — session/run inserts — surface the FK error then).
+func (s *Server) upsertBranchRow(ctx context.Context, projectID, repoPath string) store.Branch {
+	name := gitdiff.Branch(ctx, repoPath)
+	if name == "" {
+		name = "HEAD"
+	}
+	branch, err := s.store.db.UpsertBranch(projectID, name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: upsert branch %s of %s: %v\n", name, repoPath, err)
+		return store.Branch{}
+	}
+	return branch
+}
+
+// refreshBranchOnDiffChange re-registers the repo's branch row when the
+// reviewed diff changed, so a branch switch is picked up by the UI's polling
+// without a restart.
+func (s *Server) refreshBranchOnDiffChange(ctx context.Context, projectID, repoPath, diffHash string) {
+	if diffHash == "" {
+		return
+	}
+	s.branchMu.Lock()
+	changed := s.branchSeen[projectID] != diffHash
+	s.branchSeen[projectID] = diffHash
+	s.branchMu.Unlock()
+	if changed {
+		s.upsertBranchRow(ctx, projectID, repoPath)
+	}
 }
 
 func stats(files []gitdiff.File) map[string]int {
@@ -1341,15 +1749,11 @@ func NewProject(repoPath string) (Project, error) {
 	}
 	now := time.Now().UTC()
 	return Project{
-		ID:              projectID(absRepo),
-		RepoPath:        absRepo,
-		Repo:            filepath.Base(absRepo),
-		CreatedAt:       now,
-		LastPing:        now,
-		Sessions:        map[string]Session{},
-		Feedback:        map[string][]Feedback{},
-		Explanations:    map[string][]Explanation{},
-		ExplanationReqs: map[string][]ExplanationRequest{},
+		ID:        projectID(absRepo),
+		RepoPath:  absRepo,
+		Repo:      filepath.Base(absRepo),
+		CreatedAt: now,
+		LastPing:  now,
 	}, nil
 }
 

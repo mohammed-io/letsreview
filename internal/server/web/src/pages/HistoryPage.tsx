@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useProjectID, keys } from "../lib/query";
 import { Chip } from "../ui/kit";
 import { IconClock, IconSpinner } from "../ui/icons";
-import { RichText } from "./layer/DiffRow";
+import { RichText } from "./layer/blocks";
 
 interface HistoryComment {
   id: string;

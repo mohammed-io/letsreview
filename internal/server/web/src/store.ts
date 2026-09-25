@@ -9,6 +9,8 @@ export interface UiState {
   summariesRailOpen: boolean; // right summaries/comments rail on layer + files views
   layerView: "files" | "diagrams";
   viewedFiles: Record<string, boolean>;
+  /** Collapsed file cards, so the keyboard (h/l) can collapse/expand them. */
+  collapsedFiles: Record<string, boolean>;
 }
 
 let state: UiState = {
@@ -19,6 +21,7 @@ let state: UiState = {
   summariesRailOpen: true,
   layerView: "files",
   viewedFiles: {},
+  collapsedFiles: {},
 };
 
 const listeners = new Set<() => void>();
@@ -36,6 +39,15 @@ export function toggleViewed(path: string) {
   state = {
     ...state,
     viewedFiles: { ...state.viewedFiles, [path]: !state.viewedFiles[path] },
+  };
+  emit();
+}
+
+export function setFileCollapsed(path: string, collapsed: boolean) {
+  if (!!state.collapsedFiles[path] === collapsed) return;
+  state = {
+    ...state,
+    collapsedFiles: { ...state.collapsedFiles, [path]: collapsed },
   };
   emit();
 }

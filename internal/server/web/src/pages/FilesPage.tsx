@@ -3,7 +3,18 @@ import { useStack } from "../lib/api";
 import { allChangedFiles, useStackFiles } from "../lib/layer-api";
 import { useRoute } from "../router";
 import { openComposer } from "../lib/feedback";
+import { setFileCollapsed } from "../store";
 import { bigDiffFiles } from "../components/canvas/bigdiff";
+import { scrollToCanvasLine } from "../components/canvas/DiffCanvas";
+import {
+  clearSelection,
+  getSelection,
+  rowAt,
+  rowIndexOf,
+  setCanvasFileOrder,
+  setSelection,
+  step,
+} from "../components/canvas/selection";
 import { FileCard } from "./layer/DiffViewer";
 import SummariesRail from "./layer/SummariesRail";
 
@@ -89,91 +100,79 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
     };
   }, [target]);
 
-  // Vim-style keyboard navigation over diff rows: j/k or arrows move the
-  // cursor, shift+move selects a range, c/Enter comments the cursor (or the
-  // selection), h/l jump to the previous/next file, Escape clears selection.
-  // Canvas rows mount only inside the painted window, so the cursor and
-  // selection are tracked by element identity and re-resolved against the
-  // mounted rows on every key — indices would drift as the window slides.
-  const cursorRow = useRef<HTMLElement | null>(null);
-  const anchorRow = useRef<HTMLElement | null>(null);
+  // Publish the card display order so keyboard navigation (selection store)
+  // walks the files top to bottom; unmounted cards are skipped by the
+  // registry, matching the old DOM-only behavior.
+  const filePaths = useMemo(() => files.map((f) => f.path), [files]);
+  useEffect(() => {
+    setCanvasFileOrder(filePaths);
+  }, [filePaths]);
+
+  // Vim-style keyboard navigation over the canvas rows: j/k or arrows move
+  // the cursor (skipping collapsed bars, crossing files in display order),
+  // shift+move extends a range the canvases tint across their whole row
+  // model — including rows outside the painted window —, c/Enter comments
+  // the cursor (or the selection), h/l collapse/expand the cursor's file,
+  // Escape clears the range. Cursor + anchor live in the selection store;
+  // the canvases paint the tints and scroll target rows via the jump
+  // registry.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const main = document.querySelector("main");
-      if (!main) return;
-      const rows = [...main.querySelectorAll<HTMLElement>("[data-kbd-line]")];
-      if (rows.length === 0) return;
-      const idxOf = (el: HTMLElement | null) => (el ? rows.indexOf(el) : -1);
-
-      const prev = Math.max(0, idxOf(cursorRow.current));
-      let idx = prev;
+      const sel = getSelection();
       switch (e.key) {
         case "j":
         case "ArrowDown":
-          idx = Math.min(prev + 1, rows.length - 1);
-          break;
         case "k":
-        case "ArrowUp":
-          idx = Math.max(prev - 1, 0);
-          break;
-        case "h": {
-          const f = rows[prev].getAttribute("data-kbd-file");
-          while (idx > 0 && rows[idx].getAttribute("data-kbd-file") === f) idx--;
-          break;
+        case "ArrowUp": {
+          const dir = e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
+          const next = step(sel.cursor, dir);
+          if (!next) return;
+          e.preventDefault();
+          // Shift extends from the previous cursor; plain moves collapse
+          // the range onto the new cursor.
+          const anchor = e.shiftKey
+            ? sel.anchor ?? sel.cursor ?? step(next, (-dir as 1 | -1)) ?? next
+            : next;
+          setSelection(next, anchor);
+          scrollToCanvasLine(next.file, next.line, "nearest");
+          return;
         }
+        case "h":
         case "l": {
-          const f = rows[prev].getAttribute("data-kbd-file");
-          while (idx < rows.length - 1 && rows[idx].getAttribute("data-kbd-file") === f) idx++;
-          break;
+          if (!sel.cursor) return;
+          e.preventDefault();
+          setFileCollapsed(sel.cursor.file, e.key === "h");
+          return;
         }
         case "c":
         case "Enter": {
-          const el = rows[prev];
-          const kind = el.getAttribute("data-kbd-kind");
-          if (kind !== "add" && kind !== "del") return;
-          const file = el.getAttribute("data-kbd-file") ?? "";
-          const line = Number(el.getAttribute("data-kbd-line")) || 0;
-          let endLine = line;
-          const a = idxOf(anchorRow.current);
-          if (a >= 0 && a !== prev) {
-            const lo = Math.min(a, prev);
-            const hi = Math.max(a, prev);
-            if (
-              rows[lo].getAttribute("data-kbd-file") === file &&
-              rows[hi].getAttribute("data-kbd-file") === file
-            ) {
-              endLine = Number(rows[hi].getAttribute("data-kbd-line")) || line;
+          const cur = sel.cursor;
+          const row = cur ? rowAt(cur) : null;
+          if (!cur || !row || (row.kind !== "add" && row.kind !== "del")) return;
+          const kind = row.kind;
+          let endLine = cur.line;
+          const a = sel.anchor;
+          if (a && a.file === cur.file) {
+            // Far end of the selection (same file): comment the whole range.
+            const ai = rowIndexOf(cur.file, a);
+            const ci = rowIndexOf(cur.file, cur);
+            if (ai >= 0 && ci >= 0 && ai !== ci) {
+              endLine = (ai > ci ? a : cur).line;
             }
           }
-          openComposer(file, line, false, kind, Math.max(line, endLine));
+          openComposer(cur.file, cur.line, false, kind, Math.max(cur.line, endLine));
           e.preventDefault();
           return;
         }
         case "Escape":
-          anchorRow.current = null;
-          rows.forEach((el) => el.classList.remove("kbd-range"));
+          clearSelection();
           return;
         default:
           return;
       }
-      e.preventDefault();
-      cursorRow.current = rows[idx] ?? null;
-      if (e.shiftKey) {
-        if (!anchorRow.current) anchorRow.current = rows[prev] ?? null;
-      } else {
-        anchorRow.current = cursorRow.current;
-      }
-      const a = idxOf(anchorRow.current);
-      const lo = Math.min(a < 0 ? idx : a, idx);
-      const hi = Math.max(a < 0 ? idx : a, idx);
-      rows.forEach((el, i) => {
-        el.classList.toggle("kbd-cursor", i === idx);
-        el.classList.toggle("kbd-range", i >= lo && i <= hi && i !== idx);
-      });
-      rows[idx]?.scrollIntoView({ block: "nearest" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

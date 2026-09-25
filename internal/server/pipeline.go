@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 // debugPipeline enables per-request branch tracing on the pipeline snapshot
@@ -29,18 +32,33 @@ func WithPipelineOptions(opts layergen.Options) Option {
 	return func(s *Server) { s.pipelineGenOpts = opts }
 }
 
+// pipelinePassTitles re-attaches the human pass titles when a finished run
+// is served from pipeline_runs rows (the store persists pass records
+// without them). Mirrors layergen's display names.
+var pipelinePassTitles = map[layergen.PassName]string{
+	layergen.PassLayers:   "Layering",
+	layergen.PassDescribe: "Summaries & diagrams",
+	layergen.PassSecurity: "Security analysis",
+	layergen.PassReview:   "Code review",
+}
+
 // StartPipeline creates the project's pipeline and runs it in the background.
 // A second call while a run is in flight is a no-op returning the live pipe.
 // An empty review scope (no differences, whitespace-trimmed) starts nothing
 // and returns ErrEmptyDiff: callers skip the pipeline instead of failing it.
+//
+// Every start (and the empty-scope skip) also records a pipeline_runs row —
+// this adapter is the only writer; internal/layergen never touches the
+// store. The row carries the current harness process pid and the diff hash
+// the run reviews.
 func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layergen.Options) (*layergen.Pipeline, error) {
 	s.pipelineMu.Lock()
 	if pipe, ok := s.pipelines[projectID]; ok && pipe.Running() {
 		s.pipelineMu.Unlock()
 		return pipe, nil
 	}
-	project, ok := s.project(projectID)
 	s.pipelineMu.Unlock()
+	project, ok := s.project(projectID)
 	if !ok {
 		return nil, errors.New("project not found")
 	}
@@ -53,9 +71,13 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	if opts.OutDir == "" {
 		opts.OutDir = defaultPipelineDir(project.RepoPath)
 	}
-	if empty, err := opts.EmptyScope(ctx); err != nil {
+	empty, err := opts.EmptyScope(ctx)
+	if err != nil {
 		return nil, err
-	} else if empty {
+	}
+	branch := s.upsertBranchRow(ctx, projectID, project.RepoPath)
+	if empty {
+		s.recordSkippedRun(projectID, branch, opts)
 		return nil, layergen.ErrEmptyDiff
 	}
 	// Publish the artifact paths up front (files appear as passes finish) so
@@ -70,12 +92,39 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	art.FindingsPath = filepath.Join(opts.OutDir, "findings-output.json")
 	s.pipelineArtifacts[projectID] = art
 	s.pipelineMu.Unlock()
+
+	now := time.Now().UTC()
+	diffHash := diffHashFor(ctx, opts)
+	rowID, err := s.store.db.CreatePipelineRun(store.PipelineRun{
+		RunID:     newID(),
+		ProjectID: projectID,
+		BranchID:  branch.ID,
+		State:     store.RunRunning,
+		PID:       os.Getpid(),
+		DiffHash:  diffHash,
+		BaseRef:   opts.BaseRef,
+		CreatedAt: now,
+		StartedAt: &now,
+	})
+	if err != nil {
+		// Persistence never breaks a running review pipeline; the run still
+		// has its state.json snapshot on disk.
+		fmt.Fprintf(os.Stderr, "letsreview: record pipeline run for %s: %v\n", projectID, err)
+		rowID = 0
+	}
+
 	prevOnPass := opts.OnPass
 	var pipe *layergen.Pipeline
 	opts.OnPass = func(ps layergen.PassState) {
 		// Only the CURRENT pipeline may refresh UI state: a retired run
 		// finishing late must never replace what a newer run published.
 		s.pipelinePassDone(projectID, pipe)
+		s.recordPipelinePasses(rowID, pipe)
+		if ps.Error != "" && rowID != 0 {
+			if err := s.store.db.AppendPipelineOutput(rowID, ps.Error); err != nil {
+				fmt.Fprintf(os.Stderr, "letsreview: append pipeline output: %v\n", err)
+			}
+		}
 		if prevOnPass != nil {
 			prevOnPass(ps)
 		}
@@ -87,8 +136,105 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	go func() {
 		outcome, err := pipe.Run(ctx)
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
+		s.finishPipelineRun(rowID, err)
 	}()
 	return pipe, nil
+}
+
+// diffHashFor fingerprints the diff a pipeline is about to review, the same
+// way the pipeline's own snapshot identity will.
+func diffHashFor(ctx context.Context, opts layergen.Options) string {
+	if opts.DiffFile != "" {
+		raw, err := os.ReadFile(opts.DiffFile)
+		if err != nil {
+			return ""
+		}
+		return layergen.HashDiff(string(raw))
+	}
+	req := gitdiff.Request{RepoPath: opts.RepoPath, BaseRef: opts.BaseRef}
+	if opts.BaseRef != "" {
+		req.Mode = gitdiff.ModeRefs
+	} else {
+		req.Mode = gitdiff.ModeWorking
+	}
+	raw, err := gitdiff.Raw(ctx, req)
+	if err != nil {
+		return ""
+	}
+	return layergen.HashDiff(raw)
+}
+
+// recordPipelinePasses mirrors the pipeline's current pass states into the
+// run row after every pass completion.
+func (s *Server) recordPipelinePasses(rowID int64, pipe *layergen.Pipeline) {
+	if rowID == 0 || pipe == nil {
+		return
+	}
+	passes := pipe.Snapshot().Passes
+	rows := make([]store.PassState, len(passes))
+	for i, p := range passes {
+		rows[i] = storePassState(p)
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return
+	}
+	if err := s.store.db.SetPipelinePasses(rowID, raw); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: record pipeline passes: %v\n", err)
+	}
+}
+
+// storePassState converts the layergen pass record into the store's shape
+// (identical JSON minus the display title).
+func storePassState(p layergen.PassState) store.PassState {
+	return store.PassState{
+		Name:       string(p.Name),
+		Status:     string(p.Status),
+		Harness:    p.Harness,
+		Model:      p.Model,
+		Attempt:    p.Attempt,
+		StartedAt:  p.StartedAt,
+		FinishedAt: p.FinishedAt,
+		DurationMs: p.DurationMs,
+		Error:      p.Error,
+	}
+}
+
+// finishPipelineRun moves the run row to its terminal state: errored with
+// the (secret-redacted) failure message on pass failure, successful after a
+// clean merge. Retried completions on an already-terminal row are ignored —
+// the row records the first run's outcome.
+func (s *Server) finishPipelineRun(rowID int64, runErr error) {
+	if rowID == 0 {
+		return
+	}
+	var err error
+	if runErr != nil {
+		err = s.store.db.UpdatePipelineRunState(rowID, store.RunErrored, store.WithErrorMessage(runErr.Error()))
+	} else {
+		err = s.store.db.UpdatePipelineRunState(rowID, store.RunSuccessful)
+	}
+	if err != nil && !errors.Is(err, store.ErrInvalidTransition) {
+		fmt.Fprintf(os.Stderr, "letsreview: finish pipeline run %d: %v\n", rowID, err)
+	}
+}
+
+// recordSkippedRun persists an empty-diff skip as a ready pipeline_runs
+// row: the run finished without launching any AI pass.
+func (s *Server) recordSkippedRun(projectID string, branch store.Branch, opts layergen.Options) {
+	if branch.ID == 0 {
+		return
+	}
+	if _, err := s.store.db.CreatePipelineRun(store.PipelineRun{
+		RunID:     newID(),
+		ProjectID: projectID,
+		BranchID:  branch.ID,
+		State:     store.RunReady,
+		BaseRef:   opts.BaseRef,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: record skipped run for %s: %v\n", projectID, err)
+	}
 }
 
 // pipelinePassDone refreshes one project's stack cache so the UI picks up a
@@ -199,6 +345,76 @@ func fileExists(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
+// layerPassState converts a stored pass record back into the wire shape,
+// re-attaching the display title the store does not persist.
+func layerPassState(p store.PassState) layergen.PassState {
+	title := pipelinePassTitles[layergen.PassName(p.Name)]
+	if title == "" {
+		title = p.Name
+	}
+	return layergen.PassState{
+		Name:       layergen.PassName(p.Name),
+		Title:      title,
+		Status:     layergen.PassStatus(p.Status),
+		Harness:    p.Harness,
+		Model:      p.Model,
+		Attempt:    p.Attempt,
+		StartedAt:  p.StartedAt,
+		FinishedAt: p.FinishedAt,
+		DurationMs: p.DurationMs,
+		Error:      p.Error,
+	}
+}
+
+// runRowStatus converts the newest pipeline_runs row into a UI snapshot.
+// The recorded passes overlay the pending four-pass shape so partial rows
+// (passes are recorded as they finish) still render every pass. A ready row
+// (empty-diff skip) reports false: nothing was generated, and the honest
+// answer is the persisted state or the idle shape.
+func runRowStatus(tmpl layergen.Options, run store.PipelineRun) (layergen.PipelineStatus, bool) {
+	var overall layergen.PassStatus
+	switch run.State {
+	case store.RunRunning:
+		overall = layergen.PassRunning
+	case store.RunSuccessful:
+		overall = layergen.PassDone
+	case store.RunErrored:
+		overall = layergen.PassFailed
+	default: // ready: finished without an AI run
+		return layergen.PipelineStatus{}, false
+	}
+
+	snap := layergen.NewPipeline(tmpl).Snapshot()
+	var recorded []store.PassState
+	if err := json.Unmarshal(run.Passes, &recorded); err != nil {
+		recorded = nil
+	}
+	byName := make(map[string]store.PassState, len(recorded))
+	for _, p := range recorded {
+		byName[p.Name] = p
+	}
+	for i := range snap.Passes {
+		if rec, ok := byName[string(snap.Passes[i].Name)]; ok {
+			snap.Passes[i] = layerPassState(rec)
+		}
+	}
+	updatedAt := run.CreatedAt
+	if run.StartedAt != nil {
+		updatedAt = *run.StartedAt
+	}
+	if run.ErroredAt != nil {
+		updatedAt = *run.ErroredAt
+	}
+	if run.SuccessAt != nil {
+		updatedAt = *run.SuccessAt
+	}
+	snap.Overall = overall
+	snap.UpdatedAt = updatedAt
+	snap.DiffHash = run.DiffHash
+	snap.RunID = run.RunID
+	return snap, true
+}
+
 func (s *Server) pipelineSnapshot(projectID string) layergen.PipelineStatus {
 	s.pipelineMu.Lock()
 	pipe, ok := s.pipelines[projectID]
@@ -211,8 +427,21 @@ func (s *Server) pipelineSnapshot(projectID string) layergen.PipelineStatus {
 		}
 		return snap
 	}
-	// No live run: the persisted state machine (if this repo ever ran one)
-	// is the honest answer — it survives restarts and joining processes.
+	// No live run: the newest recorded run row is the honest answer — it
+	// survives restarts and joining processes.
+	if runs, err := s.store.db.ListRuns(projectID, 1); err != nil {
+		if debugPipeline {
+			fmt.Fprintf(os.Stderr, "[pipeline-debug] run rows read failed project=%s err=%v\n", projectID, err)
+		}
+	} else if len(runs) > 0 {
+		if snap, ok := runRowStatus(tmpl, runs[0]); ok {
+			if debugPipeline {
+				fmt.Fprintf(os.Stderr, "[pipeline-debug] run row project=%s overall=%s diffHash=%q\n", projectID, snap.Overall, snap.DiffHash)
+			}
+			return snap
+		}
+	}
+	// Else the persisted state machine (if this repo ever ran one).
 	if project, ok := s.project(projectID); ok {
 		state, err := layergen.LoadPersistedState(layergen.DefaultStatePath(project.RepoPath))
 		if err == nil {

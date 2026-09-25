@@ -225,16 +225,21 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			baseRef, _ := cmd.Flags().GetString("base")
 			generate, _ := cmd.Flags().GetBool("generate-layers")
 			clearCache, _ := cmd.Flags().GetBool("clear-cache")
+			dbPath := flagString(cmd, "db")
+			if dbPath == "" {
+				dbPath = cfg.DB.Path
+			}
 			gen, err := pipelineOptions(cmd, &cfg)
 			if err != nil {
 				return err
 			}
-			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, gen)
+			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, dbPath, gen)
 		},
 	}
 	rootCmd.Version = versionString()
 
 	rootCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
+	rootCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
 	rootCmd.Flags().Bool("open", false, "open browser automatically (opt-in; default is silent)")
 	rootCmd.Flags().String("layers-json", "", "layer grouping JSON (layers-output.json) — groups the diff into capability layers")
 	rootCmd.Flags().String("findings-json", "", "findings JSON (findings-output.json) — findings, diagrams and blast radius")
@@ -469,7 +474,7 @@ func checkGitRepo(dir string) error {
 	return nil
 }
 
-func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, genOpts layergen.Options) error {
+func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, dbPath string, genOpts layergen.Options) error {
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve repo path: %w", err)
@@ -520,11 +525,15 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		opts = append(opts, server.WithBaseRef(baseRef))
 	}
 	opts = append(opts, server.WithPipelineOptions(genOpts))
+	// The server owns the SQLite database: flag > config [db].path, else the
+	// store's own tiers (LETSREVIEW_DB, then ~/.letsreview/letsreview.db).
+	opts = append(opts, server.WithDBPath(dbPath))
 	app, err := server.New(absRepo, opts...)
 	if err != nil {
 		listener.Close()
 		return fmt.Errorf("start letsreview: %w", err)
 	}
+	defer app.Close()
 
 	// Plain `letsreview <repo>` (no JSON flags) triggers background
 	// generation of all four passes; the UI shows per-pass generating

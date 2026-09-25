@@ -114,6 +114,11 @@ Available flags:
 -addr string
     Address to listen on. Default: 127.0.0.1:55492
 
+-db string
+    SQLite database file for the review store. Precedence: --db, then the
+    config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db.
+    ":memory:" opens an ephemeral in-memory database.
+
 -open
     Open the browser automatically. Opt-in; the default is silent
     (the URL is printed to stdout).
@@ -447,7 +452,7 @@ Key reference:
 | Key | Applies to | Meaning |
 | --- | --- | --- |
 | `server.addr` | `letsreview <repo>`, `mcp`, `findings`, `comments` | Listen/connect address. Empty keeps `127.0.0.1:55492`. A `--addr` flag wins. |
-| `db.path` | review store | SQLite file; `~` expands, `:memory:` gives an ephemeral database. Parsed and precedence-resolved today; it takes effect when the persistent store lands. An empty value keeps the current default (`LETSREVIEW_DB` env, then `~/.letsreview/letsreview.db`). |
+| `db.path` | review store | SQLite file; `~` expands, `:memory:` gives an ephemeral database. The server opens it at startup — `--db` outranks this key; an empty value defers to `LETSREVIEW_DB`, then `~/.letsreview/letsreview.db`. |
 | `harness.name` / `harness.model` | all four pipeline passes | Shared harness + model default. Harness must be one the pipeline can sandbox (`agy`, `codex`, `opencode`); anything else fails closed at launch, exactly like an unsupported flag value. |
 | `harness.reasoning` | all four passes | Reasoning effort; empty means the harness default. Validated per harness like `--reasoning`. |
 | `harness.timeout` | all four passes | Per-pass bound as a Go duration (`"30m"`). Invalid durations are rejected. |
@@ -504,8 +509,8 @@ while the change stack loads.
   (dead CLI processes disappear from the list on their own).
 - MCP-owned projects are pinned and never expire (no CLI process backs them).
 - `DELETE /api/projects/{projectID}` closes a project from the UI: its
-  in-memory sessions/comments are dropped and the owning CLI process exits on
-  its next heartbeat. On-disk review history in the repo is untouched.
+  sessions and comments are deleted from the store and the owning CLI process
+  exits on its next heartbeat 404.
 
 ## Live Mode
 
@@ -550,7 +555,7 @@ Behavior:
 
 ## Review Delivery Adapters
 
-Submitted reviews always land in the server's in-memory session store — the
+Submitted reviews always land in the server's SQLite store — the
 local adapter that `letsreview comments` and the MCP agent read. Additional
 delivery targets plug in through the `ReviewSink` interface
 (`internal/server/review_sink.go`): `GitHubReviewSink` is the reserved seam
@@ -640,8 +645,9 @@ without usable git storage skip it). Inside git storage the file is
 invisible to git status, so it can never join the repo's own diff.
 
 - the state survives server restarts: with no live run, the pipeline endpoint
-  serves the persisted state — per-pass statuses, harness/model, timings, and
-  the diff hash it was generated from
+  serves the newest recorded pipeline run row (per-pass statuses,
+  harness/model, timings, diff hash); repos with no recorded runs fall back
+  to the persisted state machine —
 - stale detection: when the recorded diff hash differs from the live diff,
   `GET` sets `stale: true` and the UI labels served artifacts as "from a
   previous run" (generation card note plus per-page banners with a
@@ -733,7 +739,7 @@ Session diffs are snapshots. If files change later, create a new session.
 ## Diff Rendering
 
 Diffs render on a virtualized `<canvas>` — one per file card — inside the
-files view and layer files view.
+files view and layer files view. There is no DOM row renderer anymore.
 
 - only the rows intersecting the visible window are painted; a spacer div
   sized `rows × 22px` keeps the native scrollbar, so even a 50k-line file
@@ -743,13 +749,22 @@ files view and layer files view.
   scroll horizontally within the canvas
 - unchanged runs longer than 8 lines collapse behind an "N unmodified
   lines" bar; there is no per-file row cap
-- clicks and keyboard interactions live in a DOM overlay above the canvas:
-  transparent per-row hit targets carry the `data-kbd-*` attributes, and
-  comments, findings and the comment composer are pinned under their anchor
-  rows
-- rows paint as plain monospace text (terminal-style); the gpu-lexer
-  syntax highlighting of the previous DOM renderer is not applied to canvas
-  rows yet
+- syntax highlighting paints gpu-lexer token colors onto the canvas. The
+  whole old/new file text is rebuilt from the diff and parsed with
+  `gpu-lexer` (WebGPU, in-browser — no code leaves the machine) while the
+  rows already paint in plain monospace; the colored runs swap in when the
+  parse resolves. Added lines highlight from new-file text, deleted lines
+  from old-file text. Every span slice is verified against its row text —
+  any mismatch falls back to the regex tokenizer, which is also the path
+  when WebGPU is unavailable
+- clicks and interactions live in a DOM overlay above the canvas:
+  transparent per-row hit targets carry the `data-kbd-*` attributes (click
+  flows), and comments, findings and the comment composer are pinned under
+  their anchor rows
+- the keyboard cursor and `Shift` selection are stored in row-model state
+  and painted onto the canvas, so a range keeps its tint on every row —
+  including rows scrolled out of the painted window or inside other files
+  between anchor and cursor
 - a dev-only fixture renders a synthetic 50k-line diff without a server:
   add `?bigdiff` (or `?bigdiff=<rows>`) to the hash of the files view, e.g.
   `#/project/<projectID>/files?bigdiff`
@@ -763,9 +778,6 @@ files view and layer files view.
   heuristic-only and AI-only matches carry a `maybeIgnored` flag (exact
   repo-rule matches do not). Uncovered diff files also merge into the layering data's own "Additional
   changes" layer instead of creating a same-titled duplicate
-- syntax highlighting was powered by `gpu-lexer` (npm) in the previous DOM
-  row renderer (`DiffRow.tsx`, kept until the follow-up cleanup ticket);
-  canvas rows are plain text and skip GPU parsing entirely
 - highlighting is approximate token coloring; it is not language-server
   semantic highlighting
 - a minimap on the right edge of the layer page tracks position and marks
@@ -790,9 +802,10 @@ Hash routes carry the project ID so a review URL is shareable:
 There is no default project. Project-less review URLs (`#/overview`,
 `#/layers/1`) exist only in static demo preview without a server; with a
 server they redirect to `#/projects`. The projects list is also where a
-project can be closed (deregistered) — its in-memory review state is dropped
-and the owning CLI process exits on its next heartbeat. If the project behind
-an open tab is closed or expires, the UI bounces to `#/projects`.
+project can be closed (deregistered) — its sessions and comments are deleted
+from the store and the owning CLI process exits on its next heartbeat. If the
+project behind an open tab is closed or expires, the UI bounces to
+`#/projects`.
 
 ## Keyboard Navigation
 
@@ -803,12 +816,16 @@ an open tab is closed or expires, the UI bounces to `#/projects`.
 
 In the files view, vim-style movement over diff rows:
 
-- `j` / `k` or `↓` / `↑` — move the cursor down / up one diff row
-- `Shift` + a movement — extend a selection range from the anchor row
+- `j` / `k` or `↓` / `↑` — move the cursor down / up one diff row (collapsed
+  bars are skipped; the cursor crosses file boundaries in display order)
+- `Shift` + a movement — extend a selection range from the anchor row; every
+  row in the range is tinted, including rows outside the painted window or
+  in other files between anchor and cursor (the selection lives in row-model
+  state, so scrolling never drops a tint)
 - `c` or `Enter` — open the comment composer on the cursor row (or the whole
   selected range, when one is selected)
-- `h` / `l` — jump to the first row of the previous / next file
-- `Escape` — clear the selection
+- `h` / `l` — collapse / expand the file card the cursor is on
+- `Escape` — clear the selection (the cursor stays)
 
 ## Selecting Lines
 
@@ -962,7 +979,7 @@ Event types:
 - `explanation_submitted` — agent submitted explanation for code lines
 - `review_submitted` — reviewer submitted comments
 
-Events are stored in memory per session. Agent reads them via `get_pending_events` (non-blocking poll).
+Events are stored in the `events` table (one replay-safe log per project). Agent reads them via `get_pending_events` (non-blocking poll). Earliest-first per session; seq numbers are global and survive restarts.
 
 ## MCP Tools
 
@@ -1158,7 +1175,7 @@ Project registry and health:
 GET    /api/health                                  ({"status":"ok"} — no project fields)
 GET    /api/projects                                (list registered projects, oldest first)
 POST   /api/projects                                (register/join with {"repoPath"})
-DELETE /api/projects/{projectID}                    (close: drop in-memory review state)
+DELETE /api/projects/{projectID}                    (close: delete the project and its review state)
 POST   /api/projects/{projectID}/heartbeat          (called by CLI processes every 10s)
 ```
 
@@ -1198,21 +1215,57 @@ Git diff context defaults to 3 lines.
 
 ## State And Persistence
 
-Server state is in memory:
+Review state lives in a local SQLite database (via `internal/store`) — the
+source of truth for the server:
 
-- projects
-- sessions
-- comments (with resolved status)
-- review events (explanation_requested, explanation_submitted, review_submitted)
-- explanations
-- explanation requests
-- change-stack build cache (keyed by git revision, invalidated on change)
+- projects (with `active` / `pinned` / `stale` lifecycle state)
+- branches (one row per repo branch the server saw; refreshed when the
+  reviewed diff changes)
+- sessions (including the raw unified diff each was created against)
+- comments (human feedback and submitted agent snapshots, with resolved
+  status)
+- review events (explanation_requested, explanation_submitted,
+  review_submitted) — the replay source after a restart
+- explanations, explanation requests
+- pipeline runs (state, pid, per-pass records, harness error output)
+- summaries and diagrams imported or recorded per pipeline run
 
 Browser state (viewed files, UI selections, composer drafts) is in memory per
 tab; refreshing the page resets it. The hash route (project + layer + file)
 is the shareable part of the URL.
 
-Restarting server loses in-memory state.
+### Database location
+
+The server resolves the database file in this order:
+
+1. `--db` flag: `letsreview ~/repo --db /path/to/review.db`
+2. config `[db].path` (`~` expands; `:memory:` gives an ephemeral database)
+3. `LETSREVIEW_DB` environment variable
+4. default: `~/.letsreview/letsreview.db`
+
+The directory is created with `0700` and the file kept `0600`. The schema is
+created by versioned migrations (`internal/store/migrations`); re-opening an
+already-migrated database applies nothing.
+
+### Restart behavior
+
+Stopping the server and starting it again on the same database restores
+projects, sessions, comments (with resolved state), explanations, the review
+event log, and the review history served by `GET .../reviews`. Projects whose
+CLI process stopped heartbeating are marked `stale` in the database and stay
+out of the live project list; a late heartbeat revives them. Pipeline
+results are served from the newest recorded run row, so the UI keeps
+reporting the last run's state after a restart (flagged stale when the
+diff moved on).
+
+### Legacy import (one-time, best-effort)
+
+On the first open of an empty database, the server imports pre-SQLite
+history if present: `<repo>/.git/letsreview/reviews.json` (submitted reviews
+→ sessions + agent comments) and the pipeline's `findings-output.json`
+(summaries + diagrams, anchored to a synthetic finished run). The import is
+guarded per project (`meta` table) and never fails the server start; errors
+are logged only.
 
 ## Static Assets
 
@@ -1293,7 +1346,9 @@ Check current mode:
 
 ### Comments missing after restart
 
-Expected for now. Server state is in memory.
+Check you restarted against the same database — `--db`, config `[db].path`,
+and `LETSREVIEW_DB` must all point at the same file. A `:memory:` database
+intentionally keeps nothing beyond the running process.
 
 ### MCP cannot connect
 

@@ -3,7 +3,7 @@ import { useRoute, navigate } from "../router";
 import { routeToHash } from "../types";
 import { Chip } from "../ui/kit";
 import { IconComment, IconSpinner } from "../ui/icons";
-import { RichText } from "./layer/DiffRow";
+import { RichText } from "./layer/blocks";
 
 // All of the reviewer's comments for this session, plus the submit action
 // (submit hands unresolved comments to the review agent).

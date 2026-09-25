@@ -225,16 +225,21 @@ func (s *Server) projectApplySuggestion(w http.ResponseWriter, r *http.Request) 
 
 // currentDiffHash returns the hash of the live review diff, reusing the
 // stack cache so pollers never render the diff twice. Fails (ok=false) when
-// the diff cannot be rendered at all (e.g. a clean working tree).
+// the diff cannot be rendered at all (e.g. a clean working tree). A changed
+// hash also refreshes the project's branch row, so a branch switch is
+// picked up by the UI's polling without a restart.
 func (s *Server) currentDiffHash(r *http.Request, projectID string) (string, bool) {
 	if _, _, err := s.stackFor(r, projectID); err != nil {
 		return "", false
 	}
 	s.stackMu.Lock()
-	defer s.stackMu.Unlock()
 	entry, ok := s.stackCache[projectID]
+	s.stackMu.Unlock()
 	if !ok {
 		return "", false
+	}
+	if project, ok := s.project(projectID); ok {
+		s.refreshBranchOnDiffChange(r.Context(), projectID, project.RepoPath, entry.diffHash)
 	}
 	return entry.diffHash, true
 }

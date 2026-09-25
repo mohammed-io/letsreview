@@ -28,15 +28,15 @@ export const LINE_HEIGHT = 22;
 export const MONO_STACK =
   'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace';
 
-/** 13px code font — same size as DiffRow's text-[13px]. */
-export const MONO_FONT = `13px ${MONO_STACK}`;
+/** 13px code font — the canvas paints code with this. */
+const MONO_FONT = `13px ${MONO_STACK}`;
 
 // Design tokens mirrored from tailwind.config.js (diff / ink / txt scales) —
 // the canvas cannot read Tailwind classes, so the values live here once.
 export const COLORS = {
   bg: "#131316", // bg of the diff card body (ink-900)
-  code: "#c9d1d9", // DiffRow CODE_CLS text color
-  gutter: "#6e7681", // DiffRow NUM_CLS text color
+  code: "#c9d1d9", // code text color (the old DOM row cell's #c9d1d9)
+  gutter: "#6e7681", // line-number text color
   addBg: "#12271a", // diff-addBg
   addBar: "#3fb970", // diff-addBar
   addMarker: "#7ee2a8", // diff-addTxt
@@ -47,8 +47,9 @@ export const COLORS = {
   collapsedBorder: "#26262b", // ink-700 (CollapsedBar border-y)
   collapsedText: "#8b8b94", // txt-lo
   collapsedFaint: "#6b6b74", // txt-faint (chevron)
-  cursorBar: "#58a6ff", // [data-kbd-line].kbd-cursor inset bar
+  cursorBar: "#58a6ff", // keyboard cursor inset bar
   cursorTint: "rgba(88, 166, 255, 0.16)",
+  rangeTint: "rgba(88, 166, 255, 0.07)", // shift-selection rows
 } as const;
 
 /** Expand tabs to the next 8-column stop, like `pre` rendering. */

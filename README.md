@@ -89,6 +89,7 @@ letsreview <repo>
 
 ```
 -addr string            listen address (default "127.0.0.1:55492")
+-db string              SQLite file for the review store (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)
 -open                   open browser automatically (opt-in; default silent)
 -layers-json string     layer grouping JSON — groups the diff into capability layers
 -findings-json string   findings JSON (merged security + review) — inline findings, diagrams, blast radius
@@ -106,7 +107,7 @@ Harness, model, server address, and second-opinion settings can also live in TOM
 
 ### Multiple repos in one server
 
-The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects drop their in-memory review state (review history stays in the repo).
+The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects are deleted from the SQLite review store (their sessions and comments go with them).
 
 ### In the UI
 

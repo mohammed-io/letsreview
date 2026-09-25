@@ -149,3 +149,10 @@ CREATE TABLE diagram_messages (
   CHECK (from_idx >= 0 AND to_idx >= 0),
   UNIQUE (diagram_id, sort_order)
 );
+
+-- §4 meta: small key/value table for one-time guards and markers, e.g. the
+-- per-project legacy-import guard ("imported_v1:<projectID>").
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);

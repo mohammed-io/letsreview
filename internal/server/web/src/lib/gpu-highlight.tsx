@@ -39,25 +39,18 @@ export interface GpuSpan {
   end: number;
 }
 
-// GitHub-dark palette, consistent with the regex fallback highlighters.
-const SPAN_CLS: Record<SpanType, string> = {
-  plain: "",
-  comment: "italic text-[#8b949e]",
-  string: "text-[#a5d6ff]",
-  number: "text-[#79c0ff]",
-  keyword: "text-[#ff7b72]",
-  type: "text-[#ffa657]",
-  function: "text-[#d2a8ff]",
-  constant: "text-[#79c0ff]",
-  operator: "",
-};
-
 // ---------- parser loader (lazy, single-flight, fail-closed to fallback) ----------
 
 type ParseFn = (code: string) => Promise<GpuSpan[]>;
 
 let parserPromise: Promise<ParseFn | null> | null = null;
 let gpuBroken = false;
+
+/** Whether the WebGPU lexer gave up for this session (no device, or a parse
+ * threw). Never unsets — every key falls back to the regex tokenizer. */
+export function isGpuBroken(): boolean {
+  return gpuBroken;
+}
 
 function loadParser(): Promise<ParseFn | null> {
   parserPromise ??= (async () => {
@@ -76,7 +69,14 @@ function loadParser(): Promise<ParseFn | null> {
 
 // ---------- span store: cache + subscriptions ----------
 
-const spansCache = new Map<string, GpuSpan[]>();
+/** Sentinel cached for a key whose parse failed or never started because the
+ * lexer is dead — lets subscribers tell "in flight" (null) from "settled
+ * fallback" without polling. */
+const FAILED = Symbol("gpu-highlight:failed");
+
+type SpanSnap = GpuSpan[] | null | typeof FAILED;
+
+const spansCache = new Map<string, SpanSnap>();
 const pending = new Map<string, Promise<void>>();
 const listeners = new Map<string, Set<() => void>>();
 
@@ -120,9 +120,13 @@ function requestSpans(key: string, text: string): void {
       if (spans && spans.length > 0) {
         spans.sort((a, b) => a.start - b.start);
         spansCache.set(key, spans);
-        pruneCache();
+      } else {
+        // No usable spans: settle the key on the failure sentinel so
+        // subscribers switch to their fallback instead of waiting forever.
+        spansCache.set(key, FAILED);
       }
-      // Notify even on failure so subscribers re-check and settle on fallback.
+      pruneCache();
+      // Notify on failure too so subscribers re-check and settle.
       notify(key);
     });
   pending.set(key, task);
@@ -140,11 +144,12 @@ function subscribeKey(key: string, text: string, onChange: () => void): () => vo
   };
 }
 
-/** Spans for a file-version text; kicks off the parse and re-renders when ready. */
-export function useGpuSpans(key: string, text: string): GpuSpan[] | null {
+/** Span snapshot for a file-version text; kicks off the parse and re-renders
+ * when it settles: null = still parsing, FAILED = lexer dead for this key. */
+export function useGpuSpans(key: string, text: string): SpanSnap {
   const getSnapshot = useCallback(() => spansCache.get(key) ?? null, [key]);
   const subscribe = useCallback((cb: () => void) => subscribeKey(key, text, cb), [key, text]);
-  return useSyncExternalStore(subscribe, getSnapshot);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 // ---------- file-version reconstruction from diff rows ----------
@@ -197,9 +202,10 @@ function hashText(s: string): string {
 
 export interface SideState extends FileVersion {
   spans: GpuSpan[] | null;
+  /** True when this side will never produce spans (lexer dead or nothing to
+   * parse) — consumers paint their regex fallback instead of waiting. */
+  failed: boolean;
 }
-
-export type SideName = "old" | "new";
 
 export interface FileHighlightState {
   old: SideState;
@@ -208,9 +214,20 @@ export interface FileHighlightState {
 
 const FileHighlightContext = createContext<FileHighlightState | null>(null);
 
+/** Settles one span snapshot into SideState fields. A null snapshot with a
+ * dead lexer means the key was never requested — settled fallback too. */
+function sideState(v: FileVersion, snap: SpanSnap): SideState {
+  if (Array.isArray(snap)) return { ...v, spans: snap, failed: false };
+  return {
+    ...v,
+    spans: null,
+    failed: snap === FAILED || isGpuBroken() || v.text.length === 0,
+  };
+}
+
 /**
  * Rebuilds both file versions from the diff sections, parses them with
- * gpu-lexer, and exposes per-line spans to code cells below. Renders children
+ * gpu-lexer, and exposes per-line spans to painters below. Renders children
  * immediately — spans arrive asynchronously and trigger one re-render.
  */
 export function FileHighlightProvider({
@@ -226,56 +243,20 @@ export function FileHighlightProvider({
   const newV = useMemo(() => buildFileVersion(sections, "new"), [sections]);
   const oldKey = `${path}\u0000old\u0000${hashText(oldV.text)}`;
   const newKey = `${path}\u0000new\u0000${hashText(newV.text)}`;
-  const oldSpans = useGpuSpans(oldKey, oldV.text);
-  const newSpans = useGpuSpans(newKey, newV.text);
+  const oldSnap = useGpuSpans(oldKey, oldV.text);
+  const newSnap = useGpuSpans(newKey, newV.text);
   const value = useMemo<FileHighlightState>(
     () => ({
-      old: { ...oldV, spans: oldSpans },
-      new: { ...newV, spans: newSpans },
+      old: sideState(oldV, oldSnap),
+      new: sideState(newV, newSnap),
     }),
-    [oldV, newV, oldSpans, newSpans],
+    [oldV, newV, oldSnap, newSnap],
   );
   return <FileHighlightContext.Provider value={value}>{children}</FileHighlightContext.Provider>;
 }
 
-// ---------- per-line rendering ----------
-
-/**
- * Renders one diff line from whole-file GPU spans, or null when spans are not
- * (yet) available or the line is not part of the reconstructed text. The
- * slice is verified against `code` so a stale cache can never mislabel text.
- */
-export function gpuLineNode(side: SideState | undefined, no: number | undefined, code: string): ReactNode | null {
-  if (!side || !side.spans || no == null) return null;
-  const range = side.offsets.get(no);
-  if (!range) return null;
-  const [start, end] = range;
-  if (side.text.slice(start, end) !== code) return null;
-
-  const out: ReactNode[] = [];
-  let cursor = start;
-  let k = 0;
-  for (const span of side.spans) {
-    if (span.end <= start) continue;
-    if (span.start >= end) break;
-    const s0 = Math.max(span.start, start);
-    const s1 = Math.min(span.end, end);
-    if (s0 > cursor) out.push(side.text.slice(cursor, s0));
-    const cls = SPAN_CLS[span.type];
-    const txt = side.text.slice(s0, s1);
-    out.push(cls ? <span key={k++} className={cls}>{txt}</span> : txt);
-    cursor = s1;
-  }
-  if (cursor < end) out.push(side.text.slice(cursor, end));
-  return out;
-}
-
-/** Context lookup for a diff line; consumers combine with their own fallback. */
-export function useGpuLine(
-  sideName: SideName | undefined,
-  no: number | undefined,
-  code: string,
-): ReactNode | null {
-  const state = useContext(FileHighlightContext);
-  return sideName ? gpuLineNode(state?.[sideName], no, code) : null;
+/** Both-sides highlight state for the enclosing FileHighlightProvider, or
+ * null outside one. Painters combine spans with their own fallback. */
+export function useFileHighlight(): FileHighlightState | null {
+  return useContext(FileHighlightContext);
 }

@@ -3,7 +3,7 @@ import type { HunkSummary, Layer, LayerFile, ReviewFinding } from "../../types";
 import { parseUnifiedDiff } from "../files/parseDiff";
 import { CanvasDiffView, scrollToCanvasLine } from "../../components/canvas/DiffCanvas";
 import { buildCanvasRows } from "../../components/canvas/rows";
-import { toggleViewed, useUi } from "../../store";
+import { toggleViewed, setFileCollapsed, useUi } from "../../store";
 import { useStack } from "../../lib/api";
 import { useStackFile, useStackFiles } from "../../lib/layer-api";
 import { addComment, closeComposer, openComposer, resolveComment, useReview } from "../../lib/feedback";
@@ -22,7 +22,7 @@ import {
   IconRefresh,
 } from "../../ui/icons";
 import { Chip, IconBtn, Kbd } from "../../ui/kit";
-import { CommentBlock, FindingBlock, severityTone, type CommentDisplay } from "./DiffRow";
+import { CommentBlock, FindingBlock, severityTone, type CommentDisplay } from "./blocks";
 
 // ---------- inline comment composer ----------
 
@@ -151,21 +151,6 @@ const HUNK_SEV_TONE: Record<string, "red" | "orange" | "neutral"> = {
 
 type SevFilter = "all" | "high" | "medium" | "low";
 
-/** Scroll the diff to a line and flash the keyboard cursor on it. Shared
- * with the summaries rail, which lives outside the file cards. Canvas cards
- * register a jump handler (their overlay rows only exist for the painted
- * window); the DOM query stays as fallback for non-canvas rows. */
-export function scrollToDiffLine(filePath: string, line: number) {
-  if (scrollToCanvasLine(filePath, line)) return;
-  const row = document.querySelector(
-    `[data-kbd-file="${CSS.escape(filePath)}"][data-kbd-line="${line}"]`,
-  );
-  if (!(row instanceof HTMLElement)) return;
-  row.scrollIntoView({ block: "center" });
-  row.classList.add("kbd-cursor");
-  window.setTimeout(() => row.classList.remove("kbd-cursor"), 1500);
-}
-
 /** First commentable range inside [start, end]: added lines win (new-file
  * numbers), else deleted lines (old-file numbers). Shared with the
  * summaries rail. */
@@ -263,7 +248,7 @@ export function SummaryItem({
           </IconBtn>
           <IconBtn
             label={`Go to line ${s.start}`}
-            onClick={() => scrollToDiffLine(file.path, s.start)}
+            onClick={() => scrollToCanvasLine(file.path, s.start)}
           >
             <IconArrowUpRight size={13} />
           </IconBtn>
@@ -407,7 +392,9 @@ function HunkSummaryList({
 // ---------- file card ----------
 
 export function FileCard({ file, target }: { file: LayerFile; target: boolean }) {
-  const [collapsed, setCollapsed] = useState(false);
+  // Collapse lives in the shared store so the keyboard (h/l) can fold the
+  // cursor's file from anywhere in the diff view.
+  const collapsed = useUi().collapsedFiles[file.path] === true;
   const [showSums, setShowSums] = useState(false);
   const viewed = useUi().viewedFiles[file.path] === true;
   const didScroll = useRef(false);
@@ -558,7 +545,7 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
           type="button"
           aria-label="Toggle file"
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-txt-lo hover:bg-ink-700 hover:text-txt-hi"
-          onClick={() => setCollapsed((c) => !c)}
+          onClick={() => setFileCollapsed(file.path, !collapsed)}
         >
           <IconChevronDown
             size={14}
@@ -674,6 +661,7 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
             ))}
             <CanvasDiffView
               filePath={file.path}
+              sections={sections}
               rows={canvasRows}
               commentsByLine={byNew}
               findingsByLine={findingsByLine}

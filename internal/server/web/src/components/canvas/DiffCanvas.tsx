@@ -7,17 +7,30 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { ReviewFinding } from "../../types";
-import { CommentBlock, FindingBlock, type CommentDisplay } from "../../pages/layer/DiffRow";
+import type { DiffSection, ReviewFinding } from "../../types";
+import {
+  FileHighlightProvider,
+  isGpuBroken,
+  useFileHighlight,
+} from "../../lib/gpu-highlight";
+import { CommentBlock, FindingBlock, type CommentDisplay } from "../../pages/layer/blocks";
 import {
   COLORS,
   LINE_HEIGHT,
   MONO_STACK,
+  charWidth,
   measureRows,
   invalidateCharWidth,
   type CanvasRow,
   type RowMetrics,
 } from "./rows";
+import { planRowRuns, type CodeRun } from "./spans";
+import {
+  registerCanvasRows,
+  selectionRangeFor,
+  useCanvasSelection,
+  type Selection,
+} from "./selection";
 import { BIGDIFF_MODE } from "./bigdiff";
 
 // ---------- canvas diff view ----------
@@ -29,18 +42,26 @@ import { BIGDIFF_MODE } from "./bigdiff";
 // frame — only the canvas repaint (rAF-aligned) and, when the window slides
 // past the overscan, a small overlay re-render.
 //
+// Rows paint with gpu-lexer token colors: whole-file old/new text is rebuilt
+// from the diff sections and parsed while the rows are already on screen in
+// plain mono; the colored runs swap in when the parse resolves (regex
+// tokenizer fallback when WebGPU is unavailable).
+//
 // Interactivity lives in a DOM overlay: transparent hit rows (carrying
-// data-kbd-file/-line/-kind so the existing keyboard handlers and click
-// flows keep working) plus comment/finding/composer panels pinned under
-// their anchor rows. Panels are plain DOM in spacer coordinates — they
-// scroll natively and never clip.
+// data-kbd-file/-line/-kind so the click flows keep working) plus
+// comment/finding/composer panels pinned under their anchor rows. Panels are
+// plain DOM in spacer coordinates — they scroll natively and never clip.
+// Keyboard cursor + shift-selection tint live in the selection store and are
+// painted onto the canvas, so they survive rows leaving the painted window.
 
 const OVERSCAN_ROWS = 30;
 /** How far outside the painted window anchored blocks still render. */
 const BLOCK_LOOKBACK = 12;
-/** Monospace gutter/label size (DiffRow numbers are text-xs). */
+/** Monospace gutter/label size (12px, like the old row number cells). */
 const NUM_FONT = `12px ${MONO_STACK}`;
 const CODE_FONT = `13px ${MONO_STACK}`;
+/** DOM comment spans render italic; match them for comment token runs. */
+const ITALIC_CODE_FONT = `italic ${CODE_FONT}`;
 
 type ScrollHost = HTMLElement | typeof document.documentElement;
 
@@ -55,20 +76,25 @@ function findScrollHost(el: HTMLElement): ScrollHost {
   return document.documentElement;
 }
 
-// Registry so cross-card jumps (summaries rail "go to line") can scroll a
-// canvas diff without depending on overlay rows being mounted.
-type CanvasJump = (line: number) => void;
+// Registry so cross-card jumps (summaries rail "go to line", keyboard
+// navigation) can scroll a canvas diff without depending on overlay rows
+// being mounted.
+type JumpMode = "center" | "nearest";
+type CanvasJump = (line: number, mode: JumpMode) => void;
 const jumps = new Map<string, Set<CanvasJump>>();
 
-export function scrollToCanvasLine(filePath: string, line: number): boolean {
+export function scrollToCanvasLine(filePath: string, line: number, mode: JumpMode = "center"): boolean {
   const set = jumps.get(filePath);
   if (!set || set.size === 0) return false;
-  for (const fn of set) fn(line);
+  for (const fn of set) fn(line, mode);
   return true;
 }
 
 export interface CanvasDiffViewProps {
   filePath: string;
+  /** Parsed diff the rows were built from — feeds the gpu-lexer file
+   * versions (old/new text) for syntax highlighting. */
+  sections: DiffSection[];
   rows: CanvasRow[];
   /** Comments by the line they render under (already side-resolved). */
   commentsByLine: Map<number, CommentDisplay[]>;
@@ -84,7 +110,17 @@ export interface CanvasDiffViewProps {
   composer?: { kind: "add" | "del"; line: number; node: ReactNode } | null;
 }
 
-export const CanvasDiffView = memo(function CanvasDiffView({
+/** Wraps the canvas view in the gpu-lexer provider: both file versions parse
+ * while the rows are already painting in plain mono. */
+export const CanvasDiffView = memo(function CanvasDiffView(props: CanvasDiffViewProps) {
+  return (
+    <FileHighlightProvider path={props.filePath} sections={props.sections}>
+      <CanvasDiffViewInner {...props} />
+    </FileHighlightProvider>
+  );
+});
+
+const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   filePath,
   rows,
   commentsByLine,
@@ -113,6 +149,33 @@ export const CanvasDiffView = memo(function CanvasDiffView({
   const visibleRef = useRef(visible);
   const rafRef = useRef(0);
   const firstPaintMarked = useRef(false);
+
+  // Highlight + selection state for the painter: both resolve outside the
+  // rAF callback (context/store subscriptions) and ride in via refs.
+  const hi = useFileHighlight();
+  const selection = useCanvasSelection();
+  const hiRef = useRef(hi);
+  hiRef.current = hi;
+  const selRef = useRef<Selection>(selection);
+  selRef.current = selection;
+
+  // Token runs per row, computed lazily inside paint() and cached per
+  // highlight state — a new state (spans resolved, model refreshed) starts a
+  // fresh cache, so pending rows re-plan exactly once per resolution.
+  const runsRef = useRef<WeakMap<CanvasRow, CodeRun[] | null> | null>(null);
+  const runsCache = useMemo(() => new WeakMap<CanvasRow, CodeRun[] | null>(), [hi]);
+
+  /** Plan (or fetch cached) runs for one row. */
+  const runsFor = (row: CanvasRow): CodeRun[] | null => {
+    const cache = runsRef.current;
+    if (!cache) return null;
+    let runs = cache.get(row);
+    if (runs === undefined) {
+      runs = planRowRuns(row, hiRef.current);
+      cache.set(row, runs);
+    }
+    return runs;
+  };
 
   const metrics = useMemo(() => measureRows(rows), [rows, fontTick]);
   metricsRef.current = metrics;
@@ -189,6 +252,10 @@ export const CanvasDiffView = memo(function CanvasDiffView({
     ctx.textBaseline = "middle";
 
     const codeX = m.gutterWidth;
+    const cw = charWidth();
+    // Keyboard cursor + shift-selection: painted from the selection store so
+    // every row inside the range keeps its tint, painted window or not.
+    const selRange = selectionRangeFor(filePath, m.rows);
     for (let i = first; i <= last; i++) {
       const row = m.rows[i];
       const y = i * LINE_HEIGHT - paneOffset;
@@ -213,6 +280,16 @@ export const CanvasDiffView = memo(function CanvasDiffView({
         ctx.fillStyle = add ? COLORS.addBar : COLORS.delBar;
         ctx.fillRect(0, y, 2, LINE_HEIGHT);
       }
+      // selection tints (under the text, like the old row classes)
+      if (i === selRange.cursor) {
+        ctx.fillStyle = COLORS.cursorTint;
+        ctx.fillRect(0, y, w, LINE_HEIGHT);
+        ctx.fillStyle = COLORS.cursorBar;
+        ctx.fillRect(0, y, 2, LINE_HEIGHT);
+      } else if (i >= selRange.lo && i <= selRange.hi) {
+        ctx.fillStyle = COLORS.rangeTint;
+        ctx.fillRect(0, y, w, LINE_HEIGHT);
+      }
       // gutter: old no, new no, +/-/space marker
       ctx.font = NUM_FONT;
       ctx.textAlign = "right";
@@ -224,11 +301,31 @@ export const CanvasDiffView = memo(function CanvasDiffView({
         ctx.fillStyle = row.kind === "add" ? COLORS.addMarker : COLORS.delMarker;
         ctx.fillText(row.kind === "add" ? "+" : "−", m.markerX, y + LINE_HEIGHT / 2 + 0.5);
       }
-      // code
-      ctx.font = CODE_FONT;
-      ctx.textAlign = "left";
-      ctx.fillStyle = COLORS.code;
-      if (row.text) ctx.fillText(row.text, codeX, y + LINE_HEIGHT / 2 + 0.5);
+      // code: token runs when highlighting is available, plain mono while
+      // the gpu parse is in flight
+      if (row.text) {
+        const runs = runsFor(row);
+        if (runs && runs.length > 0) {
+          ctx.textAlign = "left";
+          let font = CODE_FONT;
+          ctx.font = font;
+          for (const run of runs) {
+            if (!run.text) continue;
+            const want = run.style?.italic ? ITALIC_CODE_FONT : CODE_FONT;
+            if (want !== font) {
+              ctx.font = want;
+              font = want;
+            }
+            ctx.fillStyle = run.style?.color || COLORS.code;
+            ctx.fillText(run.text, codeX + run.col * cw, y + LINE_HEIGHT / 2 + 0.5);
+          }
+        } else {
+          ctx.font = CODE_FONT;
+          ctx.textAlign = "left";
+          ctx.fillStyle = COLORS.code;
+          ctx.fillText(row.text, codeX, y + LINE_HEIGHT / 2 + 0.5);
+        }
+      }
     }
 
     // keyboard-jump flash (summaries rail → line)
@@ -282,8 +379,19 @@ export const CanvasDiffView = memo(function CanvasDiffView({
     rafRef.current = requestAnimationFrame(paint);
   }, [paint]);
 
+  // Fresh token runs (spans resolved or failed) → repaint with the new plan.
+  useEffect(() => {
+    runsRef.current = runsCache;
+    schedulePaint();
+  }, [runsCache, schedulePaint]);
+
+  // Selection changed elsewhere (keyboard nav, Esc) → repaint the tints.
+  useEffect(() => {
+    schedulePaint();
+  }, [selection, schedulePaint]);
+
   const jumpToLine = useCallback(
-    (line: number) => {
+    (line: number, mode: JumpMode = "center") => {
       const m = metricsRef.current;
       const spacer = spacerRef.current;
       if (!m || !spacer) return;
@@ -301,8 +409,19 @@ export const CanvasDiffView = memo(function CanvasDiffView({
       const h = host();
       const sRect = spacer.getBoundingClientRect();
       const hRect = h.getBoundingClientRect();
-      const target = sRect.top + row * LINE_HEIGHT - (hRect.top + h.clientHeight / 2);
-      h.scrollTop += target;
+      if (mode === "nearest") {
+        // Keyboard nav: scroll only when the row is out of view, and just
+        // far enough — per-keystroke centering would feel like the page is
+        // bouncing.
+        const top = sRect.top + row * LINE_HEIGHT;
+        const viewTop = hRect.top;
+        const viewBottom = viewTop + h.clientHeight;
+        if (top < viewTop) h.scrollTop += top - viewTop;
+        else if (top + LINE_HEIGHT > viewBottom) h.scrollTop += top + LINE_HEIGHT - viewBottom;
+      } else {
+        const target = sRect.top + row * LINE_HEIGHT - (hRect.top + h.clientHeight / 2);
+        h.scrollTop += target;
+      }
       flashRef.current = { row, until: Date.now() + 1500 };
       schedulePaint();
       window.setTimeout(() => {
@@ -312,6 +431,10 @@ export const CanvasDiffView = memo(function CanvasDiffView({
     },
     [schedulePaint],
   );
+
+  // Publish the row model to the keyboard-navigation registry (selection
+  // store) for as long as this card is mounted.
+  useEffect(() => registerCanvasRows(filePath, rows), [filePath, rows]);
 
   // Model swaps (live diff refresh) resize the canvas without a pane resize.
   useEffect(() => {
@@ -396,8 +519,8 @@ export const CanvasDiffView = memo(function CanvasDiffView({
             : undefined
         }
       >
-        {/* tint target for the existing [data-kbd-line].kbd-cursor CSS */}
-        <div className="absolute inset-0" />
+        {/* hit rows carry data-kbd-* for click flows; tints paint on the
+            canvas from the selection store */}
       </div>,
     );
   }
@@ -434,8 +557,8 @@ export const CanvasDiffView = memo(function CanvasDiffView({
         />
         {/* Hit layer: transparent rows over the painted window. paint() owns
             the wrapper transform imperatively — React must not — so clicks
-            and kbd tints stay glued to the canvas rows without re-rendering
-            on every scroll frame. */}
+            stay glued to the canvas rows without re-rendering on every
+            scroll frame. */}
         {hitRows.length > 0 && (
           <div
             ref={hitWrapRef}

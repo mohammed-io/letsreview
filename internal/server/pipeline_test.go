@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 func pipelineStatus(t *testing.T, handler http.Handler, path string) map[string]any {
@@ -48,10 +50,7 @@ func passByName(status map[string]any, name string) map[string]any {
 
 func TestPipelineStatusIdleWhenNeverRun(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "idle" {
@@ -76,10 +75,7 @@ func TestPipelineStatusIdleWhenNeverRun(t *testing.T) {
 
 func TestPipelineRetryRejectsUnknownPass(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
 
 	req := httptest.NewRequest(http.MethodPost, scopedPath(onlyProjectID(t, app), "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"nope"}`))
 	rec := httptest.NewRecorder()
@@ -125,10 +121,8 @@ func cannedAgent(t *testing.T) string {
 
 func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	projectID := onlyProjectID(t, app)
 
 	out := filepath.Join(t.TempDir(), "pipe")
@@ -143,6 +137,28 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 		p := passByName(status, name)
 		if p["status"] != "done" {
 			t.Fatalf("expected %s done, got %v", name, p)
+		}
+	}
+
+	// The adapter recorded the run: successful. Terminal rows zero the pid
+	// (the schema keeps pid only for live runs).
+	run := waitForRunState(t, app, store.RunSuccessful)
+	if run.PID != 0 {
+		t.Fatalf("expected pid 0 on the successful row, got %d", run.PID)
+	}
+	if run.DiffHash == "" {
+		t.Fatal("expected the run row to record the diff hash")
+	}
+	var passes []store.PassState
+	if err := json.Unmarshal(run.Passes, &passes); err != nil {
+		t.Fatalf("decode run passes: %v", err)
+	}
+	if len(passes) != 4 {
+		t.Fatalf("expected 4 recorded passes, got %d", len(passes))
+	}
+	for _, p := range passes {
+		if p.Status != "done" {
+			t.Fatalf("expected recorded pass %s done, got %q", p.Name, p.Status)
 		}
 	}
 
@@ -163,10 +179,8 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 		t.Skip("relies on /bin/false")
 	}
 	repo := makeRepo(t)
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	projectID := onlyProjectID(t, app)
 
 	out := filepath.Join(t.TempDir(), "pipe")
@@ -189,6 +203,18 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	layers := passByName(status, "layers")
 	if layers["status"] != "failed" || layers["error"] == "" {
 		t.Fatalf("expected failed layers with error, got %v", layers)
+	}
+	// The adapter recorded the failure: errored row with the harness's
+	// (secret-redacted) stderr tail as the message and a captured output.
+	run := waitForRunState(t, app, store.RunErrored)
+	if run.ErrorMessage == "" {
+		t.Fatal("expected the errored row to carry the failure message")
+	}
+	if run.PID != 0 {
+		t.Fatalf("expected pid 0 on the errored row, got %d", run.PID)
+	}
+	if run.RawOutput == "" {
+		t.Fatal("expected the errored row to capture the pass output")
 	}
 
 	// Retry while failed is accepted and re-attempts the pass. The retry runs
@@ -255,6 +281,11 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// While the run is live its row tracks this process; the pid zeroing
+	// only happens on the terminal transition.
+	if live := newestRun(t, app); live.State != store.RunRunning || live.PID != os.Getpid() {
+		t.Fatalf("expected running row with pid %d, got state=%q pid=%d", os.Getpid(), live.State, live.PID)
+	}
 	req = httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"review"}`))
 	rec = httptest.NewRecorder()
 	app.Handler().ServeHTTP(rec, req)
@@ -301,10 +332,8 @@ func TestStartPipelineSkipsEmptyScope(t *testing.T) {
 	}
 	run(t, dir, "git", "add", "main.go")
 	run(t, dir, "git", "commit", "-m", "initial")
-	app, err := New(dir)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, dir)
+
 	projectID := onlyProjectID(t, app)
 
 	pipe, err := app.StartPipeline(context.Background(), projectID, layergen.Options{
@@ -316,6 +345,15 @@ func TestStartPipelineSkipsEmptyScope(t *testing.T) {
 	if pipe != nil {
 		t.Fatal("expected no pipeline for an empty scope")
 	}
+	// The skip is recorded: a ready row (finished without an AI run) whose
+	// pid is zero.
+	run := newestRun(t, app)
+	if run.State != store.RunReady {
+		t.Fatalf("expected ready run row for empty diff, got %q", run.State)
+	}
+	if run.PID != 0 {
+		t.Fatalf("expected pid 0 on the ready row, got %d", run.PID)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
@@ -325,6 +363,34 @@ func TestStartPipelineSkipsEmptyScope(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"empty"`) {
 		t.Fatalf("expected empty status, got %s", rec.Body.String())
+	}
+}
+
+// newestRun returns the project's newest pipeline_runs row.
+func newestRun(t *testing.T, app *Server) store.PipelineRun {
+	t.Helper()
+	runs, err := app.store.db.ListRuns(onlyProjectID(t, app), 1)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("expected 1 run row, got %d (err=%v)", len(runs), err)
+	}
+	return runs[0]
+}
+
+// waitForRunState polls until the newest run row reaches want (the row
+// transition happens after the live pipeline already reports its final
+// state).
+func waitForRunState(t *testing.T, app *Server, want string) store.PipelineRun {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		run := newestRun(t, app)
+		if run.State == want {
+			return run
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for run state %q, got %q (err=%q)", want, run.State, run.ErrorMessage)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -351,10 +417,8 @@ func TestPipelineSnapshotFromPersistedState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "done" {
 		t.Fatalf("expected persisted overall done, got %v", status["overall"])
@@ -389,10 +453,8 @@ func TestPipelineSnapshotLegacyStateHasNoStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app, err := New(repo)
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
+	app := newTestServer(t, repo)
+
 	status := pipelineStatus(t, app.Handler(), scopedPath(onlyProjectID(t, app), "/change-stack/pipeline"))
 	if status["overall"] != "done" {
 		t.Fatalf("expected persisted overall done, got %v", status["overall"])

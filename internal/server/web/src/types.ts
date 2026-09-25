@@ -7,25 +7,6 @@ export type Severity = "critical" | "major" | "minor" | "trivial";
 
 export type FileStatus = "added" | "modified" | "renamed" | "deleted" | "no-diff";
 
-export interface CommitChip {
-  author: string;
-  date: string;
-}
-
-export interface DiffComment {
-  author: string;
-  avatarText: string;
-  date: string;
-  body: string;
-  labels: string[];
-}
-
-export interface GutterChip {
-  kind: "add" | "del";
-  text: string; // e.g. `type DeviceFallbackKind`
-  range: string; // e.g. `59-59`
-}
-
 export type DiffRow =
   | {
       type: "ctx";
@@ -38,8 +19,6 @@ export type DiffRow =
       type: "add";
       newNo: number;
       newCode: string;
-      chips?: GutterChip[];
-      comment?: DiffComment;
     }
   | {
       type: "del";
@@ -47,8 +26,6 @@ export type DiffRow =
       oldCode: string;
       delNewNo?: number;
       delNewCode?: string;
-      chips?: GutterChip[];
-      comment?: DiffComment;
     };
 
 export type DiffSection =
