@@ -18,6 +18,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/mohammed-io/letsreview/internal/config"
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/server"
 	"github.com/mohammed-io/letsreview/internal/version"
@@ -87,11 +88,13 @@ func newMCPServer(addr, dbPath string) *MCPServer {
 		mcpserver.WithRecovery(),
 	)
 	s.AddTool(mcp.NewTool("request_code_review",
-		mcp.WithDescription("Start a human code review session. Opens a browser UI for the reviewer and returns a session ID with the last event sequence (lastEventSeq). IMPORTANT: After this, periodically call get_pending_events with the sessionId and lastEventSeq to check for new events. The reviewer may ask for explanations (explanation_requested) or submit their review (review_submitted). You can call get_pending_events between responding to the user — it never blocks."),
+		mcp.WithDescription("Start a human code review session. Opens a browser UI for the reviewer and returns a session ID with the last event sequence (lastEventSeq). Choose the agent harness with harness (and optionally model); if you omit harness, the repo's .letsreview/config.toml and the global config decide. When neither configures a harness, the tool returns a normal result with status=needs_input, a question, and the available options — relay the question to the user, then call request_code_review again with their chosen harness. Every start echoes what will run: status=started with harness, model, and per-pass passes. An unknown harness is rejected with the supported list (agy, codex, opencode). IMPORTANT: After starting, periodically call get_pending_events with the sessionId and lastEventSeq to check for new events. The reviewer may ask for explanations (explanation_requested) or submit their review (review_submitted). You can call get_pending_events between responding to the user — it never blocks."),
 		mcp.WithString("repoPath", mcp.Required(), mcp.Description("Absolute path to the git repository to review")),
 		mcp.WithString("mode", mcp.Description("Diff mode: working tree vs HEAD, staged changes, or two refs"), mcp.Enum("working", "staged", "refs")),
 		mcp.WithString("baseRef", mcp.Description("Base ref for refs mode")),
 		mcp.WithString("headRef", mcp.Description("Head ref for refs mode")),
+		mcp.WithString("harness", mcp.Description("Agent harness that runs the review passes: agy, codex, or opencode. Overrides the project/global config; omit to use the configured value, or to receive a needs_input question when nothing is configured"), mcp.Enum("agy", "codex", "opencode")),
+		mcp.WithString("model", mcp.Description("Model id passed to the harness. Overrides the project/global config; empty falls back to the configured model, then the harness default (gemini-3.8-flash-low)")),
 	), m.handleRequestCodeReview)
 	s.AddTool(mcp.NewTool("get_pending_events",
 		mcp.WithDescription("Check for new review events since the last call. Returns immediately — never blocks. Call this periodically between user interactions to detect: explanation_requested (reviewer asks about code), explanation_submitted (agent explanation saved), or review_submitted (reviewer finished). Pass afterSeq from the last event you processed (initially use lastEventSeq from request_code_review). On each call, update your afterSeq to the latest seq from the returned events."),
@@ -144,7 +147,9 @@ func (m *MCPServer) handleRequestCodeReview(ctx context.Context, req mcp.CallToo
 	if err != nil {
 		return toolErr(err)
 	}
-	out, err := m.doRequestCodeReview(ctx, repoPath, req.GetString("mode", ""), req.GetString("baseRef", ""), req.GetString("headRef", ""))
+	out, err := m.doRequestCodeReview(ctx, repoPath,
+		req.GetString("mode", ""), req.GetString("baseRef", ""), req.GetString("headRef", ""),
+		req.GetString("harness", ""), req.GetString("model", ""))
 	if err != nil {
 		return toolErr(err)
 	}
@@ -434,7 +439,23 @@ func (m *MCPServer) sessionEventHead(ctx context.Context, projectID, sessionID s
 	return head, nil
 }
 
-func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, baseRef, headRef string) (any, error) {
+func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, baseRef, headRef, harnessParam, modelParam string) (any, error) {
+	// Clarify before any side effect: with neither an explicit harness
+	// parameter nor a configured one, ask instead of registering the
+	// project or creating a session. A malformed config file is still a
+	// hard error — never a silent fallback.
+	cfg, err := config.Load(repoPath)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	if harnessParam == "" && configLayersHarness(cfg.Harness) == "" {
+		return needsInputResult(), nil
+	}
+	plan, err := resolveHarnessPlan(cfg.Harness, harnessParam, modelParam)
+	if err != nil {
+		return nil, err
+	}
+
 	var project server.Project
 	if err := m.api(ctx, http.MethodPost, "/api/projects", map[string]string{"repoPath": repoPath}, &project); err != nil {
 		return nil, fmt.Errorf("register project: %w", err)
@@ -462,13 +483,20 @@ func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, bas
 	// ID travels in the tool result for the agent.
 	url := fmt.Sprintf("http://%s/#/project/%s/overview", m.httpAddr(), project.ID)
 	openBrowser(url)
+	// status=started always echoes the harness decision — the layers pass
+	// on top, every pass in passes[] — so the calling agent can state what
+	// runs ("Running your review with agy (gemini-3.8-flash-low)").
 	return map[string]any{
+		"status":       "started",
 		"sessionId":    session.ID,
 		"url":          url,
 		"projectID":    project.ID,
 		"files":        len(session.Files),
 		"summary":      session.Summary,
 		"lastEventSeq": lastSeq,
+		"harness":      plan.Harness,
+		"model":        plan.Model,
+		"passes":       plan.Passes,
 	}, nil
 }
 

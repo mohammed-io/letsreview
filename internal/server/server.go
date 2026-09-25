@@ -671,6 +671,11 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 	// left 'running' can never finish and would spin the UI forever.
 	recoverOrphanRuns(db)
 
+	// Same repair family, one table over: branches merged and deleted
+	// upstream lose their rows (and cascaded runs/sessions) at boot; the
+	// project row and detached comment history always survive.
+	sweepGoneBranchesAtBoot(db)
+
 	importLegacyRepo(db, project.RepoPath, server.findingsJSONPath)
 
 	if _, err := server.registerProjectRow(context.Background(), project.RepoPath, store.ProjectActive); err != nil {
@@ -711,6 +716,8 @@ func NewWithStore(store *Store, static fs.FS) *Server {
 	// A fresh process serving an existing store must not inherit the
 	// previous process's in-flight runs (same boot repair as New).
 	recoverOrphanRuns(s.store.db)
+	// And not inherit gone-branch rows either (same boot sweep as New).
+	sweepGoneBranchesAtBoot(s.store.db)
 	s.routes()
 	return s
 }

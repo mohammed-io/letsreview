@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,10 @@ func toolDescription(t *testing.T, srv *MCPServer, name string) string {
 
 func startSession(t *testing.T, srv *MCPServer, repo string) (sessionID string, lastSeq int64) {
 	t.Helper()
-	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "")
+	// Explicit harness: these tests exercise the event/feedback flows, not
+	// the clarify conversation, so they skip needs_input by choosing agy
+	// (the pipeline's compiled default) up front.
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", "")
 	if err != nil {
 		t.Fatalf("request code review: %v", err)
 	}
@@ -234,7 +238,7 @@ func TestMCPRunServesInitialize(t *testing.T) {
 func TestMCPOwnEmbeddedServerIsNotJoined(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
-	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "")
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", "")
 	if err != nil {
 		t.Fatalf("request code review: %v", err)
 	}
@@ -257,7 +261,9 @@ func TestMCPOwnEmbeddedServerIsNotJoined(t *testing.T) {
 // clean tool error: the server answers 400 and the MCP layer wraps it.
 func TestMCPRequestCodeReviewRejectsBadRepo(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	if _, err := srv.doRequestCodeReview(context.Background(), filepath.Join(t.TempDir(), "missing"), "working", "", ""); err == nil {
+	// Explicit harness so the request proceeds past clarify to project
+	// registration, where the missing repo fails with a clean tool error.
+	if _, err := srv.doRequestCodeReview(context.Background(), filepath.Join(t.TempDir(), "missing"), "working", "", "", "agy", ""); err == nil {
 		t.Fatal("expected error for missing repo")
 	}
 }
@@ -606,7 +612,7 @@ func TestMCPJoinRejectsForeignListener(t *testing.T) {
 
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer(listener.Addr().String())
-	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", ""); err == nil || !strings.Contains(err.Error(), "non-letsreview") {
+	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err == nil || !strings.Contains(err.Error(), "non-letsreview") {
 		t.Fatalf("expected foreign-listener error, got %v", err)
 	}
 }
@@ -660,7 +666,7 @@ func TestMCPEmbeddedOpensConfiguredDB(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "mcp-review.db")
 
 	srv := NewMCPServerWithDB("127.0.0.1:0", dbPath)
-	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", ""); err != nil {
+	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err != nil {
 		t.Fatalf("request code review: %v", err)
 	}
 
@@ -678,10 +684,412 @@ func TestMCPEmbeddedOpensConfiguredDB(t *testing.T) {
 	// A second embedded owner on the same file sees the first one's
 	// project — proof the real file DB is shared, not throwaway state.
 	srv2 := NewMCPServerWithDB("127.0.0.1:0", dbPath)
-	if _, err := srv2.doRequestCodeReview(context.Background(), repo, "working", "", ""); err != nil {
+	if _, err := srv2.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err != nil {
 		t.Fatalf("second owner request: %v", err)
 	}
 	if got := srv2.embeddedStore().Path(); got != dbPath {
 		t.Fatalf("second embedded store opened %q, want %q", got, dbPath)
+	}
+}
+
+// needsInputPayload decodes the clarify answer with typed fields so the
+// option list is compared exactly as the calling agent receives it.
+type needsInputPayload struct {
+	Status   string          `json:"status"`
+	Question string          `json:"question"`
+	Options  []harnessOption `json:"options"`
+}
+
+// startedPayload decodes the started envelope including the harness echo.
+type startedPayload struct {
+	Status       string     `json:"status"`
+	SessionID    string     `json:"sessionId"`
+	URL          string     `json:"url"`
+	ProjectID    string     `json:"projectID"`
+	Files        int        `json:"files"`
+	Summary      string     `json:"summary"`
+	LastEventSeq int64      `json:"lastEventSeq"`
+	Harness      string     `json:"harness"`
+	Model        string     `json:"model"`
+	Passes       []passPlan `json:"passes"`
+}
+
+func decodeResult[T any](t *testing.T, out any) T {
+	t.Helper()
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var decoded T
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	return decoded
+}
+
+// isolatedHome points the global config path at an empty temp dir so the
+// developer machine's ~/.letsreview/config.toml cannot leak into the
+// harness resolution under test.
+func isolatedHome(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+}
+
+// writeRepoConfig drops a .letsreview/config.toml into the fixture repo.
+func writeRepoConfig(t *testing.T, repo, content string) {
+	t.Helper()
+	dir := filepath.Join(repo, ".letsreview")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+}
+
+// TestMCPRequestCodeReviewHarnessResolution walks the clarify matrix:
+// explicit params override the project config, which overrides the global
+// config; nothing configured means needs_input with the exact option list;
+// unknown harness names fail closed naming the supported options.
+func TestMCPRequestCodeReviewHarnessResolution(t *testing.T) {
+	isolatedHome(t)
+
+	wantOptions := []harnessOption{
+		{Name: "agy", DefaultModel: "gemini-3.8-flash-low", StructuredOutput: true, ReadOnlySandbox: true},
+		{Name: "codex", DefaultModel: "gemini-3.8-flash-low", StructuredOutput: true, ReadOnlySandbox: true},
+		{Name: "opencode", DefaultModel: "gemini-3.8-flash-low", StructuredOutput: true},
+	}
+
+	cases := []struct {
+		name         string
+		config       string
+		harnessParam string
+		modelParam   string
+		wantErr      string
+		wantHarness  string
+		wantModel    string
+		wantPasses   []passPlan
+	}{
+		{
+			name: "no config and no params asks which harness",
+		},
+		{
+			name:        "shared config harness starts and echoes",
+			config:      "[harness]\nname = \"codex\"\nmodel = \"gpt-5.6-terra\"\n",
+			wantHarness: "codex",
+			wantModel:   "gpt-5.6-terra",
+			wantPasses: []passPlan{
+				{Name: "layers", Harness: "codex", Model: "gpt-5.6-terra"},
+				{Name: "describe", Harness: "codex", Model: "gpt-5.6-terra"},
+				{Name: "security", Harness: "codex", Model: "gpt-5.6-terra"},
+				{Name: "review", Harness: "codex", Model: "gpt-5.6-terra"},
+			},
+		},
+		{
+			name:        "layers pass override wins the gate and the echo",
+			config:      "[harness]\nname = \"agy\"\nmodel = \"gemini-3.8-flash-low\"\n\n[harness.layers]\nname = \"codex\"\nmodel = \"gpt-5.6-terra\"\n",
+			wantHarness: "codex",
+			wantModel:   "gpt-5.6-terra",
+			wantPasses: []passPlan{
+				{Name: "layers", Harness: "codex", Model: "gpt-5.6-terra"},
+				{Name: "describe", Harness: "agy", Model: "gemini-3.8-flash-low"},
+				{Name: "security", Harness: "agy", Model: "gemini-3.8-flash-low"},
+				{Name: "review", Harness: "agy", Model: "gemini-3.8-flash-low"},
+			},
+		},
+		{
+			name:         "explicit params override config",
+			config:       "[harness]\nname = \"codex\"\nmodel = \"gpt-5.6-terra\"\n",
+			harnessParam: "agy",
+			modelParam:   "gemini-3.8-flash-low",
+			wantHarness:  "agy",
+			wantModel:    "gemini-3.8-flash-low",
+			wantPasses: []passPlan{
+				{Name: "layers", Harness: "agy", Model: "gemini-3.8-flash-low"},
+				{Name: "describe", Harness: "agy", Model: "gemini-3.8-flash-low"},
+				{Name: "security", Harness: "agy", Model: "gemini-3.8-flash-low"},
+				{Name: "review", Harness: "agy", Model: "gemini-3.8-flash-low"},
+			},
+		},
+		{
+			name:         "explicit harness without model falls back to the default",
+			harnessParam: "codex",
+			wantHarness:  "codex",
+			wantModel:    "gemini-3.8-flash-low",
+			wantPasses: []passPlan{
+				{Name: "layers", Harness: "codex", Model: "gemini-3.8-flash-low"},
+				{Name: "describe", Harness: "codex", Model: "gemini-3.8-flash-low"},
+				{Name: "security", Harness: "codex", Model: "gemini-3.8-flash-low"},
+				{Name: "review", Harness: "codex", Model: "gemini-3.8-flash-low"},
+			},
+		},
+		{
+			name:         "unknown harness param fails closed naming options",
+			harnessParam: "claude",
+			wantErr:      "unknown harness \"claude\"; supported harnesses: agy, codex, opencode",
+		},
+		{
+			name:    "unknown config harness fails closed naming options",
+			config:  "[harness]\nname = \"cursor\"\n",
+			wantErr: "supported harnesses: agy, codex, opencode",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := makeMCPRepo(t)
+			if tc.config != "" {
+				writeRepoConfig(t, repo, tc.config)
+			}
+			srv := NewMCPServer("127.0.0.1:0")
+			out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", tc.harnessParam, tc.modelParam)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("request code review: %v", err)
+			}
+			if tc.wantHarness == "" {
+				got := decodeResult[needsInputPayload](t, out)
+				if got.Status != "needs_input" {
+					t.Fatalf("expected needs_input, got %+v", got)
+				}
+				if got.Question != clarifyQuestion {
+					t.Fatalf("unexpected question %q", got.Question)
+				}
+				if !reflect.DeepEqual(got.Options, wantOptions) {
+					t.Fatalf("options mismatch:\n got %+v\nwant %+v", got.Options, wantOptions)
+				}
+				return
+			}
+			got := decodeResult[startedPayload](t, out)
+			if got.Status != "started" {
+				t.Fatalf("expected started, got %+v", got)
+			}
+			if got.SessionID == "" || got.URL == "" || got.ProjectID == "" {
+				t.Fatalf("expected a real session, got %+v", got)
+			}
+			if got.Harness != tc.wantHarness || got.Model != tc.wantModel {
+				t.Fatalf("echo mismatch: got %s/%s, want %s/%s", got.Harness, got.Model, tc.wantHarness, tc.wantModel)
+			}
+			if !reflect.DeepEqual(got.Passes, tc.wantPasses) {
+				t.Fatalf("passes mismatch:\n got %+v\nwant %+v", got.Passes, tc.wantPasses)
+			}
+		})
+	}
+}
+
+// TestMCPRequestCodeReviewNeedsInputHasNoSideEffects: the clarify question
+// fires before any registration, session, or heartbeat — the conversation
+// has not started yet.
+func TestMCPRequestCodeReviewNeedsInputHasNoSideEffects(t *testing.T) {
+	isolatedHome(t)
+	repo := makeMCPRepo(t)
+	srv := NewMCPServer("127.0.0.1:0")
+
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
+	if err != nil {
+		t.Fatalf("request code review: %v", err)
+	}
+	if got := decodeResult[needsInputPayload](t, out); got.Status != "needs_input" {
+		t.Fatalf("expected needs_input, got %+v", got)
+	}
+
+	var projects []server.Project
+	if err := srv.api(context.Background(), http.MethodGet, "/api/projects", nil, &projects); err != nil {
+		t.Fatalf("list projects: %v", err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("needs_input must not register the project, got %+v", projects)
+	}
+}
+
+// TestMCPRequestCodeReviewClarifyToolResultShapes pins the wire contract:
+// needs_input is a normal tool result (the calling agent relays it), while
+// an unknown harness is an error result naming the valid options.
+func TestMCPRequestCodeReviewClarifyToolResultShapes(t *testing.T) {
+	isolatedHome(t)
+	repo := makeMCPRepo(t)
+	srv := NewMCPServer("127.0.0.1:0")
+
+	res, err := srv.handleRequestCodeReview(context.Background(), callRequest(t, "request_code_review", map[string]any{"repoPath": repo}))
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("needs_input must be a normal tool result, got error result %s", resultText(t, res))
+	}
+	var clarify needsInputPayload
+	if err := json.Unmarshal([]byte(resultText(t, res)), &clarify); err != nil {
+		t.Fatalf("decode needs_input text: %v", err)
+	}
+	if clarify.Status != "needs_input" || clarify.Question != clarifyQuestion || len(clarify.Options) != 3 {
+		t.Fatalf("expected needs_input payload with question and options, got %+v", clarify)
+	}
+
+	res, err = srv.handleRequestCodeReview(context.Background(), callRequest(t, "request_code_review", map[string]any{"repoPath": repo, "harness": "nope"}))
+	if err != nil {
+		t.Fatalf("handler error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("unknown harness must be an error result, got %s", resultText(t, res))
+	}
+	if text := resultText(t, res); !strings.Contains(text, "agy, codex, opencode") {
+		t.Fatalf("error must name the valid options, got %s", text)
+	}
+}
+
+// TestMCPRequestCodeReviewDescriptionDocumentsClarify keeps the tool's
+// self-description in sync with the clarify contract and schema.
+func TestMCPRequestCodeReviewDescriptionDocumentsClarify(t *testing.T) {
+	srv := NewMCPServer("127.0.0.1:0")
+	desc := toolDescription(t, srv, "request_code_review")
+	for _, want := range []string{"needs_input", "harness", "model", "passes"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("request_code_review description must mention %q", want)
+		}
+	}
+	tool := srv.mcpsrv.GetTool("request_code_review")
+	if tool == nil {
+		t.Fatal("request_code_review not registered")
+	}
+	for _, key := range []string{"harness", "model"} {
+		if _, ok := tool.Tool.InputSchema.Properties[key]; !ok {
+			t.Fatalf("request_code_review schema missing %q property", key)
+		}
+	}
+}
+
+// TestMCPEndToEndClarifyOwnServer runs the full conversational flow in
+// embedded-owner mode: clarify, re-call with the user's choice, echo, then
+// feedback, resolution, submission, and result through the same server.
+func TestMCPEndToEndClarifyOwnServer(t *testing.T) {
+	isolatedHome(t)
+	repo := makeMCPRepo(t)
+	srv := NewMCPServer("127.0.0.1:0")
+
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
+	if err != nil {
+		t.Fatalf("clarify request: %v", err)
+	}
+	first := decodeResult[needsInputPayload](t, out)
+	if first.Status != "needs_input" || first.Question != clarifyQuestion {
+		t.Fatalf("expected the clarify question, got %+v", first)
+	}
+
+	out, err = srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", "")
+	if err != nil {
+		t.Fatalf("start after clarify: %v", err)
+	}
+	started := decodeResult[startedPayload](t, out)
+	if started.Status != "started" || started.Harness != "agy" || started.Model != "gemini-3.8-flash-low" {
+		t.Fatalf("expected started echo of the user's choice, got %+v", started)
+	}
+	if started.SessionID == "" || started.URL == "" || started.ProjectID == "" {
+		t.Fatalf("expected session details in the started payload, got %+v", started)
+	}
+
+	// The conversational flow completes on the embedded server: two
+	// comments, one resolved, submission carries only the unresolved one.
+	base := srv.httpAddr()
+	scope := projectScope(t, base, repo)
+	firstComment := addFeedback(t, base, scope, started.SessionID)
+	secondComment := addFeedback(t, base, scope, started.SessionID)
+	resolved, err := srv.doResolveFeedback(context.Background(), started.SessionID, firstComment)
+	if err != nil {
+		t.Fatalf("resolve feedback: %v", err)
+	}
+	if m := resolved.(map[string]string); m["status"] != "resolved" {
+		t.Fatalf("unexpected resolve result %v", m)
+	}
+
+	var submit struct {
+		Status       string `json:"status"`
+		CommentCount int    `json:"commentCount"`
+	}
+	postAPI(t, base, scope+"/sessions/"+started.SessionID+"/submit-review", nil, &submit)
+	if submit.Status != "submitted" || submit.CommentCount != 1 {
+		t.Fatalf("expected submission with the unresolved comment only, got %+v", submit)
+	}
+
+	reviewOut, err := srv.doGetReviewResult(context.Background(), started.SessionID)
+	if err != nil {
+		t.Fatalf("get review result: %v", err)
+	}
+	review, ok := reviewOut.(*server.SubmittedReview)
+	if !ok || len(review.Comments) != 1 || review.Comments[0].ID != secondComment || review.Comments[0].Resolved {
+		t.Fatalf("expected the unresolved comment %s in the result, got %+v", secondComment, reviewOut)
+	}
+
+	events := getPendingEvents(t, srv, started.SessionID, started.LastEventSeq)
+	found := false
+	for _, event := range events.Events {
+		if event.Type == "review_submitted" && event.Review != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected review_submitted event after %d, got %+v", started.LastEventSeq, events.Events)
+	}
+}
+
+// TestMCPEndToEndClarifyJoinedRootServer mirrors the flow in join mode: the
+// MCP server attaches to a test root server and clarify/echo behave
+// identically there.
+func TestMCPEndToEndClarifyJoinedRootServer(t *testing.T) {
+	isolatedHome(t)
+	repo := makeMCPRepo(t)
+	base, stop := startRootServer(t, repo)
+	defer stop()
+
+	srv := NewMCPServer(base)
+	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
+	if err != nil {
+		t.Fatalf("clarify request: %v", err)
+	}
+	if first := decodeResult[needsInputPayload](t, out); first.Status != "needs_input" {
+		t.Fatalf("expected needs_input before any start, got %+v", first)
+	}
+
+	out, err = srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "codex", "gpt-5.6-terra")
+	if err != nil {
+		t.Fatalf("start after clarify: %v", err)
+	}
+	if !srv.joined {
+		t.Fatal("expected the MCP server to join the listening root server")
+	}
+	started := decodeResult[startedPayload](t, out)
+	if started.Status != "started" || started.Harness != "codex" || started.Model != "gpt-5.6-terra" {
+		t.Fatalf("expected started echo of codex/gpt-5.6-terra, got %+v", started)
+	}
+	for _, pass := range started.Passes {
+		if pass.Harness != "codex" || pass.Model != "gpt-5.6-terra" {
+			t.Fatalf("expected every pass to echo the explicit choice, got %+v", started.Passes)
+		}
+	}
+
+	scope := projectScope(t, base, repo)
+	addFeedback(t, base, scope, started.SessionID)
+	var submit struct {
+		Status       string `json:"status"`
+		CommentCount int    `json:"commentCount"`
+	}
+	postAPI(t, base, scope+"/sessions/"+started.SessionID+"/submit-review", nil, &submit)
+	if submit.Status != "submitted" || submit.CommentCount != 1 {
+		t.Fatalf("expected submission with the one comment, got %+v", submit)
+	}
+
+	events := getPendingEvents(t, srv, started.SessionID, started.LastEventSeq)
+	found := false
+	for _, event := range events.Events {
+		if event.Type == "review_submitted" && event.Review != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected review_submitted event through the joined server, got %+v", events.Events)
 	}
 }

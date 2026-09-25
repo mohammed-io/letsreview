@@ -395,6 +395,24 @@ Examples:
 ./letsreview -open .
 ```
 
+### `letsreview sweep`
+
+Deletes review data for branches that no longer exist in their repos (see
+[Branch sweep](#branch-sweep-gone-branches) for the full semantics). The
+database is resolved like `mcp`: `--db`, then config `[db].path`, then
+`LETSREVIEW_DB`, then `~/.letsreview/letsreview.db`.
+
+```sh
+letsreview sweep                        # dry run: lists candidates, deletes nothing
+letsreview sweep --live                 # delete the gone-branch rows
+letsreview sweep --live --merged        # also sweep branches fully merged into main/master
+letsreview sweep --db /path/to/review.db --live
+```
+
+The default is a dry run — candidates print with the rows that would go.
+`--live` performs the sweep; `--merged` adds branches that still exist but
+are fully merged into their base (`main`, else `master`).
+
 ## Configuration
 
 Two optional TOML files configure letsreview:
@@ -1023,7 +1041,9 @@ Input:
   "repoPath": "/absolute/path/to/repo",
   "mode": "working",
   "baseRef": "",
-  "headRef": ""
+  "headRef": "",
+  "harness": "agy",
+  "model": "gemini-3.8-flash-low"
 }
 ```
 
@@ -1035,14 +1055,68 @@ Input:
 
 For `refs`, provide `baseRef` and `headRef`.
 
-Output includes:
+`harness` and `model` are optional and decide which agent harnesses run the
+review passes. Each value resolves in this order: the explicit tool
+parameter, then the project config (`.letsreview/config.toml`,
+`[harness.<pass>]` before `[harness]`), then the global config
+(`~/.letsreview/config.toml`), then the built-in defaults. The layers pass
+(the pipeline's first pass) decides whether a harness is configured at all.
 
-- `sessionId`
-- `url`
-- `projectID`
-- `files`
-- `summary`
-- `lastEventSeq`
+#### Clarify (`needs_input`)
+
+If neither the tool call nor any config file selects a harness,
+`request_code_review` returns a **normal result** (never an error) and
+starts nothing — no project, no session:
+
+```json
+{
+  "status": "needs_input",
+  "question": "Which harness should run this review?",
+  "options": [
+    { "name": "agy", "defaultModel": "gemini-3.8-flash-low", "structuredOutput": true, "readOnlySandbox": true },
+    { "name": "codex", "defaultModel": "gemini-3.8-flash-low", "structuredOutput": true, "readOnlySandbox": true },
+    { "name": "opencode", "defaultModel": "gemini-3.8-flash-low", "structuredOutput": true, "readOnlySandbox": false }
+  ]
+}
+```
+
+The calling agent relays the question to the user, then calls
+`request_code_review` again with the chosen `harness` (and optionally
+`model`). An unknown `harness` value fails closed with a tool error naming
+the supported options (`agy`, `codex`, `opencode`) — the same fail-closed
+rule the pipeline enforces at launch. `model` ids pass through to the
+harness CLI unvalidated.
+
+#### Start (`started`)
+
+When a harness is resolved — explicitly, or from project/global config —
+the review starts immediately (no clarify) and the result echoes exactly
+what will run:
+
+```json
+{
+  "status": "started",
+  "sessionId": "...",
+  "url": "http://127.0.0.1:55492/#/project/<id>/overview",
+  "projectID": "...",
+  "files": 3,
+  "summary": "...",
+  "lastEventSeq": 0,
+  "harness": "agy",
+  "model": "gemini-3.8-flash-low",
+  "passes": [
+    { "name": "layers", "harness": "agy", "model": "gemini-3.8-flash-low" },
+    { "name": "describe", "harness": "agy", "model": "gemini-3.8-flash-low" },
+    { "name": "security", "harness": "agy", "model": "gemini-3.8-flash-low" },
+    { "name": "review", "harness": "agy", "model": "gemini-3.8-flash-low" }
+  ]
+}
+```
+
+`harness`/`model` mirror the layers pass; `passes` lists every pass in
+pipeline order — per-pass `[harness.<pass>]` config overrides where set,
+the shared values otherwise. The calling agent can state the decision
+verbatim, e.g. "Running your review with agy (gemini-3.8-flash-low)".
 
 After this returns, periodically call `get_pending_events` with `sessionId` and `lastEventSeq` to detect new events.
 
@@ -1154,6 +1228,7 @@ Creates `explanation_submitted` event. Explanation appears inline in reviewer's 
 Recommended agent flow:
 
 1. Call `request_code_review` → get `sessionId` + `lastEventSeq`
+   - `status: "needs_input"` instead? Relay the question and options to the user, then re-call with their chosen `harness` (and optionally `model`)
 2. Periodically call `get_pending_events` with `sessionId` + `afterSeq`
 3. On `explanation_requested` → call `submit_explanation`
 4. On `review_submitted` → call `get_review_result` to get comments
@@ -1307,6 +1382,36 @@ before serving — every `running` row becomes `errored` with
 `error_message = 'interrupted by server restart'`. Seeing that message is
 the expected mark of a crashed run, not a bug: the UI reports the run as
 failed and offers the usual retry.
+
+### Branch sweep (gone branches)
+
+Branches are first-class rows: every branch the server saw gets one, and
+pipeline runs, sessions, diagrams and events hang off it. When a branch is
+merged and then deleted in its repo — the normal end of a review branch —
+its row is stale data, and the sweep cleans it up:
+
+- **On every server boot** (right after the orphan-run repair) each
+  branches row is checked against its repo with
+  `git rev-parse --verify --quiet refs/heads/<name>`. A gone ref deletes
+  the row; the foreign-key cascades remove that branch's runs, summaries,
+  diagrams, sessions, explanations, explanation requests and events.
+- A **repo directory that no longer exists** counts as finished work: all
+  of its branch rows are swept.
+- Present branches are kept — merged or not. The boot sweep never touches
+  merged-but-present branches; the CLI's `--merged` flag sweeps those on
+  demand (base is `main`, else `master`).
+
+The **project row always stays** — the sweep sweeps branches, never
+projects. **Comment history always survives**: comments detach (their
+session and branch references go NULL) and keep their `branch_name`
+snapshot, so old feedback stays readable after the branch and its sessions
+are gone. Each sweep logs one line per branch:
+
+```txt
+swept <project path> <branch>: N runs, M sessions, K comments kept
+```
+
+The manual sweep (dry run by default) is [`letsreview sweep`](#letsreview-sweep).
 
 ### Legacy import (one-time, best-effort)
 

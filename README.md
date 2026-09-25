@@ -105,6 +105,8 @@ letsreview <repo>
 
 Harness, model, server address, and second-opinion settings can also live in TOML config files (`~/.letsreview/config.toml`, `<repo>/.letsreview/config.toml`); explicit flags win over config, config wins over environment variables — the full key reference is in the [HANDBOOK](./HANDBOOK.md#configuration). `letsreview init` writes a starter config (`letsreview init -g` for the global one); an existing file is never overwritten without `--force`.
 
+Merged-and-deleted branches leave stale rows in the review database. `letsreview sweep` cleans them up — dry run by default, `--live` to delete, `--merged` to also drop fully merged branches — and the server sweeps gone branches on every boot. Comment history always survives a sweep.
+
 ### Multiple repos in one server
 
 The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects are deleted from the SQLite review store (their sessions and comments go with them).
@@ -127,7 +129,7 @@ The MCP server talks to your review server over HTTP: if one already listens on 
 
 | Tool | What it does |
 |------|-------------|
-| `request_code_review` | Creates session, opens browser, returns `sessionId` + `lastEventSeq` |
+| `request_code_review` | Clarifies harness/model when unconfigured (`needs_input`), then creates session, opens browser, echoes what runs + returns `sessionId` + `lastEventSeq` |
 | `get_pending_events` | Non-blocking poll for new events since last `seq` |
 | `get_review_result` | Returns latest submitted review with unresolved comments |
 | `resolve_feedback` | Marks a comment as resolved after agent applies the change |

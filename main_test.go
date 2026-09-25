@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mohammed-io/letsreview/internal/config"
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 func init() {
@@ -951,5 +953,183 @@ func TestInitCommandIsWired(t *testing.T) {
 	}
 	if err := initCmd.Args(initCmd, []string{}); err != nil {
 		t.Errorf("init must accept zero args: %v", err)
+	}
+}
+
+// makeSweepRepo builds the deterministic fixture repo the sweep tests
+// share: main with one commit, a merged branch (done), an unmerged branch
+// (feature), and a branch whose ref is already deleted (gone). Tests may
+// run git; the app never does.
+func makeSweepRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "Test User")
+	git("config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	git("add", "main.go")
+	git("commit", "-q", "-m", "initial")
+	git("branch", "done")
+	git("checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(dir, "feature.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write feature.go: %v", err)
+	}
+	git("add", "feature.go")
+	git("commit", "-q", "-m", "feature work")
+	git("checkout", "-q", "main")
+	git("branch", "gone")
+	git("branch", "-D", "gone")
+	return dir
+}
+
+// seedSweepProject plants one project row plus branch/run/session/comment
+// data for the three fixture branches, the way a previous server session
+// would have left them.
+func seedSweepProject(t *testing.T, dbPath, repo string) {
+	t.Helper()
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	pid, _, err := db.UpsertProject(repo, store.ProjectActive)
+	if err != nil {
+		t.Fatalf("upsert project: %v", err)
+	}
+	for _, name := range []string{"done", "feature", "gone"} {
+		branch, err := db.UpsertBranch(pid, name)
+		if err != nil {
+			t.Fatalf("upsert branch %s: %v", name, err)
+		}
+		if _, err := db.CreatePipelineRun(store.PipelineRun{
+			RunID: "run-" + name, ProjectID: pid, BranchID: branch.ID, State: store.RunSuccessful,
+		}); err != nil {
+			t.Fatalf("create run for %s: %v", name, err)
+		}
+		sessionID := "session-" + name
+		if _, err := db.CreateSession(store.Session{
+			ID: sessionID, ProjectID: pid, BranchID: branch.ID, Mode: "working",
+		}); err != nil {
+			t.Fatalf("create session for %s: %v", name, err)
+		}
+		if _, err := db.AddComment(store.Comment{
+			ID: "comment-" + name, SessionID: sessionID, BranchID: branch.ID, BranchName: name,
+			ProjectID: pid, FilePath: "main.go", StartLine: 1, EndLine: 1,
+			Body: "note on " + name, Source: store.CommentSourceHuman,
+		}); err != nil {
+			t.Fatalf("add comment for %s: %v", name, err)
+		}
+	}
+}
+
+// sweepCount reads one scalar count from the database file.
+func sweepCount(t *testing.T, dbPath, query string, args ...any) int {
+	t.Helper()
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("count %q: %v", query, err)
+	}
+	return n
+}
+
+// runSweepCLI drives `letsreview sweep` through cobra and returns stdout.
+func runSweepCLI(t *testing.T, dbPath string, args ...string) string {
+	t.Helper()
+	root := newRootCmd(context.Background())
+	root.SetArgs(append([]string{"sweep", "--db", dbPath}, args...))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("sweep %v: %v\n%s", args, err, out.String())
+	}
+	return out.String()
+}
+
+// TestSweepCommandDryRunDefaultAndLive drives `letsreview sweep` end to
+// end: the default is a dry run that lists candidates and deletes
+// nothing; --live performs the delete with the comment detaching and
+// surviving; --merged adds merged-but-present branches.
+func TestSweepCommandDryRunDefaultAndLive(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home) // no config files: the --db flag decides
+	repo := makeSweepRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "sweep.db")
+	seedSweepProject(t, dbPath, repo)
+
+	// Default: dry run. All three candidates that qualify are reported —
+	// only gone (merged done stays without --merged) — and nothing is
+	// deleted.
+	out := runSweepCLI(t, dbPath)
+	if !strings.Contains(out, "would sweep "+repo+" gone:") {
+		t.Fatalf("dry run must list the gone branch candidate, got:\n%s", out)
+	}
+	if strings.Contains(out, "done") || strings.Contains(out, "feature") {
+		t.Fatalf("dry run must not list present branches without --merged, got:\n%s", out)
+	}
+	if !strings.Contains(out, "rerun with --live to delete") {
+		t.Fatalf("dry run must point at --live, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM branches WHERE name IN ('done', 'feature', 'gone')`); got != 3 {
+		t.Fatalf("dry run deleted branch rows: %d of 3 remain", got)
+	}
+
+	// --live: gone goes; its run and session cascade; the comment detaches
+	// keeping its branch_name snapshot.
+	out = runSweepCLI(t, dbPath, "--live")
+	if !strings.Contains(out, fmt.Sprintf("swept %s gone: 1 runs, 1 sessions, 1 comments kept", repo)) {
+		t.Fatalf("live sweep log line missing, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM branches WHERE name = 'gone'`); got != 0 {
+		t.Fatalf("gone branch row must be deleted: %d left", got)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM sessions WHERE id = 'session-gone'`); got != 0 {
+		t.Fatalf("gone session must cascade: %d left", got)
+	}
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	var sid sql.NullString
+	var bid sql.NullInt64
+	var name string
+	if err := db.QueryRow(`SELECT session_id, branch_id, branch_name FROM comments WHERE id = 'comment-gone'`).
+		Scan(&sid, &bid, &name); err != nil {
+		t.Fatalf("load detached comment: %v", err)
+	}
+	db.Close()
+	if sid.Valid || bid.Valid || name != "gone" {
+		t.Fatalf("gone comment must survive detached with its snapshot, got session=%v branch=%v name=%q", sid, bid, name)
+	}
+
+	// --live --merged: done goes too; the unmerged feature stays.
+	out = runSweepCLI(t, dbPath, "--live", "--merged")
+	if !strings.Contains(out, "swept "+repo+" done:") {
+		t.Fatalf("merged live sweep must sweep done, got:\n%s", out)
+	}
+	if strings.Contains(out, "feature") {
+		t.Fatalf("the unmerged feature branch must never be swept, got:\n%s", out)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM branches WHERE name = 'feature'`); got != 1 {
+		t.Fatalf("feature branch must survive the merged sweep: %d rows", got)
+	}
+	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM branches WHERE name = 'done'`); got != 0 {
+		t.Fatalf("merged branch must be swept with --merged: %d left", got)
 	}
 }

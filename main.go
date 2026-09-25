@@ -27,6 +27,7 @@ import (
 	"github.com/mohammed-io/letsreview/internal/layergen"
 	"github.com/mohammed-io/letsreview/internal/mcp"
 	"github.com/mohammed-io/letsreview/internal/server"
+	"github.com/mohammed-io/letsreview/internal/store"
 	"github.com/mohammed-io/letsreview/internal/version"
 )
 
@@ -437,8 +438,81 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	initCmd.Flags().BoolP("global", "g", false, "write the global ~/.letsreview/config.toml instead of the project one")
 	initCmd.Flags().Bool("force", false, "overwrite an existing config file")
 
-	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd)
+	sweepCmd := &cobra.Command{
+		Use:   "sweep",
+		Short: "Delete review data for branches that no longer exist in their repos",
+		Long: "Delete branch rows (with their cascaded pipeline runs and sessions) " +
+			"for branches whose ref is gone from the project's repo — the normal " +
+			"state after a merge plus branch delete. The project row always stays " +
+			"and comment history always survives: comments detach (session/branch " +
+			"reference goes NULL) keeping their branch_name snapshot.\n\n" +
+			"The default is a dry run: candidates are printed with the rows that " +
+			"would go, nothing is deleted. Pass --live to perform the sweep. " +
+			"--merged also sweeps branches that still exist but are fully merged " +
+			"into main (or master). The server runs the gone-branch part of this " +
+			"sweep on every boot.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// No repo argument, so only the global config file applies (the
+			// same rule the mcp command follows).
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			// Same database tiers as the mcp command: --db > config [db].path >
+			// LETSREVIEW_DB > the store default (~/.letsreview/letsreview.db).
+			dbPath := flagString(cmd, "db")
+			if dbPath == "" {
+				dbPath = cfg.DB.Path
+			}
+			if dbPath == "" {
+				dbPath, err = server.DefaultStorePath()
+				if err != nil {
+					return err
+				}
+			}
+			live, _ := cmd.Flags().GetBool("live")
+			merged, _ := cmd.Flags().GetBool("merged")
+			return runSweep(cmd.OutOrStdout(), dbPath, live, merged)
+		},
+	}
+	sweepCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
+	sweepCmd.Flags().Bool("live", false, "perform the sweep (the default is a dry run that only reports)")
+	sweepCmd.Flags().Bool("merged", false, "also sweep branches that exist but are fully merged into main/master")
+
+	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd, sweepCmd)
 	return rootCmd
+}
+
+// runSweep opens the review database and runs one branch sweep pass. The
+// server's gone-branch rules apply (ref missing or repo directory gone);
+// with merged the merged-but-present branches join the candidates. Without
+// live the sweep is a dry run: candidates are reported, nothing deleted.
+func runSweep(stdout io.Writer, dbPath string, live, merged bool) error {
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return fmt.Errorf("open review store: %w", err)
+	}
+	defer db.Close()
+
+	swept, err := server.SweepBranches(db, server.SweepOptions{Live: live, IncludeMerged: merged})
+	if err != nil {
+		return err
+	}
+	for _, result := range swept {
+		if live {
+			fmt.Fprintf(stdout, "%s\n", result)
+			continue
+		}
+		fmt.Fprintf(stdout, "would sweep %s %s: %d runs, %d sessions, %d comments kept\n",
+			result.ProjectPath, result.Branch, result.Runs, result.Sessions, result.CommentsKept)
+	}
+	switch {
+	case len(swept) == 0:
+		fmt.Fprintln(stdout, "nothing to sweep")
+	case !live:
+		fmt.Fprintf(stdout, "%d branch(es) would be swept; rerun with --live to delete\n", len(swept))
+	}
+	return nil
 }
 
 // runInit writes the default config file: the global one under $HOME with
