@@ -3,6 +3,7 @@ import { useStack } from "../lib/api";
 import { allChangedFiles, useStackFiles } from "../lib/layer-api";
 import { useRoute } from "../router";
 import { openComposer } from "../lib/feedback";
+import { bigDiffFiles } from "../components/canvas/bigdiff";
 import { FileCard } from "./layer/DiffViewer";
 import SummariesRail from "./layer/SummariesRail";
 
@@ -58,7 +59,11 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
   // Full diffs, bulk-loaded once — never per file. Until it lands, cards
   // render from the overview metadata (headers immediately, diffs fill in).
   const bulkEntry = useStackFiles(true);
+  // Dev fixture: ?bigdiff in the hash replaces the server file list with a
+  // synthetic 50k-row diff so canvas scroll/perf is testable standalone.
+  const synthetic = useMemo(() => bigDiffFiles(), []);
   const files = useMemo(() => {
+    if (synthetic) return synthetic;
     if (bulkEntry.status === "ready") {
       const titleOf = new Map<string, string>();
       for (const l of layers) for (const f of l.files) titleOf.set(f.path, l.title);
@@ -67,7 +72,7 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
         .sort((a, b) => a.path.localeCompare(b.path));
     }
     return allChangedFiles(layers);
-  }, [bulkEntry, layers]);
+  }, [synthetic, bulkEntry, layers]);
 
   // Jump to the routed file: scroll immediately, then re-anchor as the card's
   // real content mounts and placeholder heights above it settle.
@@ -87,8 +92,11 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
   // Vim-style keyboard navigation over diff rows: j/k or arrows move the
   // cursor, shift+move selects a range, c/Enter comments the cursor (or the
   // selection), h/l jump to the previous/next file, Escape clears selection.
-  const cursorIdx = useRef(-1);
-  const anchorIdx = useRef(-1);
+  // Canvas rows mount only inside the painted window, so the cursor and
+  // selection are tracked by element identity and re-resolved against the
+  // mounted rows on every key — indices would drift as the window slides.
+  const cursorRow = useRef<HTMLElement | null>(null);
+  const anchorRow = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -98,8 +106,9 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
       if (!main) return;
       const rows = [...main.querySelectorAll<HTMLElement>("[data-kbd-line]")];
       if (rows.length === 0) return;
+      const idxOf = (el: HTMLElement | null) => (el ? rows.indexOf(el) : -1);
 
-      const prev = cursorIdx.current < 0 ? 0 : cursorIdx.current;
+      const prev = Math.max(0, idxOf(cursorRow.current));
       let idx = prev;
       switch (e.key) {
         case "j":
@@ -128,7 +137,7 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
           const file = el.getAttribute("data-kbd-file") ?? "";
           const line = Number(el.getAttribute("data-kbd-line")) || 0;
           let endLine = line;
-          const a = anchorIdx.current;
+          const a = idxOf(anchorRow.current);
           if (a >= 0 && a !== prev) {
             const lo = Math.min(a, prev);
             const hi = Math.max(a, prev);
@@ -144,21 +153,22 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
           return;
         }
         case "Escape":
-          anchorIdx.current = -1;
+          anchorRow.current = null;
           rows.forEach((el) => el.classList.remove("kbd-range"));
           return;
         default:
           return;
       }
       e.preventDefault();
-      cursorIdx.current = idx;
+      cursorRow.current = rows[idx] ?? null;
       if (e.shiftKey) {
-        if (anchorIdx.current < 0) anchorIdx.current = prev;
+        if (!anchorRow.current) anchorRow.current = rows[prev] ?? null;
       } else {
-        anchorIdx.current = idx;
+        anchorRow.current = cursorRow.current;
       }
-      const lo = Math.min(anchorIdx.current < 0 ? idx : anchorIdx.current, idx);
-      const hi = Math.max(anchorIdx.current < 0 ? idx : anchorIdx.current, idx);
+      const a = idxOf(anchorRow.current);
+      const lo = Math.min(a < 0 ? idx : a, idx);
+      const hi = Math.max(a < 0 ? idx : a, idx);
       rows.forEach((el, i) => {
         el.classList.toggle("kbd-cursor", i === idx);
         el.classList.toggle("kbd-range", i >= lo && i <= hi && i !== idx);

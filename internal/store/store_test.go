@@ -100,7 +100,7 @@ func tableExists(t *testing.T, db *DB, name string) bool {
 }
 
 func TestOpenFreshFile(t *testing.T) {
-	db := openFile(t, nil, "nested", "letsreview.db") // shipped FS: no scripts yet
+	db := openFile(t, nil, "nested", "letsreview.db") // shipped FS: §1 schema
 	path := db.Path()
 
 	assertFileMode(t, path, 0o600)
@@ -109,11 +109,16 @@ func TestOpenFreshFile(t *testing.T) {
 	if !tableExists(t, db, "migrations") {
 		t.Fatal("migrations table missing after Open")
 	}
-	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 0 {
-		t.Fatalf("migrations rows = %d, want 0 (no shipped scripts yet)", got)
+	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 1 {
+		t.Fatalf("migrations rows = %d, want 1 (0001_init.sql)", got)
 	}
-	if got := mustVersion(t, db); got != 0 {
-		t.Fatalf("Version() = %d, want 0", got)
+	if got := mustVersion(t, db); got != 1 {
+		t.Fatalf("Version() = %d, want 1", got)
+	}
+	for _, table := range []string{"projects", "branches", "pipeline_runs"} {
+		if !tableExists(t, db, table) {
+			t.Fatalf("table %s missing after Open", table)
+		}
 	}
 
 	// WAL sidecars exist after the first write and must be as restrictive as

@@ -1,0 +1,462 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { ReviewFinding } from "../../types";
+import { CommentBlock, FindingBlock, type CommentDisplay } from "../../pages/layer/DiffRow";
+import {
+  COLORS,
+  LINE_HEIGHT,
+  MONO_STACK,
+  measureRows,
+  invalidateCharWidth,
+  type CanvasRow,
+  type RowMetrics,
+} from "./rows";
+import { BIGDIFF_MODE } from "./bigdiff";
+
+// ---------- canvas diff view ----------
+//
+// One <canvas> per file card paints only the rows intersecting the visible
+// window; a spacer div sized rows.length × lineHeight keeps the native
+// scrollbar honest. The canvas pane is position:sticky inside the spacer, so
+// it pins to the scrolling container with zero main-thread work per scroll
+// frame — only the canvas repaint (rAF-aligned) and, when the window slides
+// past the overscan, a small overlay re-render.
+//
+// Interactivity lives in a DOM overlay: transparent hit rows (carrying
+// data-kbd-file/-line/-kind so the existing keyboard handlers and click
+// flows keep working) plus comment/finding/composer panels pinned under
+// their anchor rows. Panels are plain DOM in spacer coordinates — they
+// scroll natively and never clip.
+
+const OVERSCAN_ROWS = 30;
+/** How far outside the painted window anchored blocks still render. */
+const BLOCK_LOOKBACK = 12;
+/** Monospace gutter/label size (DiffRow numbers are text-xs). */
+const NUM_FONT = `12px ${MONO_STACK}`;
+const CODE_FONT = `13px ${MONO_STACK}`;
+
+type ScrollHost = HTMLElement | typeof document.documentElement;
+
+/** Locate the container that actually scrolls this element. */
+function findScrollHost(el: HTMLElement): ScrollHost {
+  let cur = el.parentElement;
+  while (cur) {
+    const oy = getComputedStyle(cur).overflowY;
+    if (oy === "auto" || oy === "scroll") return cur;
+    cur = cur.parentElement;
+  }
+  return document.documentElement;
+}
+
+// Registry so cross-card jumps (summaries rail "go to line") can scroll a
+// canvas diff without depending on overlay rows being mounted.
+type CanvasJump = (line: number) => void;
+const jumps = new Map<string, Set<CanvasJump>>();
+
+export function scrollToCanvasLine(filePath: string, line: number): boolean {
+  const set = jumps.get(filePath);
+  if (!set || set.size === 0) return false;
+  for (const fn of set) fn(line);
+  return true;
+}
+
+export interface CanvasDiffViewProps {
+  filePath: string;
+  rows: CanvasRow[];
+  /** Comments by the line they render under (already side-resolved). */
+  commentsByLine: Map<number, CommentDisplay[]>;
+  findingsByLine: Map<number, ReviewFinding[]>;
+  /** New-file numbers claimed by an added line; deletions only anchor
+   * their blocks when no added line shares the number. */
+  addNewNos: Set<number>;
+  canComment: boolean;
+  onCommentLine?: (kind: "add" | "del", line: number) => void;
+  onResolve?: (id: string) => void;
+  /** Prebuilt composer panel + anchor, pinned under its row (always
+   * mounted while open so the draft survives scrolling). */
+  composer?: { kind: "add" | "del"; line: number; node: ReactNode } | null;
+}
+
+export const CanvasDiffView = memo(function CanvasDiffView({
+  filePath,
+  rows,
+  commentsByLine,
+  findingsByLine,
+  addNewNos,
+  canComment,
+  onCommentLine,
+  onResolve,
+  composer,
+}: CanvasDiffViewProps) {
+  const spacerRef = useRef<HTMLDivElement | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitWrapRef = useRef<HTMLDivElement | null>(null);
+  const hostRef = useRef<ScrollHost | null>(null);
+  const [hostH, setHostH] = useState(0);
+  const [fontTick, setFontTick] = useState(0);
+  const [visible, setVisible] = useState<{ first: number; last: number }>({
+    first: 0,
+    last: 0,
+  });
+
+  // Latest-model refs: scroll listeners stay bound while props move.
+  const metricsRef = useRef<RowMetrics | null>(null);
+  const flashRef = useRef<{ row: number; until: number } | null>(null);
+  const visibleRef = useRef(visible);
+  const rafRef = useRef(0);
+  const firstPaintMarked = useRef(false);
+
+  const metrics = useMemo(() => measureRows(rows), [rows, fontTick]);
+  metricsRef.current = metrics;
+
+  /** Row index → anchored overlay blocks (comments, findings). */
+  const anchors = useMemo(() => {
+    const byRow = new Map<number, { comments: CommentDisplay[]; findings: ReviewFinding[] }>();
+    let composerRow = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.kind === "collapsed") continue;
+      const line = r.kind === "add" ? r.newNo : r.kind === "del" && !addNewNos.has(r.oldNo) ? r.oldNo : -1;
+      const comments = line >= 0 ? commentsByLine.get(line) : undefined;
+      const findings = line >= 0 ? findingsByLine.get(line) : undefined;
+      if (comments?.length || findings?.length) {
+        byRow.set(i, { comments: comments ?? [], findings: findings ?? [] });
+      }
+      if (
+        composer &&
+        ((composer.kind === "add" && r.kind === "add" && r.newNo === composer.line) ||
+          (composer.kind === "del" && r.kind === "del" && r.oldNo === composer.line))
+      ) {
+        composerRow = i;
+      }
+    }
+    return { byRow, composerRow };
+  }, [rows, commentsByLine, findingsByLine, addNewNos, composer]);
+
+  const host = (): ScrollHost => {
+    if (!hostRef.current) {
+      hostRef.current = paneRef.current ? findScrollHost(paneRef.current) : document.documentElement;
+    }
+    return hostRef.current;
+  };
+
+  const paint = useCallback(() => {
+    rafRef.current = 0;
+    const canvas = canvasRef.current;
+    const pane = paneRef.current;
+    const spacer = spacerRef.current;
+    const m = metricsRef.current;
+    if (!canvas || !pane || !spacer || !m || m.rows.length === 0) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    // The canvas is contentWidth CSS px wide (wider than the pane when code
+    // overflows) — size the backing from the canvas's own box, not the
+    // pane's, or the bitmap stretches and blurs.
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const bw = Math.round(w * dpr);
+    const bh = Math.round(h * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Which rows does the card's intersection with the viewport cover?
+    const sRect = spacer.getBoundingClientRect();
+    const hRect = host().getBoundingClientRect();
+    const paneOffset = Math.min(
+      Math.max(hRect.top - sRect.top, 0),
+      Math.max(0, m.totalHeight - h),
+    );
+    const total = m.rows.length;
+    let first = Math.max(0, Math.floor(paneOffset / LINE_HEIGHT) - OVERSCAN_ROWS);
+    let last = Math.min(total - 1, Math.ceil((paneOffset + h) / LINE_HEIGHT) + OVERSCAN_ROWS);
+
+    // ---------- paint ----------
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.textBaseline = "middle";
+
+    const codeX = m.gutterWidth;
+    for (let i = first; i <= last; i++) {
+      const row = m.rows[i];
+      const y = i * LINE_HEIGHT - paneOffset;
+      if (row.kind === "collapsed") {
+        ctx.fillStyle = COLORS.collapsedBg;
+        ctx.fillRect(0, y, w, LINE_HEIGHT);
+        ctx.fillStyle = COLORS.collapsedBorder;
+        ctx.fillRect(0, y, w, 1);
+        ctx.fillRect(0, y + LINE_HEIGHT - 1, w, 1);
+        ctx.font = NUM_FONT;
+        ctx.textAlign = "left";
+        ctx.fillStyle = COLORS.collapsedFaint;
+        ctx.fillText("›", 12, y + LINE_HEIGHT / 2 + 0.5);
+        ctx.fillStyle = COLORS.collapsedText;
+        ctx.fillText(`${row.count} unmodified lines`, 32, y + LINE_HEIGHT / 2 + 0.5);
+        continue;
+      }
+      if (row.kind !== "ctx") {
+        const add = row.kind === "add";
+        ctx.fillStyle = add ? COLORS.addBg : COLORS.delBg;
+        ctx.fillRect(0, y, w, LINE_HEIGHT);
+        ctx.fillStyle = add ? COLORS.addBar : COLORS.delBar;
+        ctx.fillRect(0, y, 2, LINE_HEIGHT);
+      }
+      // gutter: old no, new no, +/-/space marker
+      ctx.font = NUM_FONT;
+      ctx.textAlign = "right";
+      ctx.fillStyle = COLORS.gutter;
+      if (row.oldNo > 0) ctx.fillText(String(row.oldNo), m.oldNumRight, y + LINE_HEIGHT / 2 + 0.5);
+      if (row.newNo > 0) ctx.fillText(String(row.newNo), m.newNumRight, y + LINE_HEIGHT / 2 + 0.5);
+      if (row.kind !== "ctx") {
+        ctx.textAlign = "left";
+        ctx.fillStyle = row.kind === "add" ? COLORS.addMarker : COLORS.delMarker;
+        ctx.fillText(row.kind === "add" ? "+" : "−", m.markerX, y + LINE_HEIGHT / 2 + 0.5);
+      }
+      // code
+      ctx.font = CODE_FONT;
+      ctx.textAlign = "left";
+      ctx.fillStyle = COLORS.code;
+      if (row.text) ctx.fillText(row.text, codeX, y + LINE_HEIGHT / 2 + 0.5);
+    }
+
+    // keyboard-jump flash (summaries rail → line)
+    const flash = flashRef.current;
+    if (flash && flash.row >= first && flash.row <= last) {
+      const y = flash.row * LINE_HEIGHT - paneOffset;
+      ctx.fillStyle = COLORS.cursorTint;
+      ctx.fillRect(0, y, w, LINE_HEIGHT);
+      ctx.fillStyle = COLORS.cursorBar;
+      ctx.fillRect(0, y, 2, LINE_HEIGHT);
+    }
+
+    // Hit rows ride the same offset the canvas just painted — written
+    // imperatively so scrolling never re-renders React.
+    const wrap = hitWrapRef.current;
+    if (wrap) {
+      wrap.style.transform = `translateY(${first * LINE_HEIGHT - paneOffset}px)`;
+    }
+
+    if (BIGDIFF_MODE) {
+      // Perf harness: paint counter + first-paint measure (bigdiff mode).
+      const dev = window as unknown as { __canvasPaints?: number };
+      dev.__canvasPaints = (dev.__canvasPaints ?? 0) + 1;
+      if (!firstPaintMarked.current) {
+        firstPaintMarked.current = true;
+        try {
+          performance.mark("canvas:first-paint");
+          if (performance.getEntriesByName("bigdiff:generated").length > 0) {
+            performance.measure(
+              "canvas:gen-to-first-paint",
+              "bigdiff:generated",
+              "canvas:first-paint",
+            );
+          }
+        } catch {
+          // marks unavailable — instrumentation only, never fatal
+        }
+      }
+    }
+
+    // Overlay window: only re-render when the painted window moved.
+    const prev = visibleRef.current;
+    if (prev.first !== first || prev.last !== last) {
+      visibleRef.current = { first, last };
+      setVisible({ first, last });
+    }
+  }, []);
+
+  const schedulePaint = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(paint);
+  }, [paint]);
+
+  const jumpToLine = useCallback(
+    (line: number) => {
+      const m = metricsRef.current;
+      const spacer = spacerRef.current;
+      if (!m || !spacer) return;
+      // First row whose anchor line matches (added → new no, deleted → old).
+      let row = -1;
+      for (let i = 0; i < m.rows.length; i++) {
+        const r = m.rows[i];
+        if ((r.kind === "add" && r.newNo === line) || (r.kind === "del" && r.oldNo === line) ||
+            (r.kind === "ctx" && (r.newNo === line || r.oldNo === line))) {
+          row = i;
+          break;
+        }
+      }
+      if (row < 0) return;
+      const h = host();
+      const sRect = spacer.getBoundingClientRect();
+      const hRect = h.getBoundingClientRect();
+      const target = sRect.top + row * LINE_HEIGHT - (hRect.top + h.clientHeight / 2);
+      h.scrollTop += target;
+      flashRef.current = { row, until: Date.now() + 1500 };
+      schedulePaint();
+      window.setTimeout(() => {
+        flashRef.current = null;
+        schedulePaint();
+      }, 1500);
+    },
+    [schedulePaint],
+  );
+
+  // Model swaps (live diff refresh) resize the canvas without a pane resize.
+  useEffect(() => {
+    schedulePaint();
+  }, [metrics, schedulePaint]);
+
+  // Wire listeners once; refs keep the handlers current.
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const h = host();
+    hostRef.current = h;
+    h.addEventListener("scroll", schedulePaint, { passive: true });
+    const ro = new ResizeObserver(() => {
+      setHostH(h.clientHeight);
+      schedulePaint();
+    });
+    ro.observe(pane);
+    ro.observe(h);
+    const onResize = () => schedulePaint();
+    window.addEventListener("resize", onResize);
+    // Remeasure when web fonts finish loading (metrics may predate the font).
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) {
+        invalidateCharWidth();
+        setFontTick((t) => t + 1);
+      }
+    });
+    schedulePaint();
+    return () => {
+      cancelled = true;
+      h.removeEventListener("scroll", schedulePaint);
+      ro.disconnect();
+      window.removeEventListener("resize", onResize);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    };
+  }, [schedulePaint]);
+
+  // Cross-card jump registry.
+  useEffect(() => {
+    let set = jumps.get(filePath);
+    if (!set) {
+      set = new Set();
+      jumps.set(filePath, set);
+    }
+    set.add(jumpToLine);
+    return () => {
+      set!.delete(jumpToLine);
+      if (set!.size === 0) jumps.delete(filePath);
+    };
+  }, [filePath, jumpToLine]);
+
+  if (rows.length === 0) return null;
+
+  const paneH = Math.min(metrics.totalHeight, hostH || metrics.totalHeight);
+  const { first, last } = visible;
+
+  // Hit rows for the visible window (+ data-kbd-* for keyboard flows).
+  const hitRows: ReactNode[] = [];
+  for (let i = first; i <= last && i < rows.length; i++) {
+    const row = rows[i];
+    if (row.kind === "collapsed") continue;
+    const clickable = canComment && onCommentLine && row.kind !== "ctx";
+    hitRows.push(
+      <div
+        key={i}
+        data-kbd-file={filePath}
+        data-kbd-kind={row.kind}
+        data-kbd-line={row.kind === "del" ? row.oldNo : row.newNo}
+        title={clickable ? "Click to comment on this line" : undefined}
+        className="absolute left-0 right-0"
+        style={{ top: (i - first) * LINE_HEIGHT, height: LINE_HEIGHT, cursor: clickable ? "pointer" : undefined }}
+        onClick={
+          clickable
+            ? () =>
+                onCommentLine!(
+                  row.kind as "add" | "del",
+                  row.kind === "add" ? row.newNo : row.oldNo,
+                )
+            : undefined
+        }
+      >
+        {/* tint target for the existing [data-kbd-line].kbd-cursor CSS */}
+        <div className="absolute inset-0" />
+      </div>,
+    );
+  }
+
+  // Anchored blocks near the window (composer always, draft safety).
+  const blocks: ReactNode[] = [];
+  const blockLo = Math.max(0, first - BLOCK_LOOKBACK);
+  const blockHi = Math.min(rows.length - 1, last + 1);
+  for (const [rowIdx, b] of anchors.byRow) {
+    if (rowIdx < blockLo || rowIdx > blockHi) continue;
+    blocks.push(
+      <div key={rowIdx} className="absolute inset-x-0 z-10" style={{ top: (rowIdx + 1) * LINE_HEIGHT }}>
+        {b.comments.map((c) => (
+          <CommentBlock key={c.id} comment={c} onResolve={onResolve} />
+        ))}
+        {b.findings.map((f) => (
+          <FindingBlock key={f.id} finding={f} />
+        ))}
+      </div>,
+    );
+  }
+
+  return (
+    <div ref={spacerRef} className="relative" style={{ height: metrics.totalHeight }}>
+      <div
+        ref={paneRef}
+        className="sticky top-0 overflow-x-auto overflow-y-hidden"
+        style={{ height: paneH, overscrollBehaviorX: "contain" }}
+      >
+        <canvas
+          ref={canvasRef}
+          className="block"
+          style={{ width: metrics.contentWidth, height: "100%" }}
+        />
+        {/* Hit layer: transparent rows over the painted window. paint() owns
+            the wrapper transform imperatively — React must not — so clicks
+            and kbd tints stay glued to the canvas rows without re-rendering
+            on every scroll frame. */}
+        {hitRows.length > 0 && (
+          <div
+            ref={hitWrapRef}
+            className="absolute left-0"
+            style={{
+              top: 0,
+              width: metrics.contentWidth,
+              height: (last - first + 1) * LINE_HEIGHT,
+            }}
+          >
+            {hitRows}
+          </div>
+        )}
+      </div>
+      {/* anchored comment/finding/composer panels — DOM, native scroll */}
+      {blocks}
+      {anchors.composerRow >= 0 && composer ? (
+        <div className="absolute inset-x-0 z-10" style={{ top: (anchors.composerRow + 1) * LINE_HEIGHT }}>
+          {composer.node}
+        </div>
+      ) : null}
+    </div>
+  );
+});

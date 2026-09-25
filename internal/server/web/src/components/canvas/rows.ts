@@ -1,0 +1,179 @@
+// Flat row model for the canvas diff renderer. parseUnifiedDiff's sections
+// are rebuilt into one dense array where every row — changed line, context
+// line, or collapsed bar — occupies exactly one fixed-height slot, so the
+// canvas can paint any window with pure arithmetic and the spacer div can
+// size the native scrollbar as rows.length × lineHeight.
+import type { DiffSection } from "../../types";
+
+export type CanvasRowKind = "ctx" | "add" | "del" | "collapsed";
+
+export interface CanvasRow {
+  /** Slot offset from the top of the diff: y === index × lineHeight. */
+  y: number;
+  kind: CanvasRowKind;
+  oldNo: number;
+  newNo: number;
+  /** Code text with tabs expanded to 8-column stops (canvas won't). */
+  text: string;
+  /** collapsed rows: how many unmodified lines the bar stands for. */
+  count: number;
+  /** Index into the source DiffSection[] this row came from. */
+  sectionIndex: number;
+}
+
+/** Fixed line height: matches the DOM renderer's leading-[22px]. */
+export const LINE_HEIGHT = 22;
+
+/** Matches tailwind's font-mono stack; canvas sizes are built from it. */
+export const MONO_STACK =
+  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace';
+
+/** 13px code font — same size as DiffRow's text-[13px]. */
+export const MONO_FONT = `13px ${MONO_STACK}`;
+
+// Design tokens mirrored from tailwind.config.js (diff / ink / txt scales) —
+// the canvas cannot read Tailwind classes, so the values live here once.
+export const COLORS = {
+  bg: "#131316", // bg of the diff card body (ink-900)
+  code: "#c9d1d9", // DiffRow CODE_CLS text color
+  gutter: "#6e7681", // DiffRow NUM_CLS text color
+  addBg: "#12271a", // diff-addBg
+  addBar: "#3fb970", // diff-addBar
+  addMarker: "#7ee2a8", // diff-addTxt
+  delBg: "#2b1618", // diff-delBg
+  delBar: "#e5534b", // diff-delBar
+  delMarker: "#f1998f", // diff-delTxt
+  collapsedBg: "#17171a", // ink-850 (CollapsedBar bg)
+  collapsedBorder: "#26262b", // ink-700 (CollapsedBar border-y)
+  collapsedText: "#8b8b94", // txt-lo
+  collapsedFaint: "#6b6b74", // txt-faint (chevron)
+  cursorBar: "#58a6ff", // [data-kbd-line].kbd-cursor inset bar
+  cursorTint: "rgba(88, 166, 255, 0.16)",
+} as const;
+
+/** Expand tabs to the next 8-column stop, like `pre` rendering. */
+export function expandTabs(text: string, tabSize = 8): string {
+  if (!text.includes("\t")) return text;
+  let out = "";
+  let col = 0;
+  for (const ch of text) {
+    if (ch === "\t") {
+      const next = col + (tabSize - (col % tabSize));
+      out += " ".repeat(next - col);
+      col = next;
+    } else {
+      out += ch;
+      col++;
+    }
+  }
+  return out;
+}
+
+let charWidthCache: number | null = null;
+
+/** Width of one monospace cell, measured once per session via canvas. */
+export function charWidth(): number {
+  if (charWidthCache != null) return charWidthCache;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.font = MONO_FONT;
+    charWidthCache = ctx.measureText("M").width || 7.8;
+  } else {
+    charWidthCache = 7.8; // Menlo 13px advance — unreachable in practice
+  }
+  return charWidthCache;
+}
+
+/** Drop the cached cell width (web font finished loading after first use). */
+export function invalidateCharWidth(): void {
+  charWidthCache = null;
+}
+
+export interface RowMetrics {
+  rows: CanvasRow[];
+  /** Fixed per-row height. */
+  lineHeight: number;
+  /** Total scrollable height: rows.length × lineHeight. */
+  totalHeight: number;
+  /** Left inset of the code column (gutter width). */
+  gutterWidth: number;
+  /** Right edge x of the old-number column. */
+  oldNumRight: number;
+  /** Right edge x of the new-number column. */
+  newNumRight: number;
+  /** x of the +/-/space marker column. */
+  markerX: number;
+  /** Canvas CSS width: gutter + widest line + padding (≥ content). */
+  contentWidth: number;
+}
+
+const GUTTER_PAD_L = 8;
+const MIN_DIGITS = 3;
+const CODE_PAD_R = 24;
+/** Canvas backings die above ~16k CSS px; long lines clip instead. */
+const MAX_CONTENT_WIDTH = 16000;
+
+/** Measure gutter columns and the widest line for a row model. */
+export function measureRows(rows: CanvasRow[]): RowMetrics {
+  const cw = charWidth();
+  let digits = MIN_DIGITS;
+  let maxCols = 0;
+  for (const r of rows) {
+    const d = String(Math.max(r.oldNo, r.newNo)).length;
+    if (d > digits) digits = d;
+    if (r.text.length > maxCols) maxCols = r.text.length;
+  }
+  const oldNumRight = GUTTER_PAD_L + digits * cw;
+  const newNumRight = oldNumRight + (digits + 1) * cw;
+  const markerX = newNumRight + cw * 0.5;
+  const gutterWidth = markerX + cw * 1.5;
+  const contentWidth = Math.min(
+    MAX_CONTENT_WIDTH,
+    Math.max(gutterWidth + maxCols * cw + CODE_PAD_R, gutterWidth + 40),
+  );
+  return {
+    rows,
+    lineHeight: LINE_HEIGHT,
+    totalHeight: rows.length * LINE_HEIGHT,
+    gutterWidth,
+    oldNumRight,
+    newNumRight,
+    markerX,
+    contentWidth,
+  };
+}
+
+/** Flatten parseUnifiedDiff sections into the paint-ready row model. */
+export function buildCanvasRows(sections: DiffSection[]): CanvasRow[] {
+  const rows: CanvasRow[] = [];
+  for (let si = 0; si < sections.length; si++) {
+    const section = sections[si];
+    if (section.type === "collapsed") {
+      rows.push({
+        y: rows.length * LINE_HEIGHT,
+        kind: "collapsed",
+        oldNo: 0,
+        newNo: 0,
+        text: "",
+        count: section.count,
+        sectionIndex: si,
+      });
+      continue;
+    }
+    for (const row of section.rows) {
+      rows.push({
+        y: rows.length * LINE_HEIGHT,
+        kind: row.type,
+        oldNo: row.type === "ctx" || row.type === "del" ? row.oldNo : 0,
+        newNo: row.type === "ctx" || row.type === "add" ? row.newNo : 0,
+        text: expandTabs(
+          row.type === "add" ? row.newCode : row.type === "del" ? row.oldCode : row.oldCode,
+        ),
+        count: 0,
+        sectionIndex: si,
+      });
+    }
+  }
+  return rows;
+}

@@ -1,14 +1,13 @@
-import { Fragment, useCallback, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import type { DiffRow as DiffRowT, HunkSummary, Layer, LayerFile, ReviewFinding } from "../../types";
+import { useCallback, useMemo, useRef, useState } from "react";
+import type { HunkSummary, Layer, LayerFile, ReviewFinding } from "../../types";
 import { parseUnifiedDiff } from "../files/parseDiff";
+import { CanvasDiffView, scrollToCanvasLine } from "../../components/canvas/DiffCanvas";
+import { buildCanvasRows } from "../../components/canvas/rows";
 import { toggleViewed, useUi } from "../../store";
 import { useStack } from "../../lib/api";
 import { useStackFile, useStackFiles } from "../../lib/layer-api";
-import { FileHighlightProvider } from "../../lib/gpu-highlight";
 import { addComment, closeComposer, openComposer, resolveComment, useReview } from "../../lib/feedback";
 import { resetSeen, setSeen, summaryKey, useSeen } from "../../lib/seen";
-import type { CommentDisplay } from "./DiffRow";
 import {
   IconArrowUpRight,
   IconCheckCircle,
@@ -23,7 +22,7 @@ import {
   IconRefresh,
 } from "../../ui/icons";
 import { Chip, IconBtn, Kbd } from "../../ui/kit";
-import { CommentBlock, DiffRow, FindingBlock, severityTone } from "./DiffRow";
+import { CommentBlock, FindingBlock, severityTone, type CommentDisplay } from "./DiffRow";
 
 // ---------- inline comment composer ----------
 
@@ -100,19 +99,6 @@ function CommentComposer({
   );
 }
 
-// ---------- collapse bar between sections ----------
-
-function CollapseBar({ count }: { count: number }) {
-  return (
-    <div className="flex h-8 items-center gap-2 border-y border-ink-700 bg-ink-850 px-3 text-xs text-txt-lo">
-      <IconBtn label="Expand lines">
-        <IconChevronDown size={12} />
-      </IconBtn>
-      <span>{count} unmodified lines</span>
-    </div>
-  );
-}
-
 // ---------- whitespace-only empty state ----------
 
 function WhitespaceBody() {
@@ -166,8 +152,11 @@ const HUNK_SEV_TONE: Record<string, "red" | "orange" | "neutral"> = {
 type SevFilter = "all" | "high" | "medium" | "low";
 
 /** Scroll the diff to a line and flash the keyboard cursor on it. Shared
- * with the summaries rail, which lives outside the file cards. */
+ * with the summaries rail, which lives outside the file cards. Canvas cards
+ * register a jump handler (their overlay rows only exist for the painted
+ * window); the DOM query stays as fallback for non-canvas rows. */
 export function scrollToDiffLine(filePath: string, line: number) {
+  if (scrollToCanvasLine(filePath, line)) return;
   const row = document.querySelector(
     `[data-kbd-file="${CSS.escape(filePath)}"][data-kbd-line="${line}"]`,
   );
@@ -461,10 +450,9 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
     return map;
   }, [fileComments]);
 
-  const onCommentLine = (row: DiffRowT) => {
+  const onCommentLine = (kind: "add" | "del", line: number) => {
     if (!canComment) return;
-    if (row.type === "add") openComposer(file.path, row.newNo, false, "add");
-    if (row.type === "del") openComposer(file.path, row.oldNo, false, "del");
+    openComposer(file.path, line, false, kind);
   };
 
   const resolve = (id: string) => void resolveComment(id);
@@ -520,6 +508,10 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
     [fileFindings, claimable],
   );
 
+  // Flat row model for the canvas renderer — one slot per changed/context
+  // line or collapsed bar; numbering comes straight from parseUnifiedDiff.
+  const canvasRows = useMemo(() => buildCanvasRows(sections), [sections]);
+
   // Line comments anchor to new-file line numbers when possible (the server's
   // line convention); deleted lines only claim a number when no added line
   // shares it, so one number never paints two panes.
@@ -534,49 +526,16 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
     return set;
   }, [sections]);
 
-  const renderRow = (row: DiffRowT, key: number): ReactNode => {
-    // All comments anchored to this line render, stacked (never dropped).
-    const lineComments =
-      row.type === "add"
-        ? byNew.get(row.newNo)
-        : row.type === "del" && !addNewNos.has(row.oldNo)
-          ? byNew.get(row.oldNo)
-          : undefined;
-    // Findings anchor like comments: added lines claim new numbers first.
-    const lineFindings =
-      row.type === "add"
-        ? findingsByLine.get(row.newNo)
-        : row.type === "del" && !addNewNos.has(row.oldNo)
-          ? findingsByLine.get(row.oldNo)
-          : undefined;
-    const composerNode =
-      composerHere && !composer?.fileLevel && composer.line !== 0 && composer.kind === row.type &&
-      ((row.type === "add" && row.newNo === composer.line) ||
-        (row.type === "del" && row.oldNo === composer.line)) ? (
-        <CommentComposer filePath={file.path} anchorLine={composer.line} fileLevel={false} />
-      ) : null;
-    return (
-      <Fragment key={key}>
-        {/* data-kbd-* drives the vim-style cursor/selection in the files view */}
-        <div
-          className="contents"
-          data-kbd-file={file.path}
-          data-kbd-kind={row.type}
-          data-kbd-line={row.type === "del" ? row.oldNo : row.newNo}
-        >
-          <DiffRow
-            row={row}
-            lang={file.lang}
-            comments={lineComments}
-            onResolve={resolve}
-            onComment={canComment ? onCommentLine : undefined}
-          />
-        </div>
-        {lineFindings?.map((f) => <FindingBlock key={f.id} finding={f} />)}
-        {composerNode}
-      </Fragment>
-    );
-  };
+  // Line-comment/finding/composer panels are pinned under their anchor rows
+  // inside CanvasDiffView; the canvas paints rows, DOM carries interactivity.
+  const lineComposer =
+    composerHere && composer && !composer.fileLevel && composer.line !== 0
+      ? {
+          kind: composer.kind === "del" ? ("del" as const) : ("add" as const),
+          line: composer.line,
+          node: <CommentComposer filePath={file.path} anchorLine={composer.line} fileLevel={false} />,
+        }
+      : null;
 
   const slash = file.path.lastIndexOf("/");
   const dir = slash === -1 ? "" : file.path.slice(0, slash + 1);
@@ -690,41 +649,41 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
             Couldn't load this file's diff — is the letsreview server still running?
           </div>
         ) : (
-          <FileHighlightProvider path={file.path} sections={sections}>
-            <div>
-              {/* per-hunk change summaries from the layering pass */}
-              {showSums && (renderFile.hunkSummaries?.length ?? 0) > 0 ? (
-                <HunkSummaryList
-                  file={renderFile}
-                  sections={sections}
-                  canComment={canComment}
-                />
-              ) : null}
-              {/* file-level comments and the file-level composer */}
-              {composerHere && composer?.fileLevel ? (
-                <CommentComposer filePath={file.path} anchorLine={0} fileLevel />
-              ) : null}
-              {fileComments
-                .filter((c) => c.startLine === 0)
-                .map((c) => (
-                  <CommentBlock key={c.id} comment={c} onResolve={resolve} />
-                ))}
-              {/* findings whose line is not a rendered change (context,
-                  collapsed, or truncated) render once at the top */}
-              {unanchoredFindings.map((f) => (
-                <FindingBlock key={f.id} finding={f} showLine={f.line !== 0} />
+          <div>
+            {/* per-hunk change summaries from the layering pass */}
+            {showSums && (renderFile.hunkSummaries?.length ?? 0) > 0 ? (
+              <HunkSummaryList
+                file={renderFile}
+                sections={sections}
+                canComment={canComment}
+              />
+            ) : null}
+            {/* file-level comments and the file-level composer */}
+            {composerHere && composer?.fileLevel ? (
+              <CommentComposer filePath={file.path} anchorLine={0} fileLevel />
+            ) : null}
+            {fileComments
+              .filter((c) => c.startLine === 0)
+              .map((c) => (
+                <CommentBlock key={c.id} comment={c} onResolve={resolve} />
               ))}
-              {sections.map((sec, s) =>
-                sec.type === "collapsed" ? (
-                  <CollapseBar key={s} count={sec.count} />
-                ) : (
-                  <Fragment key={s}>
-                    {sec.rows.map((row, r) => renderRow(row, r))}
-                  </Fragment>
-                ),
-              )}
-            </div>
-          </FileHighlightProvider>
+            {/* findings whose line is not a rendered change (context,
+                collapsed, or truncated) render once at the top */}
+            {unanchoredFindings.map((f) => (
+              <FindingBlock key={f.id} finding={f} showLine={f.line !== 0} />
+            ))}
+            <CanvasDiffView
+              filePath={file.path}
+              rows={canvasRows}
+              commentsByLine={byNew}
+              findingsByLine={findingsByLine}
+              addNewNos={addNewNos}
+              canComment={canComment}
+              onCommentLine={onCommentLine}
+              onResolve={resolve}
+              composer={lineComposer}
+            />
+          </div>
         ))}
     </div>
   );

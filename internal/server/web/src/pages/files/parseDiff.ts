@@ -1,13 +1,12 @@
 // Client-side unified-diff parser. The server ships each file's raw
 // `diff` string; this port of the old Go section builder turns it into the
 // render sections the diff components consume: inter-hunk gaps and long
-// context runs collapse to bars, and a 900-row cap bounds rendering per
-// file. Line numbering must match the server's old parser exactly —
-// comments and findings anchor to these numbers.
+// context runs collapse to bars. Rendering is bounded by canvas
+// virtualization, not a row cap. Line numbering must match the server's old
+// parser exactly — comments and findings anchor to these numbers.
 import type { DiffRow, DiffSection } from "../../types";
 
 const CONTEXT_RUN = 8;
-const MAX_ROWS = 900;
 
 interface ParsedRow {
   kind: "ctx" | "add" | "del";
@@ -71,9 +70,8 @@ function parseHunks(diff: string): ParsedHunk[] {
 
 /**
  * Build render sections from a file's raw unified diff: collapsed bars
- * between hunks, context runs chunked at 8 with collapsed bars between
- * chunks, and a hard 900-row cap (the overflow becomes one trailing
- * collapsed bar — mirroring the previous server-side builder).
+ * between hunks and context runs chunked at 8 with collapsed bars between
+ * chunks. Every changed line renders; the canvas renderer virtualizes.
  */
 export function parseUnifiedDiff(diff: string): DiffSection[] {
   if (!diff) return [];
@@ -81,8 +79,6 @@ export function parseUnifiedDiff(diff: string): DiffSection[] {
   if (hunks.length === 0) return [];
 
   const sections: DiffSection[] = [];
-  let rendered = 0;
-  let truncated = false;
   let prevOldEnd = 0;
   let prevNewEnd = 0;
 
@@ -113,7 +109,6 @@ export function parseUnifiedDiff(diff: string): DiffSection[] {
       );
       sections.push({ type: "rows", rows });
     }
-    rendered += run.length;
   };
 
   for (const [hi, h] of hunks.entries()) {
@@ -125,10 +120,6 @@ export function parseUnifiedDiff(diff: string): DiffSection[] {
     }
     let run: ParsedRow[] = [];
     for (const row of h.rows) {
-      if (rendered >= MAX_ROWS) {
-        truncated = true;
-        break;
-      }
       if (run.length > 0 && run[run.length - 1].kind !== row.kind && (row.kind === "ctx" || run[0].kind === "ctx")) {
         flushCtx(run);
         run = [];
@@ -136,13 +127,8 @@ export function parseUnifiedDiff(diff: string): DiffSection[] {
       run.push(row);
     }
     flushCtx(run);
-    if (truncated) break;
     prevOldEnd = h.oldStart + h.oldCount;
     prevNewEnd = h.newStart + h.newCount;
-  }
-  if (truncated) {
-    const remaining = Math.max(1, hunks.reduce((n, h) => n + h.rows.filter((r) => r.kind !== "ctx").length, 0) - rendered);
-    if (remaining > 0) sections.push({ type: "collapsed", count: remaining });
   }
   return sections;
 }

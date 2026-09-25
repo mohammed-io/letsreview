@@ -635,11 +635,27 @@ Session diffs are snapshots. If files change later, create a new session.
 
 ## Diff Rendering
 
-Diffs render as DOM split rows (old pane | new pane) inside file cards.
+Diffs render on a virtualized `<canvas>` — one per file card — inside the
+files view and layer files view.
 
-- unchanged runs longer than 8 lines collapse behind an "N unmodified lines"
-  bar
-- very large files truncate at 900 changed rows per file
+- only the rows intersecting the visible window are painted; a spacer div
+  sized `rows × 22px` keeps the native scrollbar, so even a 50k-line file
+  scrolls smoothly (first paint of a 50k-row diff lands well under 100ms)
+- each row shows old + new line numbers and a `+` / `−` / space marker;
+  added/deleted rows carry the green/red tints; no soft wrap — long lines
+  scroll horizontally within the canvas
+- unchanged runs longer than 8 lines collapse behind an "N unmodified
+  lines" bar; there is no per-file row cap
+- clicks and keyboard interactions live in a DOM overlay above the canvas:
+  transparent per-row hit targets carry the `data-kbd-*` attributes, and
+  comments, findings and the comment composer are pinned under their anchor
+  rows
+- rows paint as plain monospace text (terminal-style); the gpu-lexer
+  syntax highlighting of the previous DOM renderer is not applied to canvas
+  rows yet
+- a dev-only fixture renders a synthetic 50k-line diff without a server:
+  add `?bigdiff` (or `?bigdiff=<rows>`) to the hash of the files view, e.g.
+  `#/project/<projectID>/files?bigdiff`
 - **"Should be git ignored" alert layer**: files that match the repo's own
   ignore rules despite being tracked (exact, via `git check-ignore
   --no-index`), well-known generated-artifact patterns heuristically
@@ -650,13 +666,9 @@ Diffs render as DOM split rows (old pane | new pane) inside file cards.
   heuristic-only and AI-only matches carry a `maybeIgnored` flag (exact
   repo-rule matches do not). Uncovered diff files also merge into the layering data's own "Additional
   changes" layer instead of creating a same-titled duplicate
-- syntax highlighting is powered by `gpu-lexer` (npm), a small language-agnostic
-  WebGPU model that runs entirely in the browser — no code leaves the machine.
-  Each visible file version (old and new text rebuilt from the diff rows) is
-  parsed whole-file once, and the resulting spans are sliced per diff line
-- browsers without WebGPU, or any line not yet parsed, fall back to the
-  built-in regex tokenizer, so the diff never renders unhighlighted or blocked.
-  Collapsed files and whitespace-only bodies skip GPU parsing entirely
+- syntax highlighting was powered by `gpu-lexer` (npm) in the previous DOM
+  row renderer (`DiffRow.tsx`, kept until the follow-up cleanup ticket);
+  canvas rows are plain text and skip GPU parsing entirely
 - highlighting is approximate token coloring; it is not language-server
   semantic highlighting
 - a minimap on the right edge of the layer page tracks position and marks
