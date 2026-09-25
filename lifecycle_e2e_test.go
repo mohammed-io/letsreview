@@ -355,6 +355,14 @@ func TestServerSIGKILLRecoversOrphanRunOnRestart(t *testing.T) {
 		return overallOf(body) == "failed"
 	})
 
+	// Stop the restarted server before inspecting the store: the review
+	// database is single-owner, so a second opener is refused while it
+	// runs (stop the server or join it — the exact operator flow).
+	_ = restarted.Process.Signal(syscall.SIGTERM)
+	if code := waitProcessExit(t, restarted, 25*time.Second); code != 0 {
+		t.Fatalf("expected clean exit 0 after restart SIGTERM, got %d", code)
+	}
+
 	// The row itself carries the restart message.
 	sdb2, err := store.Open(db)
 	if err != nil {

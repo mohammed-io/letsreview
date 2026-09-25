@@ -10,7 +10,7 @@ import (
 )
 
 // getFeedback decodes the get_feedback tool result.
-func getFeedback(t *testing.T, srv *MCPServer, sessionID string) server.PendingFeedback {
+func getFeedback(t *testing.T, srv *MCPServer, sessionID string) FeedbackPayload {
 	t.Helper()
 	out, err := srv.doGetFeedback(context.Background(), sessionID)
 	if err != nil {
@@ -20,7 +20,7 @@ func getFeedback(t *testing.T, srv *MCPServer, sessionID string) server.PendingF
 	if err != nil {
 		t.Fatalf("marshal feedback: %v", err)
 	}
-	var pending server.PendingFeedback
+	var pending FeedbackPayload
 	if err := json.Unmarshal(encoded, &pending); err != nil {
 		t.Fatalf("decode feedback: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestMCPFeedbackLoopOwnServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get review result: %v", err)
 	}
-	review := out.(*server.SubmittedReview)
+	review := out.(ReviewResultPayload)
 	if len(review.Comments) != 1 || review.Comments[0].ID != second {
 		t.Fatalf("expected only the unresolved comment %s, got %+v", second, review.Comments)
 	}
@@ -192,7 +192,7 @@ func TestMCPFeedbackLoopJoinedRootServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get review result: %v", err)
 	}
-	review := out.(*server.SubmittedReview)
+	review := out.(ReviewResultPayload)
 	if len(review.Comments) != 1 || review.Comments[0].ID != first {
 		t.Fatalf("expected only the unresolved comment %s, got %+v", first, review.Comments)
 	}

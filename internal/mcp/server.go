@@ -102,7 +102,7 @@ func newMCPServer(addr, dbPath string) *MCPServer {
 		mcp.WithInteger("afterSeq", mcp.Required(), mcp.Description("Last event sequence number processed. Use lastEventSeq from request_code_review initially, then update from returned events.")),
 	), m.handleGetPendingEvents)
 	s.AddTool(mcp.NewTool("get_review_result",
-		mcp.WithDescription("Get the latest submitted review result with all comments. Call after get_pending_events returns a review_submitted event. Returns the most recent review for the session. Multiple reviews can be submitted per session. Each comment includes an `id` field — after applying a comment's change, call `resolve_feedback` with that id to mark it resolved."),
+		mcp.WithDescription("Get the latest submitted review result with all comments. Call after get_pending_events returns a review_submitted event. Returns the most recent review for the session. Multiple reviews can be submitted per session. Each comment includes an `id` field — after applying a comment's change, call `resolve_feedback` with that id to mark it resolved. The result also carries staleness: stale=true with staleReason \"diff_changed\" (the diff changed since this review) or \"superseded\" (a newer review exists for this project). When stale, relay the `warning` field to the user and confirm before editing code against this review."),
 		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID from request_code_review")),
 	), m.handleGetReviewResult)
 	s.AddTool(mcp.NewTool("cancel_review",
@@ -123,7 +123,7 @@ func newMCPServer(addr, dbPath string) *MCPServer {
 		mcp.WithString("explanation", mcp.Required(), mcp.Description("The explanation text")),
 	), m.handleSubmitExplanation)
 	s.AddTool(mcp.NewTool("get_feedback",
-		mcp.WithDescription("Fetch the reviewer comments that were sent to you and are still unresolved. The reviewer gates comments from the web UI (\"Send to agent\"); comments they never sent are invisible here. Each comment carries file/line anchors, the body, and a status: fresh (the anchor matches the session's diff) or stale (the diff changed or a newer session exists — re-check the code around the anchor before editing). The response also carries the session-level staleness (fresh|diff_changed|superseded) and the session's summary for context. Call this after get_pending_events reports a feedback_sent event, or whenever the reviewer says they sent comments. After applying a comment's change, close it with mark_feedback_applied."),
+		mcp.WithDescription("Fetch the reviewer comments that were sent to you and are still unresolved. The reviewer gates comments from the web UI (\"Send to agent\"); comments they never sent are invisible here. Each comment carries file/line anchors, the body, and a status: fresh (the anchor matches the session's diff) or stale (the diff changed or a newer session exists — re-check the code around the anchor before editing). The response also carries a session-level staleness block — staleness (fresh|diff_changed|superseded), stale with staleReason, and a `warning` to relay verbatim to the user when stale — plus the session's summary for context. Call this after get_pending_events reports a feedback_sent event, or whenever the reviewer says they sent comments. After applying a comment's change, close it with mark_feedback_applied."),
 		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID from request_code_review")),
 	), m.handleGetFeedback)
 	s.AddTool(mcp.NewTool("mark_feedback_applied",
@@ -577,7 +577,17 @@ func (m *MCPServer) doGetReviewResult(ctx context.Context, sessionID string) (an
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Type == "review_submitted" && events[i].Review != nil {
-			return events[i].Review, nil
+			staleness, err := m.sessionStaleness(ctx, projectID, sessionID)
+			if err != nil {
+				return nil, err
+			}
+			stale, reason := staleVerdict(staleness)
+			return ReviewResultPayload{
+				SubmittedReview: events[i].Review,
+				Stale:           stale,
+				StaleReason:     reason,
+				Warning:         staleWarning(reason),
+			}, nil
 		}
 	}
 	return nil, fmt.Errorf("no review submitted yet for session %s", sessionID)
@@ -619,10 +629,76 @@ func (m *MCPServer) doSubmitExplanation(ctx context.Context, sessionID, filePath
 	return map[string]any{"status": "submitted", "sessionId": sessionID, "explanationId": created.ID}, nil
 }
 
+// ReviewResultPayload is get_review_result's response: the submitted
+// review's fields at the top level plus the session's staleness block —
+// stale sessions carry a verbatim warning the calling agent can relay.
+type ReviewResultPayload struct {
+	*server.SubmittedReview
+	Stale       bool   `json:"stale"`
+	StaleReason string `json:"staleReason"`
+	Warning     string `json:"warning,omitempty"`
+}
+
+// FeedbackPayload is get_feedback's response: the server's pending
+// feedback (gated comments with per-comment status, session verdict,
+// summary) plus the same staleness block.
+type FeedbackPayload struct {
+	server.PendingFeedback
+	Stale       bool   `json:"stale"`
+	StaleReason string `json:"staleReason"`
+	Warning     string `json:"warning,omitempty"`
+}
+
+// staleVerdict maps the server's staleness verdict to the
+// {stale, staleReason} pair: fresh becomes (false, ""), anything else is
+// stale with the reason passed through untouched. The MCP layer owns no
+// staleness rules — StalenessFor on the server is the single source of
+// truth, so MCP payloads and the UI badge can never disagree.
+func staleVerdict(staleness string) (bool, string) {
+	switch staleness {
+	case server.StalenessDiffChanged:
+		return true, server.StalenessDiffChanged
+	case server.StalenessSuperseded:
+		return true, server.StalenessSuperseded
+	default:
+		return false, ""
+	}
+}
+
+// staleWarning is the fixed hint a stale payload carries, phrased so the
+// calling agent can relay it verbatim instead of improvising a warning.
+func staleWarning(reason string) string {
+	switch reason {
+	case server.StalenessDiffChanged:
+		return "This review is stale (diff changed since review) — confirm with the user before editing code against it."
+	case server.StalenessSuperseded:
+		return "This review is stale (a newer review exists for this project) — confirm with the user before editing code against it."
+	default:
+		return ""
+	}
+}
+
+// sessionStaleness reads the session's staleness verdict from the
+// feedback pending endpoint — the same server-computed verdict
+// (StalenessFor) the UI badge and get_feedback surface.
+func (m *MCPServer) sessionStaleness(ctx context.Context, projectID, sessionID string) (string, error) {
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/pending", projectID, sessionID)
+	var pending server.PendingFeedback
+	if err := m.api(ctx, http.MethodGet, path, nil, &pending); err != nil {
+		if isNotFound(err) {
+			return "", fmt.Errorf("session %s not found", sessionID)
+		}
+		return "", err
+	}
+	return pending.Staleness, nil
+}
+
 // doGetFeedback reads the session's gated feedback queue: only comments
 // the reviewer sent (sent_at set) and has not resolved since. Staleness
 // and per-comment status are computed server-side (StalenessFor) and
-// passed through unchanged — the MCP layer owns no staleness rules.
+// passed through unchanged — the MCP layer owns no staleness rules; it
+// only restates the session verdict as the machine-readable
+// {stale, staleReason, warning} block.
 func (m *MCPServer) doGetFeedback(ctx context.Context, sessionID string) (any, error) {
 	projectID, err := m.findSessionProject(ctx, sessionID)
 	if err != nil {
@@ -636,7 +712,13 @@ func (m *MCPServer) doGetFeedback(ctx context.Context, sessionID string) (any, e
 		}
 		return nil, err
 	}
-	return pending, nil
+	stale, reason := staleVerdict(pending.Staleness)
+	return FeedbackPayload{
+		PendingFeedback: pending,
+		Stale:           stale,
+		StaleReason:     reason,
+		Warning:         staleWarning(reason),
+	}, nil
 }
 
 // doMarkFeedbackApplied closes one gated comment: the gate is checked

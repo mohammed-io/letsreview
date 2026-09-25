@@ -450,7 +450,11 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			"would go, nothing is deleted. Pass --live to perform the sweep. " +
 			"--merged also sweeps branches that still exist but are fully merged " +
 			"into main (or master). The server runs the gone-branch part of this " +
-			"sweep on every boot.",
+			"sweep on every boot.\n\n" +
+			"The review database is single-owner: while a letsreview server is " +
+			"running, this command refuses to open the database (\"database in " +
+			"use\"). Stop the server first, or use it while it runs by joining " +
+			"it with `letsreview -a <addr>`.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// No repo argument, so only the global config file applies (the
 			// same rule the mcp command follows).
@@ -492,7 +496,11 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			"nothing is deleted. Pass --live to perform the prune. --vacuum runs " +
 			"VACUUM after a live prune to reclaim disk space and reports the " +
 			"database size before and after. The server applies the same policy " +
-			"(20 runs / 30 days) on every boot and after every run finishes.",
+			"(20 runs / 30 days) on every boot and after every run finishes.\n\n" +
+			"The review database is single-owner: while a letsreview server is " +
+			"running, this command refuses to open the database (\"database in " +
+			"use\"). Stop the server first, or use it while it runs by joining " +
+			"it with `letsreview -a <addr>`.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// No repo argument, so only the global config file applies (the
 			// same rule the sweep command follows).

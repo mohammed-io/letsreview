@@ -1,7 +1,13 @@
 import { useState } from "react";
 import { Popover } from "../ui/kit";
 import { useStack } from "../lib/api";
-import { submitReview, unresolvedCount, useReview } from "../lib/feedback";
+import {
+  submitReview,
+  unresolvedCount,
+  useReview,
+  useSessionStaleness,
+} from "../lib/feedback";
+import { StaleBadge } from "./StaleBadge";
 import { IconChevronDown, IconCode, IconGitMerge, IconGitPr } from "../ui/icons";
 
 /**
@@ -13,6 +19,7 @@ import { IconChevronDown, IconCode, IconGitMerge, IconGitPr } from "../ui/icons"
 export default function Header() {
   const entry = useStack();
   const review = useReview();
+  const staleness = useSessionStaleness(review.session?.id ?? null);
   const [menuOpen, setMenuOpen] = useState(false);
   const pr = entry.status === "ready" ? entry.stack.pr : undefined;
   const pending = unresolvedCount(review.feedback);
@@ -52,6 +59,9 @@ export default function Header() {
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {staleness.stale && staleness.staleness ? (
+          <StaleBadge staleness={staleness.staleness} />
+        ) : null}
         <span
           title={`${pending} unresolved comments will be sent to the review agent`}
           className="flex h-8 items-center gap-1.5 rounded-md border border-ink-500 px-3 text-sm text-txt-mid"

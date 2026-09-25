@@ -5,10 +5,12 @@ import {
   submitReview,
   useAppliedNotes,
   useReview,
+  useSessionStaleness,
 } from "../lib/feedback";
 import { useRoute, navigate } from "../router";
 import { routeToHash } from "../types";
 import { Chip } from "../ui/kit";
+import { StaleBadge } from "../components/StaleBadge";
 import { IconComment, IconSpinner } from "../ui/icons";
 import { RichText } from "./layer/blocks";
 
@@ -22,6 +24,7 @@ export default function CommentsPage() {
   const { projectID } = useRoute();
   const review = useReview();
   const appliedNotes = useAppliedNotes(review.session?.id ?? null);
+  const staleness = useSessionStaleness(review.session?.id ?? null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   if (review.status === "loading") {
@@ -61,6 +64,9 @@ export default function CommentsPage() {
           <h1 className="text-[22px] font-bold text-txt-hi">Your comments</h1>
           <Chip tone="neutral">{feedback.length}</Chip>
           {unresolved > 0 ? <Chip tone="orange">{unresolved} unresolved</Chip> : null}
+          {staleness.stale && staleness.staleness ? (
+            <StaleBadge staleness={staleness.staleness} />
+          ) : null}
           {selected.size > 0 ? (
             <button
               type="button"

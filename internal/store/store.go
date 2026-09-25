@@ -53,10 +53,14 @@ const pragmaParams = "_pragma=busy_timeout(5000)" +
 
 // DB is a handle to the letsreview SQLite database. It embeds *sql.DB, so the
 // full database/sql surface (Query, Exec, Begin, ...) is available directly.
+//
+// A file-backed DB also holds the single-owner flock acquired by Open in
+// lock; Close releases it. In-memory DBs keep lock nil.
 type DB struct {
 	*sql.DB
 	path   string
 	memory bool
+	lock   *os.File
 }
 
 // Open opens (creating if needed) the database at path and applies pending
@@ -65,6 +69,19 @@ type DB struct {
 // An empty path falls back to EnvDB and then to
 // ~/.letsreview/letsreview.db. ":memory:" maps to a shared-cache in-memory
 // database with the pool capped to one connection.
+//
+// # Safety net (file-backed databases only)
+//
+//   - Single-owner lock: Open takes an exclusive non-blocking flock on
+//     "<db path>.lock" and holds it until Close. A second opener fails fast
+//     with an error wrapping ErrDatabaseLocked.
+//   - Version guard: a database whose schema is newer than the binary's
+//     embedded migration set is refused with an error wrapping
+//     ErrNewerSchema, before anything is written.
+//   - Pre-migration backup: when migrations are pending,
+//     `VACUUM INTO <db path>.backup-<version>-<ts>` snapshots the database
+//     first; the newest three snapshots are kept. A failed snapshot aborts
+//     the open — never migrate without one.
 func Open(path string) (*DB, error) {
 	resolved, err := resolvePath(path)
 	if err != nil {
@@ -76,34 +93,58 @@ func Open(path string) (*DB, error) {
 			return nil, err
 		}
 	}
+	d := &DB{path: resolved, memory: memory}
+	if !memory {
+		// Fail before the driver even touches the file: the second
+		// opener must not race the owner's WAL.
+		lockFile, err := acquireDatabaseLock(resolved)
+		if err != nil {
+			return nil, err
+		}
+		d.lock = lockFile
+	}
+	release := func() {
+		releaseDatabaseLock(d.lock)
+		d.lock = nil
+	}
 	dsn := "file:" + url.PathEscape(resolved) + "?" + pragmaParams
 	if memory {
 		dsn = "file::memory:?" + "cache=shared&" + pragmaParams
 	}
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("store: open %s: %w", resolved, err)
 	}
+	d.DB = db
 	if memory {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 	}
 	if err := db.Ping(); err != nil {
-		db.Close()
+		d.Close()
 		return nil, fmt.Errorf("store: ping %s: %w", resolved, err)
 	}
-	d := &DB{DB: db, path: resolved, memory: memory}
 	if err := d.migrate(); err != nil {
-		db.Close()
+		d.Close()
 		return nil, err
 	}
 	if !memory {
 		if err := enforceSidecarPerms(resolved); err != nil {
-			db.Close()
+			d.Close()
 			return nil, err
 		}
 	}
 	return d, nil
+}
+
+// Close closes the database and releases the single-owner lock. It shadows
+// the embedded *sql.DB Close for exactly that release step.
+func (d *DB) Close() error {
+	err := d.DB.Close()
+	releaseDatabaseLock(d.lock)
+	d.lock = nil
+	return err
 }
 
 // Path reports the resolved database path (":memory:" in memory mode).

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1290,5 +1291,74 @@ func TestPruneCommandVacuumReclaimsSize(t *testing.T) {
 	}
 	if got := sweepCount(t, dbPath, `SELECT COUNT(*) FROM pipeline_runs`); got != 20 {
 		t.Fatalf("vacuum prune left %d runs, want 20", got)
+	}
+}
+
+// runSweepCLIErr drives `letsreview sweep` like runSweepCLI but tolerates a
+// wanted error (the single-owner refusal case).
+func runSweepCLIErr(t *testing.T, dbPath string, args ...string) (string, error) {
+	t.Helper()
+	root := newRootCmd(context.Background())
+	root.SetArgs(append([]string{"sweep", "--db", dbPath}, args...))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	err := root.Execute()
+	return out.String(), err
+}
+
+// TestSweepAndPruneRefuseLockedDatabase pins the single-owner semantics:
+// while a letsreview server owns the review database, sweep and prune must
+// fail fast with the store's lock error — dry run included, since even
+// opening the file is refused. The server's live data is the source of
+// truth; the operator stops the server or joins it with `letsreview -a
+// <addr>` instead of writing behind its back. After the owner releases the
+// database both commands work again.
+func TestSweepAndPruneRefuseLockedDatabase(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home) // no config files: the --db flag decides
+	dbPath := filepath.Join(t.TempDir(), "owned.db")
+	seedPruneRuns(t, dbPath, "/repos/locked", 3, 40, 0) // seeds and closes; reopen as the "server"
+
+	owner, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("owner open: %v", err)
+	}
+	defer owner.Close()
+
+	// sweep, dry run and --live alike, is refused while the owner runs.
+	for _, args := range [][]string{nil, {"--live"}} {
+		_, err := runSweepCLIErr(t, dbPath, args...)
+		if !errors.Is(err, store.ErrDatabaseLocked) {
+			t.Fatalf("sweep %v must fail with ErrDatabaseLocked while a server owns the db, got %v", args, err)
+		}
+	}
+	// prune likewise — including the dry run.
+	_, err = runPruneCLI(t, dbPath)
+	if !errors.Is(err, store.ErrDatabaseLocked) {
+		t.Fatalf("prune dry run must fail with ErrDatabaseLocked while a server owns the db, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "database in use") {
+		t.Fatalf("refusal must describe the conflict, got: %v", err)
+	}
+
+	// The owner's data is untouched by the refused commands.
+	var runs int
+	if err := owner.QueryRow(`SELECT COUNT(*) FROM pipeline_runs`).Scan(&runs); err != nil {
+		t.Fatalf("count runs via owner: %v", err)
+	}
+	if runs != 3 {
+		t.Fatalf("refused commands must not touch the data: %d runs, want 3", runs)
+	}
+
+	// Once the owner (the server) is gone, both commands work again.
+	if err := owner.Close(); err != nil {
+		t.Fatalf("owner close: %v", err)
+	}
+	if _, err := runSweepCLIErr(t, dbPath); err != nil {
+		t.Fatalf("sweep after owner released: %v", err)
+	}
+	if out, err := runPruneCLI(t, dbPath); err != nil {
+		t.Fatalf("prune dry run after owner released: %v\n%s", err, out)
 	}
 }

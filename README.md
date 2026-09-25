@@ -133,8 +133,8 @@ The MCP server talks to your review server over HTTP: if one already listens on 
 |------|-------------|
 | `request_code_review` | Clarifies harness/model when unconfigured (`needs_input`), then creates session, opens browser, echoes what runs + returns `sessionId` + `lastEventSeq` |
 | `get_pending_events` | Non-blocking poll for new events since last `seq` |
-| `get_review_result` | Returns latest submitted review with unresolved comments |
-| `get_feedback` | Returns the comments the reviewer sent to the agent ("Send to agent" gate), with fresh/stale anchors |
+| `get_review_result` | Returns latest submitted review with unresolved comments, plus session staleness (`stale`/`staleReason` and a `warning` to relay when stale) |
+| `get_feedback` | Returns the comments the reviewer sent to the agent ("Send to agent" gate), with fresh/stale anchors and the session's staleness verdict + warning |
 | `mark_feedback_applied` | Closes a sent comment after applying it: resolves it and records the agent's note for the reviewer |
 | `resolve_feedback` | Marks a comment as resolved after agent applies the change |
 | `submit_explanation` | Responds to an explanation request from the reviewer |

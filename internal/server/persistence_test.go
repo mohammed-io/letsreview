@@ -226,6 +226,9 @@ func TestLegacyImportOnFirstOpenOfEmptyDB(t *testing.T) {
 	}
 
 	// The import guard: reopening the same database does not duplicate rows.
+	// Single-owner store: close the first server so the reopen can take
+	// the database lock.
+	app.Close()
 	reopened := newTestServer(t, repo, WithDBPath(dbPath), WithFindingsJSON(filepath.Join(repo, "findings-output.json")))
 	comments, err = reopened.store.db.ListCommentsByProject(onlyProjectID(t, reopened))
 	if err != nil || len(comments) != 2 {

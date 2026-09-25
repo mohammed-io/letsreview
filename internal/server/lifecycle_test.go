@@ -293,7 +293,10 @@ func TestShutdownCancelsPipelineKillsHarnessAndErrorsRun(t *testing.T) {
 		t.Fatalf("expected errored_at set and pid cleared, got %+v", run)
 	}
 
-	// Second start on the same database shows the interrupted run.
+	// Second start on the same database shows the interrupted run. The
+	// review database is single-owner: the first server must release the
+	// store lock before the restart reopens the file.
+	app.Close()
 	reopened := newTestServer(t, repo, WithDBPath(dbPath))
 	status := pipelineStatus(t, reopened.Handler(), scopedPath(projectID, "/change-stack/pipeline"))
 	if status["overall"] != "failed" {

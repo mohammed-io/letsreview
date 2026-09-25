@@ -547,9 +547,9 @@ func TestMCPEndToEndAgainstJoinedRootServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get review result: %v", err)
 	}
-	review, ok := out.(*server.SubmittedReview)
+	review, ok := out.(ReviewResultPayload)
 	if !ok {
-		t.Fatalf("expected *server.SubmittedReview, got %T", out)
+		t.Fatalf("expected ReviewResultPayload, got %T", out)
 	}
 	if review.SessionID != sessionID || len(review.Comments) != 1 {
 		t.Fatalf("expected 1 comment for %s, got %+v", sessionID, review)
@@ -681,14 +681,16 @@ func TestMCPEmbeddedOpensConfiguredDB(t *testing.T) {
 		t.Fatalf("expected the configured database file on disk: %v", err)
 	}
 
-	// A second embedded owner on the same file sees the first one's
-	// project — proof the real file DB is shared, not throwaway state.
+	// Under the store lock a second embedded owner cannot silently take
+	// over the same file: the open fails cleanly with the join hint, and
+	// the refused owner keeps no embedded store (it must join the running
+	// server with -a instead).
 	srv2 := NewMCPServerWithDB("127.0.0.1:0", dbPath)
-	if _, err := srv2.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err != nil {
-		t.Fatalf("second owner request: %v", err)
+	if _, err := srv2.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err == nil || !strings.Contains(err.Error(), "database in use") {
+		t.Fatalf("expected clean database-in-use error for the second owner, got %v", err)
 	}
-	if got := srv2.embeddedStore().Path(); got != dbPath {
-		t.Fatalf("second embedded store opened %q, want %q", got, dbPath)
+	if srv2.embeddedStore() != nil {
+		t.Fatal("expected the refused owner to hold no embedded store")
 	}
 }
 
@@ -1019,7 +1021,7 @@ func TestMCPEndToEndClarifyOwnServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get review result: %v", err)
 	}
-	review, ok := reviewOut.(*server.SubmittedReview)
+	review, ok := reviewOut.(ReviewResultPayload)
 	if !ok || len(review.Comments) != 1 || review.Comments[0].ID != secondComment || review.Comments[0].Resolved {
 		t.Fatalf("expected the unresolved comment %s in the result, got %+v", secondComment, reviewOut)
 	}

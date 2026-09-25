@@ -362,3 +362,59 @@ export function useAppliedNotes(sessionID: string | null): AppliedNote[] {
   });
   return appliedQuery.data ?? [];
 }
+
+// ---------- session staleness ----------
+
+/** The session's staleness verdict, as the feedback API serves it. */
+export type Staleness = "fresh" | "diff_changed" | "superseded";
+
+/**
+ * The stale reason in reviewer-readable words, shared by the badges on
+ * the comments page and in the header. Fresh sessions never call this.
+ */
+export function stalenessReasonText(staleness: Staleness): string {
+  switch (staleness) {
+    case "diff_changed":
+      return "The diff changed since this review — comments and line anchors may be off.";
+    case "superseded":
+      return "A newer review exists for this project — this session's output is superseded.";
+    default:
+      return "";
+  }
+}
+
+export interface SessionStaleness {
+  /** Raw verdict from the server, null until the first poll lands. */
+  staleness: Staleness | null;
+  stale: boolean;
+}
+
+/**
+ * The active session's staleness verdict, polled every 2s from the same
+ * feedback-pending endpoint the MCP get_feedback tool reads. One
+ * server-computed verdict (StalenessFor) backs both this badge and the
+ * agent payloads, so the UI and the agent can never disagree.
+ */
+export function useSessionStaleness(sessionID: string | null): SessionStaleness {
+  const projectID = useProjectID();
+  const stalenessQuery = useQuery({
+    queryKey:
+      projectID && sessionID
+        ? keys.staleness(projectID, sessionID)
+        : (["staleness", "none"] as const),
+    enabled: !!projectID && !!sessionID,
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/projects/${projectID}/sessions/${sessionID}/feedback/pending`,
+      );
+      if (!res.ok) throw new Error(String(res.status));
+      return (await res.json()) as { staleness?: Staleness };
+    },
+    refetchInterval: 2000,
+  });
+  const staleness = stalenessQuery.data?.staleness ?? null;
+  return {
+    staleness,
+    stale: staleness === "diff_changed" || staleness === "superseded",
+  };
+}

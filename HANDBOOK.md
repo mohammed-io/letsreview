@@ -897,6 +897,13 @@ Comment behavior:
   comment (both comment lists and the diff blocks poll every 2s, so
   out-of-band agent actions appear without a reload)
 - the header shows the unresolved count for the active review
+- when the session's output is stale — the live diff changed since the
+  review, or a newer review started for the project — an orange `Stale`
+  badge with the reason on hover shows in the header and at the top of the
+  comments page; the verdict comes from the same server-side staleness
+  computation (`feedback/pending`) the MCP agent sees, so UI and agent
+  never disagree. Stale is honest labeling, not deletion: comments stay
+  readable and resolved stays resolved.
 
 API:
 
@@ -1214,6 +1221,25 @@ Input:
 
 Returns submitted review or error if no review submitted yet. Multiple reviews can be submitted per session; this returns the most recent.
 
+The result also carries the session's staleness verdict:
+
+```json
+{
+  "sessionId": "...",
+  "summary": "…",
+  "comments": [ … ],
+  "stale": true,
+  "staleReason": "diff_changed",
+  "warning": "This review is stale (diff changed since review) — confirm with the user before editing code against it."
+}
+```
+
+- `stale` is false with `staleReason: ""` and no `warning` for a fresh session
+- `staleReason` is `diff_changed` (the live diff no longer matches the diff the
+  review was made against) or `superseded` (a newer review exists for the project)
+- when stale, relay `warning` to the user verbatim and confirm before editing
+  code against this review
+
 ### `cancel_review`
 
 Input:
@@ -1258,7 +1284,10 @@ Response:
 ```json
 {
   "sessionId": "...",
-  "staleness": "fresh",
+  "staleness": "diff_changed",
+  "stale": true,
+  "staleReason": "diff_changed",
+  "warning": "This review is stale (diff changed since review) — confirm with the user before editing code against it.",
   "summary": "1 files changed with ...",
   "comments": [
     {
@@ -1269,7 +1298,7 @@ Response:
       "body": "Rename this for clarity.",
       "createdAt": "2026-05-15T...",
       "sentAt": "2026-05-15T...",
-      "status": "fresh"
+      "status": "stale"
     }
   ]
 }
@@ -1278,6 +1307,9 @@ Response:
 - `staleness` is the session-level verdict: `fresh`, `diff_changed` (the live
   diff no longer matches the diff the session was created against), or
   `superseded` (a newer session exists for the project)
+- `stale`/`staleReason` restate the verdict as a machine-readable block —
+  `false` with `""` for a fresh session — and `warning` is a fixed string to
+  relay to the user verbatim when stale (absent when fresh)
 - `status` collapses staleness per comment to `fresh` or `stale`; a stale
   anchor means re-check the code around it before editing
 - `summary` is the session's AI summary, for context

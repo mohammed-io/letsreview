@@ -42,19 +42,29 @@ type migration struct {
 	script  string
 }
 
-// migrate brings the database up to date: it creates the version table, then
-// applies every pending script in lexical order, each inside its own
-// transaction together with its migrations row (a failing script rolls back
-// both its schema changes and its version row).
+// migrate brings the database up to date. Before anything is written it
+// runs the safety net (see Open): the version guard refuses a database
+// written by a newer letsreview, and pending migrations on a file-backed
+// database get a VACUUM INTO snapshot first. It then creates the version
+// table and applies every pending script in lexical order, each inside its
+// own transaction together with its migrations row (a failing script rolls
+// back both its schema changes and its version row).
 func (d *DB) migrate() error {
+	scripts, err := loadMigrations(migrationsFS)
+	if err != nil {
+		return err
+	}
+	current, err := d.storedVersion()
+	if err != nil {
+		return err
+	}
+	if err := guardSchema(d, current, knownVersion(scripts)); err != nil {
+		return err
+	}
 	if _, err := d.Exec(schemaMigrations); err != nil {
 		return fmt.Errorf("store: create migrations table: %w", err)
 	}
 	applied, err := d.appliedVersions()
-	if err != nil {
-		return err
-	}
-	scripts, err := loadMigrations(migrationsFS)
 	if err != nil {
 		return err
 	}
@@ -67,6 +77,36 @@ func (d *DB) migrate() error {
 		}
 	}
 	return nil
+}
+
+// storedVersion reports the on-disk MAX(migrations.version) without
+// writing: 0 when the version table does not exist yet (fresh database).
+// The version guard must run before Open modifies anything, so this is a
+// pure read.
+func (d *DB) storedVersion() (int64, error) {
+	var tables int64
+	err := d.DB.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrations'`,
+	).Scan(&tables)
+	if err != nil {
+		return 0, fmt.Errorf("store: read migration version: %w", err)
+	}
+	if tables == 0 {
+		return 0, nil
+	}
+	return d.Version()
+}
+
+// knownVersion is the newest migration version the binary's embedded FS
+// ships; 0 when the set is empty.
+func knownVersion(scripts []migration) int64 {
+	var known int64
+	for _, m := range scripts {
+		if m.version > known {
+			known = m.version
+		}
+	}
+	return known
 }
 
 // Version returns the highest applied migration version, or 0 when none have
