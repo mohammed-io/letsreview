@@ -946,6 +946,32 @@ Override:
 ./letsreview mcp --addr 127.0.0.1:6000
 ```
 
+Owner-mode database override (same precedence as the root command: `--db`,
+then config `[db].path`, then `LETSREVIEW_DB`, then the default path):
+
+```sh
+./letsreview mcp --db /path/to/review.db
+```
+
+`letsreview mcp` never opens the review database itself — its tools talk to
+the owning HTTP server over the same API the UI and CLI use (single-writer
+discipline for SQLite). What happens on `-a` depends on the address:
+
+- If a letsreview server already listens there (the root CLI's), the MCP
+  server joins it as a plain HTTP client. Repos the agent reviews are
+  registered through `POST /api/projects` — the exact flow the CLI uses —
+  and kept alive with the CLI's heartbeat, so they show up in that
+  server's database and UI.
+- If nothing listens, the MCP server starts an embedded HTTP server on the
+  address, UI included. That embedded server owns the configured review
+  database — `--db` > config `[db].path` > `LETSREVIEW_DB` >
+  `~/.letsreview/letsreview.db` — so sessions and reviews written in this
+  mode survive restarts like any server-owned data. An explicit path that
+  cannot be opened is a hard error, never a silent fallback.
+
+A foreign process holding the address is refused with a clear error instead
+of producing confusing tool failures later.
+
 MCP protocol is JSON-RPC over stdio, served with `mark3labs/mcp-go` (`internal/mcp/server.go`). It implements:
 
 - `initialize`
@@ -985,7 +1011,10 @@ Events are stored in the `events` table (one replay-safe log per project). Agent
 
 ### `request_code_review`
 
-Starts HTTP server if needed, registers repo, creates review session, opens browser, returns session info with event cursor.
+Joins the running letsreview server or starts the embedded one (see
+[MCP Server](#mcp-server)), registers the repo through the server API with
+the CLI heartbeat, creates a review session, opens the browser, and returns
+session info with the event cursor.
 
 Input:
 
@@ -1202,6 +1231,7 @@ POST   /api/projects/{projectID}/sessions/{id}/submit-review
 POST   /api/projects/{projectID}/sessions/{id}/explanations
 GET    /api/projects/{projectID}/sessions/{id}/explanations
 GET    /api/projects/{projectID}/sessions/{id}/explanation-requests
+GET    /api/projects/{projectID}/sessions/{id}/events?after={seq}   (review events after a sequence; [] when none, 404 off-project)
 ```
 
 ## Context Lines
@@ -1258,6 +1288,26 @@ results are served from the newest recorded run row, so the UI keeps
 reporting the last run's state after a restart (flagged stale when the
 diff moved on).
 
+### Graceful shutdown
+
+SIGINT/SIGTERM (including `letsreview stop`) run a graceful sequence on the
+server process: live AI pipelines are canceled first — each harness runs in
+its own process group and dies with the pass — then in-flight HTTP requests
+drain with a 5s deadline, pipeline goroutines record their terminal run
+rows, the store closes (WAL checkpoint happens on close), and finally the
+server drops its own pid-file entry. A second signal exits immediately. A
+run interrupted this way is recorded as `errored` with the harness cancel
+reason, so the UI shows the failure instead of spinning.
+
+### Orphaned runs after a crash
+
+A server killed outright (`SIGKILL`, power loss) cannot finish its run rows:
+they stay `running` in the database. The next server boot repairs that
+before serving — every `running` row becomes `errored` with
+`error_message = 'interrupted by server restart'`. Seeing that message is
+the expected mark of a crashed run, not a bug: the UI reports the run as
+failed and offers the usual retry.
+
 ### Legacy import (one-time, best-effort)
 
 On the first open of an empty database, the server imports pre-SQLite
@@ -1310,9 +1360,9 @@ Format: one entry per line (`<pid> <addr>`).
 12346 127.0.0.1:55492
 ```
 
-Each `letsreview` server process appends its PID on start. On exit, it removes its own entry. If the file becomes empty, it is deleted.
+Each `letsreview` server process appends its PID on start. On exit — including the graceful SIGINT/SIGTERM sequence — it removes its own entry; other entries are left alone. If the file becomes empty, it is deleted.
 
-`letsreview stop` reads all entries, kills live processes, removes stale entries.
+`letsreview stop` reads all entries, skips stale ones, and SIGTERMs the live servers. It then waits for each server's graceful sequence to finish (pipeline kill, HTTP drain, store checkpoint — up to 15s) before reporting `stopped`, resorting to SIGKILL only then, and clears the file only when no live entry remains.
 
 ## Troubleshooting
 
@@ -1358,7 +1408,10 @@ Make sure address matches:
 ./letsreview mcp --addr 127.0.0.1:55492
 ```
 
-If MCP starts HTTP server itself, it uses same address value.
+If MCP starts its embedded HTTP server itself, it uses the same address
+value. If a foreign process holds the address, `letsreview mcp` refuses to
+start its tools with an `address ... is in use by a non-letsreview server`
+error — stop that process or pick another address.
 
 ## Development Checklist
 

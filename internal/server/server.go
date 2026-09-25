@@ -77,11 +77,19 @@ type Server struct {
 	stackCache       map[string]*stackCacheEntry
 	// pipelineGenOpts templates on-demand pipeline runs (per-pass
 	// harness/model); pipelines tracks one live pipeline per project and
-	// pipelineArtifacts its latest generated artifact paths.
+	// pipelineArtifacts its latest generated artifact paths. pipelineCancels
+	// holds the context cancel func per live run/retry — graceful shutdown
+	// cancels them so layergen kills the harness process groups.
 	pipelineGenOpts   layergen.Options
 	pipelineMu        sync.Mutex
 	pipelines         map[string]*layergen.Pipeline
+	pipelineCancels   map[string]*pipelineCancel
 	pipelineArtifacts map[string]layergen.Result
+	// draining blocks new pipelines once shutdown started; pipelineWG
+	// tracks the goroutines that still write pipeline state, so store
+	// close waits for them (bounded by waitPipelines).
+	draining   bool
+	pipelineWG sync.WaitGroup
 	// branchSeen remembers the last diff hash seen per project; a change
 	// refreshes the project's branch row so branch switches are picked up
 	// by the polled UI without a restart.
@@ -212,12 +220,21 @@ type eventWaiter struct {
 	ch       chan ReviewEvent
 }
 
-// NewStore opens a store for callers without their own database path (the
-// MCP server today). Each store gets its own throwaway database file in the
-// OS temp directory: it persists for the process lifetime (reviews survive
-// across a session's HTTP calls) but never touches the user's default
-// database, and concurrent stores in one process stay isolated. Wiring the
-// MCP server to the configured database path is a later change.
+// pipelineCancel pairs a live pipeline's context cancel func with an
+// identity: funcs are not comparable, so ownership checks compare these
+// pointers instead (a newer run replaces the entry; a finishing goroutine
+// only deletes its own).
+type pipelineCancel struct {
+	fn context.CancelFunc
+}
+
+// NewStore opens a store for callers without their own database path
+// (embedding and tests). Each store gets its own throwaway database file in
+// the OS temp directory: it persists for the process lifetime (reviews
+// survive across a session's HTTP calls) but never touches the user's
+// default database, and concurrent stores in one process stay isolated.
+// The `letsreview mcp` command's embedded owner uses NewStoreAtPath to
+// share the user's real review database instead.
 func NewStore() *Store {
 	dir, err := os.MkdirTemp("", "letsreview-store-")
 	if err == nil {
@@ -232,6 +249,45 @@ func NewStore() *Store {
 		panic(fmt.Sprintf("letsreview: even the in-memory store failed to open: %v", err))
 	}
 	return &Store{db: db, waiters: map[string][]eventWaiter{}}
+}
+
+// NewStoreAtPath opens a Store at an explicit database location. An empty
+// path falls through store.Open's own tiers (LETSREVIEW_DB, then the
+// default ~/.letsreview/letsreview.db) — the full resolution the `letsreview
+// mcp` embedded owner wants. Unlike NewStore, a failed open is an error:
+// an explicit path that cannot be opened must surface, not silently
+// degrade to throwaway state.
+func NewStoreAtPath(path string) (*Store, error) {
+	db, err := store.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open review store at %s: %w", path, err)
+	}
+	return &Store{db: db, waiters: map[string][]eventWaiter{}}, nil
+}
+
+// Path reports the database file backing the store (":memory:" never — the
+// throwaway and resolved stores are both file-backed). Empty when the
+// store was never opened.
+func (s *Store) Path() string {
+	if s.db == nil {
+		return ""
+	}
+	return s.db.Path()
+}
+
+// DefaultStorePath resolves the store's implicit location: LETSREVIEW_DB
+// when set, otherwise ~/.letsreview/letsreview.db. Commands that must show
+// or pass on a concrete path (the mcp embedded owner) use it instead of
+// relying on an empty store.Open argument.
+func DefaultStorePath() (string, error) {
+	if v := os.Getenv(store.EnvDB); v != "" {
+		return v, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	return filepath.Join(home, ".letsreview", "letsreview.db"), nil
 }
 
 // reviewEventPayload is the JSON stored in events.payload. Review carries
@@ -611,6 +667,10 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 	server.store = &Store{db: db, waiters: map[string][]eventWaiter{}}
 	server.ownsDB = true
 
+	// Boot-time repair before anything serves: runs the previous process
+	// left 'running' can never finish and would spin the UI forever.
+	recoverOrphanRuns(db)
+
 	importLegacyRepo(db, project.RepoPath, server.findingsJSONPath)
 
 	if _, err := server.registerProjectRow(context.Background(), project.RepoPath, store.ProjectActive); err != nil {
@@ -631,6 +691,7 @@ func newServer(static fs.FS) *Server {
 		sweepInterval:     defaultSweepInterval,
 		stackCache:        map[string]*stackCacheEntry{},
 		pipelines:         map[string]*layergen.Pipeline{},
+		pipelineCancels:   map[string]*pipelineCancel{},
 		pipelineArtifacts: map[string]layergen.Result{},
 		branchSeen:        map[string]string{},
 		reaperStop:        make(chan struct{}),
@@ -647,6 +708,9 @@ func WithDBPath(path string) Option {
 func NewWithStore(store *Store, static fs.FS) *Server {
 	s := newServer(static)
 	s.store = store
+	// A fresh process serving an existing store must not inherit the
+	// previous process's in-flight runs (same boot repair as New).
+	recoverOrphanRuns(s.store.db)
 	s.routes()
 	return s
 }
@@ -670,7 +734,7 @@ func (s *Server) Close() error {
 
 func (s *Server) Serve(listener net.Listener) error {
 	s.startReaper()
-	srv := &http.Server{Handler: s.mux}
+	srv := newHTTPServer(s.Handler())
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -682,9 +746,15 @@ func (s *Server) Serve(listener net.Listener) error {
 	return nil
 }
 
+// ServeWithShutdown serves until the listener fails or ctx is canceled.
+// Cancellation runs the graceful sequence: cancel every live pipeline
+// (layergen kills the harness process groups via context), drain in-flight
+// requests with a bounded Shutdown, then wait — bounded again — for
+// pipeline goroutines so their terminal run rows reach the store before
+// the caller closes it.
 func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) error {
 	s.startReaper()
-	srv := &http.Server{Handler: s.mux}
+	srv := newHTTPServer(s.Handler())
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -697,15 +767,19 @@ func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) e
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.cancelPipelines()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		_ = srv.Shutdown(shutdownCtx)
+		s.waitPipelines(pipelineWaitTimeout)
 		return <-errCh
 	}
 }
 
+// Handler returns the fully wrapped HTTP handler: routing plus the panic
+// recovery middleware (JSON 500 on /api/*, net/http default elsewhere).
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return withRecover(s.mux)
 }
 
 func (s *Server) routes() {
@@ -719,6 +793,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions", s.projectCreateSession)
 	s.mux.HandleFunc("DELETE /api/projects/{projectID}/sessions/{id}", s.projectDeleteSession)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}", s.projectGetSession)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/sessions/{id}/events", s.projectSessionEvents)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/explain", s.projectExplain)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/sessions/{id}/feedback", s.projectAddFeedback)
 	s.mux.HandleFunc("DELETE /api/projects/{projectID}/sessions/{id}/feedback/{feedbackID}", s.projectDeleteFeedback)
@@ -1547,7 +1622,51 @@ func (s *Server) addExplanationFor(w http.ResponseWriter, r *http.Request, proje
 		}
 	}
 
+	// Record the event so long-poll clients (and the replayed log after a
+	// restart) see the explanation, the same as every other producer.
+	s.store.PublishReviewEvent(ReviewEvent{
+		Type:        "explanation_submitted",
+		ProjectID:   projectID,
+		SessionID:   sessionID,
+		Explanation: &explanation,
+	})
+
 	writeJSON(w, http.StatusCreated, explanation)
+}
+
+// projectSessionEvents adapts the route to the project-scoped serve helper.
+func (s *Server) projectSessionEvents(w http.ResponseWriter, r *http.Request) {
+	s.sessionEventsFor(w, r, r.PathValue("projectID"))
+}
+
+// sessionEventsFor serves the session's review events after a sequence
+// number: the long-poll replay source for MCP clients, backed by the
+// events table (empty list, not an error, when there is nothing new).
+func (s *Server) sessionEventsFor(w http.ResponseWriter, r *http.Request, projectID string) {
+	sessionID := r.PathValue("id")
+	if _, _, ok := s.sessionRow(projectID, sessionID); !ok {
+		writeError(w, http.StatusNotFound, errors.New("session not found"))
+		return
+	}
+	events := s.store.GetEventsAfter(sessionID, eventsAfterFromQuery(r))
+	if events == nil {
+		events = []ReviewEvent{}
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+// eventsAfterFromQuery parses the ?after= sequence cursor; missing or
+// invalid means "from the beginning" (0), like contextLinesFromQuery.
+func eventsAfterFromQuery(r *http.Request) int64 {
+	value := r.URL.Query().Get("after")
+	if value == "" {
+		return 0
+	}
+	after, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || after < 0 {
+		return 0
+	}
+	return after
 }
 
 // mustListRequests lists a session's explanation requests, logging instead

@@ -390,12 +390,25 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 				return err
 			}
 			addr := resolveAddr(cmd, &cfg)
-			srv := mcp.NewMCPServer(addr)
+			// The embedded server's database: --db flag > config [db].path >
+			// LETSREVIEW_DB > the store default (~/.letsreview/letsreview.db).
+			dbPath := flagString(cmd, "db")
+			if dbPath == "" {
+				dbPath = cfg.DB.Path
+			}
+			if dbPath == "" {
+				dbPath, err = server.DefaultStorePath()
+				if err != nil {
+					return err
+				}
+			}
+			srv := mcp.NewMCPServerWithDB(addr, dbPath)
 			srv.Run(ctx, os.Stdin, cmd.OutOrStdout())
 			return nil
 		},
 	}
 	mcpCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
+	mcpCmd.Flags().String("db", "", "SQLite database for the embedded server (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
 
 	stopCmd := &cobra.Command{
 		Use:   "stop",
@@ -533,7 +546,24 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		listener.Close()
 		return fmt.Errorf("start letsreview: %w", err)
 	}
-	defer app.Close()
+
+	// Graceful shutdown: the first SIGINT/SIGTERM cancels the serve context
+	// — pipelines stop (layergen kills each harness process group), in-flight
+	// HTTP drains, the store closes with a WAL checkpoint, and the pid entry
+	// is removed. A second signal exits immediately.
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		sig := <-signals
+		fmt.Fprintf(stdout, "shutting down (%v)…\n", sig)
+		cancelServe()
+		second := <-signals
+		fmt.Fprintf(os.Stderr, "letsreview: second signal (%v) — exiting immediately\n", second)
+		os.Exit(128 + int(second.(syscall.Signal)))
+	}()
 
 	// Plain `letsreview <repo>` (no JSON flags) triggers background
 	// generation of all four passes; the UI shows per-pass generating
@@ -548,7 +578,7 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 		genOpts.BaseRef = baseRef
 		genOpts.OutDir = defaultLayersDir(absRepo)
 		genOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
-		if _, err := app.StartPipeline(ctx, project.ID, genOpts); errors.Is(err, layergen.ErrEmptyDiff) {
+		if _, err := app.StartPipeline(serveCtx, project.ID, genOpts); errors.Is(err, layergen.ErrEmptyDiff) {
 			fmt.Fprintln(stdout, "no differences to review — skipping the AI pipeline")
 		} else if err != nil {
 			fmt.Fprintf(stdout, "could not start the AI pipeline: %v\n", err)
@@ -565,6 +595,7 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	pidPath := pidFilePath()
 	if err := appendPIDFile(pidPath, os.Getpid(), addr); err != nil {
 		listener.Close()
+		app.Close()
 		return fmt.Errorf("write pid file: %w", err)
 	}
 
@@ -575,14 +606,21 @@ func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath stri
 	// When the project is closed from the UI this stops and the process
 	// keeps hosting the server for any remaining projects.
 	go func() {
-		if err := heartbeatLoop(ctx, listener.Addr().String(), project.ID); err != nil {
+		if err := heartbeatLoop(serveCtx, listener.Addr().String(), project.ID); err != nil {
 			fmt.Fprintf(stdout, "owner heartbeat stopped (%v) — hosting server for remaining projects\n", err)
 		}
 	}()
 
-	err = app.ServeWithShutdown(ctx, listener)
+	// Shutdown order matters: drain (ServeWithShutdown also cancels the
+	// pipelines and waits for their terminal run-row writes), then close
+	// the store — the WAL checkpoint happens on close — and only then drop
+	// the pid entry, so the next start never races the checkpoint.
+	serveErr := app.ServeWithShutdown(serveCtx, listener)
+	if err := app.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "letsreview: close review store: %v\n", err)
+	}
 	removePIDEntry(pidPath, os.Getpid())
-	return err
+	return serveErr
 }
 
 func runLayers(ctx context.Context, stdout io.Writer, absRepo string, baseRef string, outDir string, passOpts layergen.Options) error {
@@ -1056,29 +1094,51 @@ func stopServer(stdout io.Writer) error {
 			fmt.Fprintf(stdout, "SIGTERM to %d: %v\n", entry.PID, err)
 			continue
 		}
-		if err := waitExit(proc, 5*time.Second); err != nil {
+		// Graceful shutdown (pipeline kill + HTTP drain + store checkpoint)
+		// is bounded server-side at ~10s; 15s here keeps SIGKILL a true
+		// last resort.
+		if err := waitExit(proc, 15*time.Second); err != nil {
 			fmt.Fprintf(stdout, "server (pid %d) did not exit cleanly, killing\n", entry.PID)
 			proc.Signal(syscall.SIGKILL)
 		}
 		fmt.Fprintf(stdout, "server (pid %d) stopped\n", entry.PID)
 	}
 
-	os.Remove(path)
+	// Each signaled server removes its own entry on graceful exit. Clear
+	// the file only when nothing live is left in it — an entry that could
+	// not be signaled (or belongs to another live server) must survive.
+	remaining, err := readAllPIDEntries(path)
+	if err != nil || !anyAlive(remaining) {
+		os.Remove(path)
+	}
 	return nil
 }
 
-func waitExit(proc *os.Process, timeout time.Duration) error {
-	done := make(chan error, 1)
-	go func() {
-		_, err := proc.Wait()
-		done <- err
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-time.After(timeout):
-		return errors.New("timeout")
+// anyAlive reports whether any entry's process is still running.
+func anyAlive(entries []pidEntry) bool {
+	for _, e := range entries {
+		if isProcessAlive(e.PID) {
+			return true
+		}
 	}
+	return false
+}
+
+// waitExit waits until the signaled process is gone or the timeout fires.
+// The stop command's target is never a child process, so proc.Wait cannot
+// reap it (ECHILD — and the old Wait-based version reported instant
+// success); poll liveness instead. The timeout must comfortably cover the
+// server's graceful sequence: pipeline kill + up to 5s HTTP drain + run-row
+// writes + store checkpoint.
+func waitExit(proc *os.Process, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for isProcessAlive(proc.Pid) {
+		if !time.Now().Before(deadline) {
+			return errors.New("timeout")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil
 }
 
 func splitLines(s string) []string {

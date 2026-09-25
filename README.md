@@ -123,6 +123,8 @@ Run the MCP server:
 letsreview mcp
 ```
 
+The MCP server talks to your review server over HTTP: if one already listens on the address (`--addr`, default `127.0.0.1:55492`), it joins it and registers reviewed repos through the same API the CLI uses; if nothing listens, it starts an embedded server on that address backed by the configured review database (`--db`).
+
 | Tool | What it does |
 |------|-------------|
 | `request_code_review` | Creates session, opens browser, returns `sessionId` + `lastEventSeq` |

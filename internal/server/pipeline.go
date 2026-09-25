@@ -47,12 +47,23 @@ var pipelinePassTitles = map[layergen.PassName]string{
 // An empty review scope (no differences, whitespace-trimmed) starts nothing
 // and returns ErrEmptyDiff: callers skip the pipeline instead of failing it.
 //
+// The caller's ctx is only used for the synchronous setup (scope check,
+// diff hash, branch row). The run itself lives on a server-owned context —
+// an HTTP request context dies the moment the handler returns, which would
+// kill a retry-started pipeline in its first pass. The server cancels runs
+// itself via cancelPipelines during graceful shutdown, which is also what
+// makes layergen kill the harness process groups.
+//
 // Every start (and the empty-scope skip) also records a pipeline_runs row —
 // this adapter is the only writer; internal/layergen never touches the
 // store. The row carries the current harness process pid and the diff hash
 // the run reviews.
 func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layergen.Options) (*layergen.Pipeline, error) {
 	s.pipelineMu.Lock()
+	if s.draining {
+		s.pipelineMu.Unlock()
+		return nil, errors.New("server is shutting down")
+	}
 	if pipe, ok := s.pipelines[projectID]; ok && pipe.Running() {
 		s.pipelineMu.Unlock()
 		return pipe, nil
@@ -130,13 +141,31 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		}
 	}
 	pipe = layergen.NewPipeline(opts)
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	entry := &pipelineCancel{fn: cancel}
 	s.pipelineMu.Lock()
 	s.pipelines[projectID] = pipe
+	s.pipelineCancels[projectID] = entry
 	s.pipelineMu.Unlock()
+	if !s.trackPipelineGoroutine() {
+		// The server started draining between the checks above; never let
+		// a run outlive shutdown. Finish the row so it cannot linger as a
+		// phantom running run.
+		cancel()
+		s.finishPipelineRun(rowID, errors.New("server is shutting down"))
+		return pipe, errors.New("server is shutting down")
+	}
 	go func() {
-		outcome, err := pipe.Run(ctx)
+		defer s.pipelineDone()
+		outcome, err := pipe.Run(runCtx)
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
 		s.finishPipelineRun(rowID, err)
+		s.pipelineMu.Lock()
+		if s.pipelineCancels[projectID] == entry {
+			delete(s.pipelineCancels, projectID)
+		}
+		s.pipelineMu.Unlock()
+		cancel()
 	}()
 	return pipe, nil
 }
@@ -564,10 +593,12 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 			writeError(w, http.StatusConflict, fmt.Errorf("retry unavailable while %s is still running", running))
 			return
 		}
-		go func() {
-			outcome, err := pipe.Retry(context.Background(), from)
-			s.pipelineFinished(projectID, pipe, outcome.Result, err)
-		}()
+		if !s.runPipelineRetry(projectID, pipe, func(ctx context.Context) (layergen.Outcome, error) {
+			return pipe.Retry(ctx, from)
+		}) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("server is shutting down"))
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying"})
 		return
 	}
@@ -585,14 +616,45 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 		writeError(w, http.StatusConflict, fmt.Errorf("retry unavailable while %q is still running", string(from)))
 		return
 	}
-	go func() {
-		outcome, err := pipe.RetryPass(context.Background(), from)
+	if !s.runPipelineRetry(projectID, pipe, func(ctx context.Context) (layergen.Outcome, error) {
+		outcome, err := pipe.RetryPass(ctx, from)
 		if err != nil && !errors.Is(err, layergen.ErrPassRunning) {
 			fmt.Fprintf(os.Stderr, "letsreview: retry %s: %v\n", from, err)
 		}
+		return outcome, err
+	}) {
+		writeError(w, http.StatusServiceUnavailable, errors.New("server is shutting down"))
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying", "pass": string(from)})
+}
+
+// runPipelineRetry executes a retry on a server-owned cancelable context
+// and publishes the result — the same lifecycle as a fresh StartPipeline
+// run: graceful shutdown cancels the context (layergen kills the harness
+// process group) and waits for the goroutine before the store closes.
+// Reports whether the retry was admitted (false while draining).
+func (s *Server) runPipelineRetry(projectID string, pipe *layergen.Pipeline, retry func(ctx context.Context) (layergen.Outcome, error)) bool {
+	if !s.trackPipelineGoroutine() {
+		return false
+	}
+	retryCtx, cancel := context.WithCancel(context.Background())
+	entry := &pipelineCancel{fn: cancel}
+	s.pipelineMu.Lock()
+	s.pipelineCancels[projectID] = entry
+	s.pipelineMu.Unlock()
+	go func() {
+		defer s.pipelineDone()
+		outcome, err := retry(retryCtx)
+		s.pipelineMu.Lock()
+		if s.pipelineCancels[projectID] == entry {
+			delete(s.pipelineCancels, projectID)
+		}
+		s.pipelineMu.Unlock()
+		cancel()
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
 	}()
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying", "pass": string(from)})
+	return true
 }
 
 func (s *Server) projectPipeline(w http.ResponseWriter, r *http.Request) {

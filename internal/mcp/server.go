@@ -1,16 +1,16 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -23,22 +23,62 @@ import (
 	"github.com/mohammed-io/letsreview/internal/version"
 )
 
+// heartbeatInterval matches the CLI keepalive cadence; the server's stale
+// reaper expires unpinned projects after ~45s of silence.
+const heartbeatInterval = 10 * time.Second
+
 // MCPServer bridges an AI agent (MCP stdio) and the local HTTP review UI.
 // Transport, JSON-RPC framing and tool schemas are owned by mark3labs/mcp-go;
-// this file only owns the review business logic on top of server.Store.
+// this file owns the review business logic. Every tool talks to the owning
+// HTTP server over its API — the SQLite database is opened only by a server
+// process (single-writer discipline): when the configured address already
+// serves the root CLI's server the MCP server joins it as a pure HTTP
+// client, otherwise it starts an embedded server that owns this process's
+// database.
 type MCPServer struct {
-	store      *server.Store
-	httpServer *server.Server
-	addr       string
-	mu         sync.Mutex
-	started    bool
-	mcpsrv     *mcpserver.MCPServer
+	addr   string
+	client *http.Client
+	// dbPath pins the embedded-owner database (NewMCPServerWithDB). Empty
+	// means the process-private throwaway store — the test/embedding
+	// default. The embedded server is kept for introspection (tests assert
+	// which file backs it).
+	dbPath   string
+	embedded *server.Server
+
+	mu      sync.Mutex
+	started bool
+	joined  bool
+
+	// hbActive deduplicates heartbeat loops: projects registered through
+	// POST /api/projects are active rows (the CLI flow), so they need the
+	// same keepalive a CLI process runs for its repos.
+	hbMu     sync.Mutex
+	hbActive map[string]bool
+
+	mcpsrv *mcpserver.MCPServer
 }
 
+// NewMCPServer builds the MCP server; its embedded mode (when no root
+// server is listening) backs onto a process-private throwaway database —
+// the right default for tests and library embedding. The `letsreview mcp`
+// command uses NewMCPServerWithDB to share the user's real review database.
 func NewMCPServer(addr string) *MCPServer {
+	return newMCPServer(addr, "")
+}
+
+// NewMCPServerWithDB pins the embedded-owner database path: --db flag >
+// config [db].path, resolved by the caller (an empty path falls through
+// the store's own env/default tiers). Join-vs-own behavior is unchanged;
+// only the owner's database file differs.
+func NewMCPServerWithDB(addr, dbPath string) *MCPServer {
+	return newMCPServer(addr, dbPath)
+}
+
+func newMCPServer(addr, dbPath string) *MCPServer {
 	m := &MCPServer{
-		store: server.NewStore(),
-		addr:  addr,
+		addr:     addr,
+		dbPath:   dbPath,
+		hbActive: map[string]bool{},
 	}
 	s := mcpserver.NewMCPServer(
 		"letsreview",
@@ -111,24 +151,24 @@ func (m *MCPServer) handleRequestCodeReview(ctx context.Context, req mcp.CallToo
 	return toolOK(toJSON(out))
 }
 
-func (m *MCPServer) handleGetPendingEvents(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (m *MCPServer) handleGetPendingEvents(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	sessionID, err := req.RequireString("sessionId")
 	if err != nil {
 		return toolErr(err)
 	}
-	out, err := m.doGetPendingEvents(sessionID, int64(req.GetInt("afterSeq", 0)))
+	out, err := m.doGetPendingEvents(ctx, sessionID, int64(req.GetInt("afterSeq", 0)))
 	if err != nil {
 		return toolErr(err)
 	}
 	return toolOK(toJSON(out))
 }
 
-func (m *MCPServer) handleGetReviewResult(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (m *MCPServer) handleGetReviewResult(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	sessionID, err := req.RequireString("sessionId")
 	if err != nil {
 		return toolErr(err)
 	}
-	out, err := m.doGetReviewResult(sessionID)
+	out, err := m.doGetReviewResult(ctx, sessionID)
 	if err != nil {
 		return toolErr(err)
 	}
@@ -143,7 +183,7 @@ func (m *MCPServer) handleCancelReview(_ context.Context, req mcp.CallToolReques
 	return toolOK(toJSON(m.doCancelReview(sessionID)))
 }
 
-func (m *MCPServer) handleResolveFeedback(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (m *MCPServer) handleResolveFeedback(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	sessionID, err := req.RequireString("sessionId")
 	if err != nil {
 		return toolErr(err)
@@ -152,14 +192,14 @@ func (m *MCPServer) handleResolveFeedback(_ context.Context, req mcp.CallToolReq
 	if err != nil {
 		return toolErr(err)
 	}
-	out, err := m.doResolveFeedback(sessionID, commentID)
+	out, err := m.doResolveFeedback(ctx, sessionID, commentID)
 	if err != nil {
 		return toolErr(err)
 	}
 	return toolOK(toJSON(out))
 }
 
-func (m *MCPServer) handleSubmitExplanation(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (m *MCPServer) handleSubmitExplanation(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	sessionID, err := req.RequireString("sessionId")
 	if err != nil {
 		return toolErr(err)
@@ -172,76 +212,256 @@ func (m *MCPServer) handleSubmitExplanation(_ context.Context, req mcp.CallToolR
 	if err != nil {
 		return toolErr(err)
 	}
-	out, err := m.doSubmitExplanation(sessionID, filePath, req.GetInt("startLine", 0), req.GetInt("endLine", 0), explanation)
+	out, err := m.doSubmitExplanation(ctx, sessionID, filePath, req.GetInt("startLine", 0), req.GetInt("endLine", 0), explanation)
 	if err != nil {
 		return toolErr(err)
 	}
 	return toolOK(toJSON(out))
 }
 
-func (m *MCPServer) ensureHTTPServer(ctx context.Context) error {
+// connect wires the tool calls to their HTTP backend, exactly once. When
+// something already listens on the configured address the MCP server joins
+// that letsreview server (the root CLI's) as a pure HTTP client; otherwise
+// it starts an embedded server on the address, which then owns this
+// process's database.
+func (m *MCPServer) connect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if m.started {
 		return nil
 	}
 
-	static, err := server.WebStaticFS()
-	if err != nil {
-		return fmt.Errorf("load static files: %w", err)
-	}
-
-	m.httpServer = server.NewWithStore(m.store, static)
-	listener, err := net.Listen("tcp", m.addr)
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", m.addr, err)
-	}
-	m.addr = listener.Addr().String()
-
-	go func() {
-		if err := m.httpServer.Serve(listener); err != nil {
-			log.Printf("mcp: http server error: %v", err)
+	if serverListening(m.addr) {
+		if !healthyLetsreviewServer(m.addr) {
+			return fmt.Errorf("address %s is in use by a non-letsreview server", m.addr)
 		}
-	}()
+		m.joined = true
+	} else {
+		static, err := server.WebStaticFS()
+		if err != nil {
+			return fmt.Errorf("load static files: %w", err)
+		}
+		var embedded *server.Server
+		if m.dbPath != "" {
+			// Owner with a resolved database (NewMCPServerWithDB): share the
+			// user's real review database; a failed open is fatal, never a
+			// silent throwaway fallback.
+			st, err := server.NewStoreAtPath(m.dbPath)
+			if err != nil {
+				return err
+			}
+			embedded = server.NewWithStore(st, static)
+		} else {
+			// NewStore gives the embedded server its own throwaway database
+			// file: this process is the only writer, and nothing outlives it.
+			embedded = server.NewWithStore(server.NewStore(), static)
+		}
+		m.embedded = embedded
+		listener, err := net.Listen("tcp", m.addr)
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", m.addr, err)
+		}
+		m.addr = listener.Addr().String()
+		go func() {
+			if err := embedded.Serve(listener); err != nil {
+				log.Printf("mcp: embedded http server error: %v", err)
+			}
+		}()
+	}
 
+	m.client = &http.Client{}
 	m.started = true
 	return nil
 }
 
-func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, baseRef, headRef string) (any, error) {
-	absRepo, err := filepath.Abs(repoPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve path: %w", err)
+// httpAddr returns the resolved backend address (the embedded listener may
+// have picked an ephemeral port).
+func (m *MCPServer) httpAddr() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.addr
+}
+
+// embeddedStore exposes the embedded owner's store (nil until connect()
+// started one) so tests can assert which database file backs it.
+func (m *MCPServer) embeddedStore() *server.Store {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.embedded == nil {
+		return nil
 	}
+	return m.embedded.Store()
+}
 
-	project, err := server.NewProject(absRepo)
+// serverListening reports whether any TCP peer accepts on addr.
+func serverListening(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
 	if err != nil {
-		return nil, fmt.Errorf("invalid repo: %w", err)
+		return false
 	}
+	_ = conn.Close()
+	return true
+}
 
-	m.store.RegisterProject(project)
+// healthyLetsreviewServer probes /api/health so a foreign listener on the
+// address fails fast with a clear error instead of confusing tool failures
+// later.
+func healthyLetsreviewServer(addr string) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + addr + "/api/health")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode == http.StatusOK
+}
 
-	if err := m.ensureHTTPServer(ctx); err != nil {
+// apiError carries the HTTP status of a failed API call so callers can
+// distinguish "not found" (a clean tool error) from transport failures.
+type apiError struct {
+	status int
+	detail string
+}
+
+func (e *apiError) Error() string {
+	if e.detail != "" {
+		return e.detail
+	}
+	return fmt.Sprintf("HTTP %d", e.status)
+}
+
+func isNotFound(err error) bool {
+	var apiErr *apiError
+	return errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound
+}
+
+// api performs one JSON call against the owning review server.
+func (m *MCPServer) api(ctx context.Context, method, path string, body, out any) error {
+	if err := m.connect(); err != nil {
+		return err
+	}
+	var payload io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		payload = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+m.httpAddr()+path, payload)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		apiErr := &apiError{status: resp.StatusCode}
+		var problem struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&problem) == nil && problem.Error != "" {
+			apiErr.detail = problem.Error
+		}
+		return apiErr
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// findSessionProject resolves a session's owning project through the API.
+// The mapping is server state — the MCP server keeps no local mirror of
+// sessions or feedback. Projects are few on a local server, so probing the
+// session endpoint per project is cheap and always correct, including for
+// sessions this process did not create.
+func (m *MCPServer) findSessionProject(ctx context.Context, sessionID string) (string, error) {
+	var projects []server.Project
+	if err := m.api(ctx, http.MethodGet, "/api/projects", nil, &projects); err != nil {
+		return "", err
+	}
+	for _, project := range projects {
+		var session server.Session
+		err := m.api(ctx, http.MethodGet, fmt.Sprintf("/api/projects/%s/sessions/%s", project.ID, sessionID), nil, &session)
+		if err == nil {
+			return project.ID, nil
+		}
+		if !isNotFound(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("session %s not found", sessionID)
+}
+
+// sessionEvents fetches one session's events with seq > afterSeq from the
+// server's event log — the same rows the UI's replay reads.
+func (m *MCPServer) sessionEvents(ctx context.Context, projectID, sessionID string, afterSeq int64) ([]server.ReviewEvent, error) {
+	var events []server.ReviewEvent
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s/events?after=%d", projectID, sessionID, afterSeq)
+	if err := m.api(ctx, http.MethodGet, path, nil, &events); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("session %s not found", sessionID)
+		}
 		return nil, err
 	}
-
-	diffMode := gitdiff.Mode(mode)
-	if diffMode == "" {
-		diffMode = gitdiff.ModeWorking
+	if events == nil {
+		events = []server.ReviewEvent{}
 	}
-	diffReq := gitdiff.Request{Mode: diffMode, BaseRef: baseRef, HeadRef: headRef}
+	return events, nil
+}
 
-	session, err := m.httpServer.CreateSessionForProject(ctx, project.ID, diffReq)
+// sessionEventHead returns the session's newest event seq (0 when it has
+// none): the afterSeq cursor a new review request starts polling from.
+func (m *MCPServer) sessionEventHead(ctx context.Context, projectID, sessionID string) (int64, error) {
+	events, err := m.sessionEvents(ctx, projectID, sessionID, 0)
 	if err != nil {
+		return 0, err
+	}
+	var head int64
+	for _, event := range events {
+		if event.Seq > head {
+			head = event.Seq
+		}
+	}
+	return head, nil
+}
+
+func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, baseRef, headRef string) (any, error) {
+	var project server.Project
+	if err := m.api(ctx, http.MethodPost, "/api/projects", map[string]string{"repoPath": repoPath}, &project); err != nil {
+		return nil, fmt.Errorf("register project: %w", err)
+	}
+	// Registered through the same endpoint the root CLI uses, so the
+	// project is an active row that expires without keepalives: run the
+	// CLI's heartbeat loop for as long as this process lives.
+	m.startHeartbeat(project.ID)
+
+	if mode == "" {
+		mode = string(gitdiff.ModeWorking)
+	}
+	var session server.Session
+	body := gitdiff.Request{Mode: gitdiff.Mode(mode), BaseRef: baseRef, HeadRef: headRef}
+	if err := m.api(ctx, http.MethodPost, fmt.Sprintf("/api/projects/%s/sessions", project.ID), body, &session); err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
+	}
+
+	lastSeq, err := m.sessionEventHead(ctx, project.ID, session.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read event head: %w", err)
 	}
 
 	// Hash route keeps the URL shareable and project-explicit; the session
 	// ID travels in the tool result for the agent.
-	url := fmt.Sprintf("http://%s/#/project/%s/overview", m.addr, project.ID)
+	url := fmt.Sprintf("http://%s/#/project/%s/overview", m.httpAddr(), project.ID)
 	openBrowser(url)
-	lastSeq := m.store.LastEventSeq()
 	return map[string]any{
 		"sessionId":    session.ID,
 		"url":          url,
@@ -252,17 +472,17 @@ func (m *MCPServer) doRequestCodeReview(ctx context.Context, repoPath, mode, bas
 	}, nil
 }
 
-func (m *MCPServer) doGetPendingEvents(sessionID string, afterSeq int64) (any, error) {
+func (m *MCPServer) doGetPendingEvents(ctx context.Context, sessionID string, afterSeq int64) (any, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("sessionId is required")
 	}
-	if m.store.FindProjectForSession(sessionID) == "" {
-		return nil, fmt.Errorf("session %s not found", sessionID)
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
 	}
-
-	events := m.store.GetEventsAfter(sessionID, afterSeq)
-	if events == nil {
-		events = []server.ReviewEvent{}
+	events, err := m.sessionEvents(ctx, projectID, sessionID, afterSeq)
+	if err != nil {
+		return nil, err
 	}
 
 	lastSeq := afterSeq
@@ -280,69 +500,83 @@ func (m *MCPServer) doGetPendingEvents(sessionID string, afterSeq int64) (any, e
 	}, nil
 }
 
-func (m *MCPServer) doGetReviewResult(sessionID string) (any, error) {
-	events := m.store.GetEventsAfter(sessionID, 0)
-	var latest *server.SubmittedReview
+func (m *MCPServer) doGetReviewResult(ctx context.Context, sessionID string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := m.sessionEvents(ctx, projectID, sessionID, 0)
+	if err != nil {
+		return nil, err
+	}
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Type == "review_submitted" && events[i].Review != nil {
-			latest = events[i].Review
-			break
+			return events[i].Review, nil
 		}
 	}
-	if latest == nil {
-		return nil, fmt.Errorf("no review submitted yet for session %s", sessionID)
-	}
-	return latest, nil
+	return nil, fmt.Errorf("no review submitted yet for session %s", sessionID)
 }
 
 func (m *MCPServer) doCancelReview(sessionID string) any {
 	return map[string]string{"status": "cancelled", "sessionId": sessionID}
 }
 
-func (m *MCPServer) doResolveFeedback(sessionID, commentID string) (any, error) {
-	projectID := m.store.FindProjectForSession(sessionID)
-	if projectID == "" {
-		return nil, fmt.Errorf("session %s not found", sessionID)
+func (m *MCPServer) doResolveFeedback(ctx context.Context, sessionID, commentID string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
 	}
-
-	if !m.store.ResolveFeedback(projectID, sessionID, commentID) {
-		return nil, fmt.Errorf("comment %s not found in session %s", commentID, sessionID)
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s/feedback/%s/resolve", projectID, sessionID, commentID)
+	if err := m.api(ctx, http.MethodPatch, path, nil, nil); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("comment %s not found in session %s", commentID, sessionID)
+		}
+		return nil, err
 	}
-
 	return map[string]string{"status": "resolved", "sessionId": sessionID, "commentId": commentID}, nil
 }
 
-func (m *MCPServer) doSubmitExplanation(sessionID, filePath string, startLine, endLine int, explanation string) (any, error) {
-	projectID := m.store.FindProjectForSession(sessionID)
-	if projectID == "" {
-		return nil, fmt.Errorf("session %s not found", sessionID)
+func (m *MCPServer) doSubmitExplanation(ctx context.Context, sessionID, filePath string, startLine, endLine int, explanation string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
 	}
-
-	expl := server.Explanation{
-		ID:        generateID(),
-		FilePath:  filePath,
-		StartLine: startLine,
-		EndLine:   endLine,
-		Body:      explanation,
-		CreatedAt: time.Now().UTC(),
+	var created server.Explanation
+	body := map[string]any{"filePath": filePath, "startLine": startLine, "endLine": endLine, "body": explanation}
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s/explanations", projectID, sessionID)
+	if err := m.api(ctx, http.MethodPost, path, body, &created); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("session %s not found", sessionID)
+		}
+		return nil, err
 	}
-
-	m.store.AddExplanation(projectID, sessionID, expl)
-	m.store.PublishReviewEvent(server.ReviewEvent{
-		Type:        "explanation_submitted",
-		ProjectID:   projectID,
-		SessionID:   sessionID,
-		Explanation: &expl,
-	})
-	return map[string]any{"status": "submitted", "sessionId": sessionID, "explanationId": expl.ID}, nil
+	return map[string]any{"status": "submitted", "sessionId": sessionID, "explanationId": created.ID}, nil
 }
 
-func generateID() string {
-	var bytes [8]byte
-	if _, err := rand.Read(bytes[:]); err != nil {
-		return hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
+// startHeartbeat keeps a registered project alive for as long as this
+// process runs — the same loop the root CLI runs for repos it registers.
+// A 404 means the project was closed from the UI; the loop stops like the
+// CLI process does on its heartbeat 404.
+func (m *MCPServer) startHeartbeat(projectID string) {
+	m.hbMu.Lock()
+	defer m.hbMu.Unlock()
+	if m.hbActive[projectID] {
+		return
 	}
-	return hex.EncodeToString(bytes[:])
+	m.hbActive[projectID] = true
+	go func() {
+		ticker := time.NewTicker(heartbeatInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			err := m.api(context.Background(), http.MethodPost, "/api/projects/"+projectID+"/heartbeat", nil, nil)
+			if isNotFound(err) {
+				m.hbMu.Lock()
+				delete(m.hbActive, projectID)
+				m.hbMu.Unlock()
+				return
+			}
+		}
+	}()
 }
 
 func toJSON(v any) string {

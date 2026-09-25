@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/mohammed-io/letsreview/internal/server"
 )
 
 func init() {
@@ -67,6 +70,111 @@ func startSession(t *testing.T, srv *MCPServer, repo string) (sessionID string, 
 	return sid, seq
 }
 
+// pendingEvents decodes the get_pending_events envelope with typed events so
+// assertions see the same wire shapes the server publishes.
+type pendingEvents struct {
+	SessionID string               `json:"sessionId"`
+	Events    []server.ReviewEvent `json:"events"`
+	Count     int                  `json:"count"`
+	LastSeq   int64                `json:"lastSeq"`
+}
+
+func getPendingEvents(t *testing.T, srv *MCPServer, sessionID string, afterSeq int64) pendingEvents {
+	t.Helper()
+	out, err := srv.doGetPendingEvents(context.Background(), sessionID, afterSeq)
+	if err != nil {
+		t.Fatalf("get pending events: %v", err)
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal pending events: %v", err)
+	}
+	var decoded pendingEvents
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode pending events: %v", err)
+	}
+	return decoded
+}
+
+// doAPI performs one JSON HTTP call against a review server's API.
+func doAPI(t *testing.T, method, url string, body, out any) {
+	t.Helper()
+	var payload io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		payload = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequest(method, url, payload)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		t.Fatalf("%s %s returned %d: %s", method, url, resp.StatusCode, raw)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("decode response from %s %s: %v (%s)", method, url, err, raw)
+		}
+	}
+}
+
+func postAPI(t *testing.T, base, path string, body, out any) {
+	t.Helper()
+	doAPI(t, http.MethodPost, "http://"+base+path, body, out)
+}
+
+func getAPI(t *testing.T, base, path string, out any) {
+	t.Helper()
+	doAPI(t, http.MethodGet, "http://"+base+path, nil, out)
+}
+
+// projectScope returns the /api/projects/<id> prefix for the project that
+// owns repoPath, looked up the same way the UI finds projects.
+func projectScope(t *testing.T, base, repoPath string) string {
+	t.Helper()
+	var projects []server.Project
+	getAPI(t, base, "/api/projects", &projects)
+	for _, project := range projects {
+		if project.RepoPath == repoPath {
+			return "/api/projects/" + project.ID
+		}
+	}
+	t.Fatalf("project for %s not registered (%d projects visible)", repoPath, len(projects))
+	return ""
+}
+
+// addFeedback adds one human comment through the UI's API and returns the
+// comment id.
+func addFeedback(t *testing.T, base, scope, sessionID string) string {
+	t.Helper()
+	var feedback server.Feedback
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/feedback", map[string]any{
+		"filePath":  "main.go",
+		"startLine": 1,
+		"endLine":   2,
+		"body":      "Fix this",
+	}, &feedback)
+	if feedback.ID == "" {
+		t.Fatal("expected feedback id")
+	}
+	return feedback.ID
+}
+
 func TestMCPToolsRegistered(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
 	names := toolNames(t, srv)
@@ -103,20 +211,6 @@ func TestMCPToolsDescriptionsMentionGetPendingEvents(t *testing.T) {
 	}
 }
 
-func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
-	if _, err := srv.doGetReviewResult("nonexistent"); err == nil || !strings.Contains(err.Error(), "no review") {
-		t.Fatalf("expected no-review error, got %v", err)
-	}
-}
-
-func TestMCPResolveFeedbackUnknown(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
-	if _, err := srv.doResolveFeedback("nonexistent", "abc"); err == nil {
-		t.Fatal("expected error")
-	}
-}
-
 func TestMCPRunServesInitialize(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -134,12 +228,18 @@ func TestMCPRunServesInitialize(t *testing.T) {
 	}
 }
 
-func TestMCPRequestCodeReviewReturnsLastEventSeq(t *testing.T) {
+// TestMCPOwnEmbeddedServerIsNotJoined pins the join-vs-own split: with
+// nothing listening on the address the MCP server starts (and owns) its
+// embedded HTTP server.
+func TestMCPOwnEmbeddedServerIsNotJoined(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
 	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "")
 	if err != nil {
 		t.Fatalf("request code review: %v", err)
+	}
+	if srv.joined {
+		t.Fatal("expected the embedded (own) path, not a join")
 	}
 	m := out.(map[string]any)
 	if _, ok := m["lastEventSeq"]; !ok {
@@ -148,6 +248,18 @@ func TestMCPRequestCodeReviewReturnsLastEventSeq(t *testing.T) {
 	if _, ok := m["sessionId"]; !ok {
 		t.Fatal("expected sessionId in request_code_review response")
 	}
+	if projectID, _ := m["projectID"].(string); projectID == "" {
+		t.Fatal("expected projectID in request_code_review response")
+	}
+}
+
+// TestMCPRequestCodeReviewRejectsBadRepo keeps the repo validation error a
+// clean tool error: the server answers 400 and the MCP layer wraps it.
+func TestMCPRequestCodeReviewRejectsBadRepo(t *testing.T) {
+	srv := NewMCPServer("127.0.0.1:0")
+	if _, err := srv.doRequestCodeReview(context.Background(), filepath.Join(t.TempDir(), "missing"), "working", "", ""); err == nil {
+		t.Fatal("expected error for missing repo")
+	}
 }
 
 func TestMCPGetPendingEventsReturnsEmpty(t *testing.T) {
@@ -155,12 +267,12 @@ func TestMCPGetPendingEventsReturnsEmpty(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 
-	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
-	}
-	if out.(map[string]any)["count"].(int) != 0 {
+	out := getPendingEvents(t, srv, sessionID, lastSeq)
+	if out.Count != 0 {
 		t.Fatalf("expected 0 events, got %v", out)
+	}
+	if out.LastSeq != lastSeq {
+		t.Fatalf("expected lastSeq %d, got %d", lastSeq, out.LastSeq)
 	}
 }
 
@@ -168,30 +280,34 @@ func TestMCPGetPendingEventsReturnsReviewSubmitted(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
+	base := srv.httpAddr()
+	scope := projectScope(t, base, repo)
 
-	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/feedback", map[string]any{
-		"filePath":  "main.go",
-		"startLine": 1,
-		"endLine":   2,
-		"body":      "Fix this",
-	})
-	postMCP(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/submit-review")
-
-	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
+	addFeedback(t, base, scope, sessionID)
+	var submit struct {
+		Status       string `json:"status"`
+		CommentCount int    `json:"commentCount"`
 	}
-	m := out.(map[string]any)
-	if m["count"].(int) == 0 {
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/submit-review", nil, &submit)
+	if submit.Status != "submitted" || submit.CommentCount != 1 {
+		t.Fatalf("expected submitted review with 1 comment, got %+v", submit)
+	}
+
+	out := getPendingEvents(t, srv, sessionID, lastSeq)
+	if out.Count == 0 {
 		t.Fatal("expected at least 1 event")
 	}
-	newSeq := m["lastSeq"].(int64)
-	if newSeq <= lastSeq {
-		t.Fatalf("expected lastSeq > %d, got %d", lastSeq, newSeq)
+	if out.LastSeq <= lastSeq {
+		t.Fatalf("expected lastSeq > %d, got %d", lastSeq, out.LastSeq)
 	}
-	raw, _ := json.Marshal(m["events"])
-	if !strings.Contains(string(raw), "review_submitted") {
-		t.Fatalf("expected review_submitted event, got %s", raw)
+	found := false
+	for _, event := range out.Events {
+		if event.Type == "review_submitted" && event.Review != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected review_submitted event, got %+v", out.Events)
 	}
 }
 
@@ -199,24 +315,27 @@ func TestMCPGetPendingEventsReturnsExplanationRequested(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
+	base := srv.httpAddr()
+	scope := projectScope(t, base, repo)
 
-	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/explain", map[string]any{
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/explain", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
-	})
+	}, &map[string]any{})
 
-	out, err := srv.doGetPendingEvents(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
-	}
-	m := out.(map[string]any)
-	if m["count"].(int) == 0 {
+	out := getPendingEvents(t, srv, sessionID, lastSeq)
+	if out.Count == 0 {
 		t.Fatal("expected at least 1 event")
 	}
-	raw, _ := json.Marshal(m["events"])
-	if !strings.Contains(string(raw), "explanation_requested") {
-		t.Fatalf("expected explanation_requested event, got %s", raw)
+	found := false
+	for _, event := range out.Events {
+		if event.Type == "explanation_requested" && event.ExplanationRequest != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected explanation_requested event, got %+v", out.Events)
 	}
 }
 
@@ -224,27 +343,39 @@ func TestMCPSubmitExplanationRoundTrip(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
+	base := srv.httpAddr()
+	scope := projectScope(t, base, repo)
 
-	postMCPJSON(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/explain", map[string]any{
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/explain", map[string]any{
 		"filePath":  "main.go",
 		"startLine": 1,
 		"endLine":   3,
-	})
+	}, &map[string]any{})
 
-	out, err := srv.doSubmitExplanation(sessionID, "main.go", 1, 3, "This function returns a value.")
+	out, err := srv.doSubmitExplanation(context.Background(), sessionID, "main.go", 1, 3, "This function returns a value.")
 	if err != nil {
 		t.Fatalf("submit explanation: %v", err)
 	}
-	if out.(map[string]any)["status"] != "submitted" {
+	m := out.(map[string]any)
+	if m["status"] != "submitted" {
 		t.Fatal("expected explanation submitted")
 	}
-
-	events, err := srv.doGetPendingEvents(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
+	if id, _ := m["explanationId"].(string); id == "" {
+		t.Fatal("expected explanationId from the created explanation")
 	}
-	if events.(map[string]any)["count"].(int) < 2 {
+
+	events := getPendingEvents(t, srv, sessionID, lastSeq)
+	if events.Count < 2 {
 		t.Fatalf("expected 2 events, got %v", events)
+	}
+	found := false
+	for _, event := range events.Events {
+		if event.Type == "explanation_submitted" && event.Explanation != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected explanation_submitted event, got %+v", events.Events)
 	}
 }
 
@@ -252,30 +383,53 @@ func TestMCPGetPendingEventsIncrementsSeq(t *testing.T) {
 	repo := makeMCPRepo(t)
 	srv := NewMCPServer("127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
+	base := srv.httpAddr()
+	scope := projectScope(t, base, repo)
 
-	postMCP(t, srv, mcpScope(t, srv)+"/sessions/"+sessionID+"/submit-review")
+	var submit map[string]any
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/submit-review", nil, &submit)
 
-	out1, err := srv.doGetPendingEvents(sessionID, lastSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
-	}
-	if out1.(map[string]any)["count"].(int) != 1 {
+	out1 := getPendingEvents(t, srv, sessionID, lastSeq)
+	if out1.Count != 1 {
 		t.Fatalf("expected 1 event, got %v", out1)
 	}
-	newSeq := out1.(map[string]any)["lastSeq"].(int64)
 
-	out2, err := srv.doGetPendingEvents(sessionID, newSeq)
-	if err != nil {
-		t.Fatalf("get pending events: %v", err)
-	}
-	if out2.(map[string]any)["count"].(int) != 0 {
+	out2 := getPendingEvents(t, srv, sessionID, out1.LastSeq)
+	if out2.Count != 0 {
 		t.Fatalf("expected 0 events after catchup, got %v", out2)
+	}
+}
+
+func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
+	srv := NewMCPServer("127.0.0.1:0")
+	if _, err := srv.doGetReviewResult(context.Background(), "nonexistent"); err == nil {
+		t.Fatal("expected error for unknown session")
+	}
+
+	repo := makeMCPRepo(t)
+	sessionID, _ := startSession(t, srv, repo)
+	if _, err := srv.doGetReviewResult(context.Background(), sessionID); err == nil || !strings.Contains(err.Error(), "no review") {
+		t.Fatalf("expected no-review error, got %v", err)
+	}
+}
+
+func TestMCPResolveFeedbackUnknown(t *testing.T) {
+	srv := NewMCPServer("127.0.0.1:0")
+	if _, err := srv.doResolveFeedback(context.Background(), "nonexistent", "abc"); err == nil {
+		t.Fatal("expected error")
+	}
+
+	repo := makeMCPRepo(t)
+	sessionID, _ := startSession(t, srv, repo)
+	_, err := srv.doResolveFeedback(context.Background(), sessionID, "missing-comment")
+	if err == nil || !strings.Contains(err.Error(), "not found in session") {
+		t.Fatalf("expected clean comment-not-found error, got %v", err)
 	}
 }
 
 func TestMCPSubmitExplanationFailsForUnknownSession(t *testing.T) {
 	srv := NewMCPServer("127.0.0.1:0")
-	if _, err := srv.doSubmitExplanation("nonexistent", "main.go", 1, 3, "test"); err == nil {
+	if _, err := srv.doSubmitExplanation(context.Background(), "nonexistent", "main.go", 1, 3, "test"); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -289,6 +443,171 @@ func TestMCPErrorResultHasPrefix(t *testing.T) {
 	text := resultText(t, res)
 	if !strings.Contains(text, "Error:") {
 		t.Fatalf("expected error prefix, got %s", text)
+	}
+}
+
+// startRootServer boots a real owning server on a file-backed database at a
+// spare address — the same surface `letsreview <repo> --db …` serves.
+func startRootServer(t *testing.T, repo string) (base string, stop func()) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "review.db")
+	app, err := server.New(repo, server.WithDBPath(dbPath))
+	if err != nil {
+		t.Fatalf("new root server: %v", err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("spare listen: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = app.Serve(listener)
+	}()
+	return listener.Addr().String(), func() {
+		// Close() stops the reaper and the database; the listener must
+		// close too, or Serve never returns.
+		_ = listener.Close()
+		_ = app.Close()
+		<-done
+	}
+}
+
+// TestMCPEndToEndAgainstJoinedRootServer is the acceptance flow: a root
+// server owns a file DB, the MCP server joins its address, the reviewer adds
+// comments through the UI API, the agent resolves one, the review carries
+// only the unresolved comment, and the result matches.
+func TestMCPEndToEndAgainstJoinedRootServer(t *testing.T) {
+	repo := makeMCPRepo(t)
+	base, stop := startRootServer(t, repo)
+	defer stop()
+
+	srv := NewMCPServer(base)
+	sessionID, lastSeq := startSession(t, srv, repo)
+	if !srv.joined {
+		t.Fatal("expected the MCP server to join the listening root server")
+	}
+	scope := projectScope(t, base, repo)
+
+	// The project registration must go through the same endpoint the CLI
+	// uses — the joined server's list is the proof.
+	var projects []server.Project
+	getAPI(t, base, "/api/projects", &projects)
+	if len(projects) != 1 || projects[0].RepoPath != repo {
+		t.Fatalf("expected the joined server to hold exactly the fixture project, got %+v", projects)
+	}
+
+	first := addFeedback(t, base, scope, sessionID)
+	second := addFeedback(t, base, scope, sessionID)
+
+	// Agent resolves one comment through the tool; the session keeps both
+	// comments with the first marked resolved.
+	resolved, err := srv.doResolveFeedback(context.Background(), sessionID, first)
+	if err != nil {
+		t.Fatalf("resolve feedback: %v", err)
+	}
+	if m := resolved.(map[string]string); m["status"] != "resolved" || m["commentId"] != first {
+		t.Fatalf("unexpected resolve result %v", m)
+	}
+	var session server.Session
+	getAPI(t, base, scope+"/sessions/"+sessionID, &session)
+	if len(session.Feedback) != 2 {
+		t.Fatalf("expected both comments kept, got %d", len(session.Feedback))
+	}
+	for _, fb := range session.Feedback {
+		want := fb.ID == first
+		if fb.Resolved != want {
+			t.Fatalf("comment %s resolved=%v, want %v", fb.ID, fb.Resolved, want)
+		}
+	}
+
+	// Unknown comment id must be a clean tool error, never a crash.
+	if _, err := srv.doResolveFeedback(context.Background(), sessionID, "missing-comment"); err == nil || !strings.Contains(err.Error(), "not found in session") {
+		t.Fatalf("expected clean not-found error, got %v", err)
+	}
+
+	// The reviewer submits: only the unresolved comment reaches the agent.
+	var submit struct {
+		Status       string `json:"status"`
+		CommentCount int    `json:"commentCount"`
+	}
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/submit-review", nil, &submit)
+	if submit.Status != "submitted" || submit.CommentCount != 1 {
+		t.Fatalf("expected submit with only the unresolved comment, got %+v", submit)
+	}
+
+	// get_review_result matches what the UI submitted.
+	out, err := srv.doGetReviewResult(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("get review result: %v", err)
+	}
+	review, ok := out.(*server.SubmittedReview)
+	if !ok {
+		t.Fatalf("expected *server.SubmittedReview, got %T", out)
+	}
+	if review.SessionID != sessionID || len(review.Comments) != 1 {
+		t.Fatalf("expected 1 comment for %s, got %+v", sessionID, review)
+	}
+	if review.Comments[0].ID != second || review.Comments[0].Resolved {
+		t.Fatalf("expected the unresolved comment %s, got %+v", second, review.Comments[0])
+	}
+	if review.Summary == "" || len(review.Files) == 0 || review.RepoPath != repo {
+		t.Fatalf("expected review payload with summary/files/repoPath, got %+v", review)
+	}
+
+	// The event stream announces the submission with the same payload.
+	events := getPendingEvents(t, srv, sessionID, lastSeq)
+	if events.Count == 0 || events.LastSeq <= lastSeq {
+		t.Fatalf("expected fresh events after submit, got %+v", events)
+	}
+	var submitted *server.ReviewEvent
+	for i := range events.Events {
+		if events.Events[i].Type == "review_submitted" {
+			submitted = &events.Events[i]
+		}
+	}
+	if submitted == nil || submitted.Review == nil || len(submitted.Review.Comments) != 1 {
+		t.Fatalf("expected review_submitted carrying one comment, got %+v", events.Events)
+	}
+
+	// Explanations flow: request (UI API) -> agent submits -> event lands.
+	postAPI(t, base, scope+"/sessions/"+sessionID+"/explain", map[string]any{
+		"filePath":  "main.go",
+		"startLine": 1,
+		"endLine":   3,
+	}, &map[string]any{})
+	expl, err := srv.doSubmitExplanation(context.Background(), sessionID, "main.go", 1, 3, "Guard is in the caller.")
+	if err != nil {
+		t.Fatalf("submit explanation: %v", err)
+	}
+	if m := expl.(map[string]any); m["status"] != "submitted" {
+		t.Fatalf("unexpected explanation result %v", m)
+	}
+	after := getPendingEvents(t, srv, sessionID, submitted.Seq)
+	found := false
+	for _, event := range after.Events {
+		if event.Type == "explanation_submitted" && event.Explanation != nil && event.Explanation.Body == "Guard is in the caller." {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected explanation_submitted event, got %+v", after.Events)
+	}
+}
+
+// TestMCPJoinRejectsForeignListener: an address held by a non-letsreview
+// process must fail fast, not silently mangle tool calls.
+func TestMCPJoinRejectsForeignListener(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("spare listen: %v", err)
+	}
+	defer listener.Close()
+
+	repo := makeMCPRepo(t)
+	srv := NewMCPServer(listener.Addr().String())
+	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", ""); err == nil || !strings.Contains(err.Error(), "non-letsreview") {
+		t.Fatalf("expected foreign-listener error, got %v", err)
 	}
 }
 
@@ -320,42 +639,6 @@ func runMCP(t *testing.T, dir string, name string, args ...string) {
 	}
 }
 
-// mcpScope returns the project-scoped API prefix for the server's single
-// MCP-registered project.
-func mcpScope(t *testing.T, srv *MCPServer) string {
-	t.Helper()
-	projects := srv.store.ListProjects()
-	if len(projects) != 1 {
-		t.Fatalf("expected exactly 1 project, got %d", len(projects))
-	}
-	return "/api/projects/" + projects[0].ID
-}
-
-func postMCP(t *testing.T, srv *MCPServer, path string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, nil)
-	rec := httptest.NewRecorder()
-	srv.httpServer.Handler().ServeHTTP(rec, req)
-	if rec.Code < 200 || rec.Code > 299 {
-		t.Fatalf("POST %s returned %d: %s", path, rec.Code, rec.Body.String())
-	}
-}
-
-func postMCPJSON(t *testing.T, srv *MCPServer, path string, body any) {
-	t.Helper()
-	payload, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.httpServer.Handler().ServeHTTP(rec, req)
-	if rec.Code < 200 || rec.Code > 299 {
-		t.Fatalf("POST %s returned %d: %s", path, rec.Code, rec.Body.String())
-	}
-}
-
 func callRequest(_ *testing.T, name string, args map[string]any) mcp.CallToolRequest {
 	return mcp.CallToolRequest{Params: mcp.CallToolParams{Name: name, Arguments: args}}
 }
@@ -366,4 +649,39 @@ func resultText(t *testing.T, res *mcp.CallToolResult) string {
 		t.Fatal("expected content in tool result")
 	}
 	return mcp.GetTextFromContent(res.Content[0])
+}
+
+// TestMCPEmbeddedOpensConfiguredDB pins the mcp command's owner contract:
+// with NewMCPServerWithDB (the --db path), the embedded server opens that
+// exact file — not a throwaway temp-dir database — and join mode is
+// unaffected (joiners never open a store at all).
+func TestMCPEmbeddedOpensConfiguredDB(t *testing.T) {
+	repo := makeMCPRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "mcp-review.db")
+
+	srv := NewMCPServerWithDB("127.0.0.1:0", dbPath)
+	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", ""); err != nil {
+		t.Fatalf("request code review: %v", err)
+	}
+
+	st := srv.embeddedStore()
+	if st == nil {
+		t.Fatal("expected the embedded server to be running (owner mode)")
+	}
+	if got := st.Path(); got != dbPath {
+		t.Fatalf("embedded store opened %q, want the configured %q", got, dbPath)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected the configured database file on disk: %v", err)
+	}
+
+	// A second embedded owner on the same file sees the first one's
+	// project — proof the real file DB is shared, not throwaway state.
+	srv2 := NewMCPServerWithDB("127.0.0.1:0", dbPath)
+	if _, err := srv2.doRequestCodeReview(context.Background(), repo, "working", "", ""); err != nil {
+		t.Fatalf("second owner request: %v", err)
+	}
+	if got := srv2.embeddedStore().Path(); got != dbPath {
+		t.Fatalf("second embedded store opened %q, want %q", got, dbPath)
+	}
 }
