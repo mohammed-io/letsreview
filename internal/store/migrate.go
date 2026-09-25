@@ -1,0 +1,167 @@
+package store
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// embeddedMigrations ships the migration scripts from
+// internal/store/migrations. The directory currently holds no scripts yet
+// (schema tickets add 0001_init.sql later); the .keep file only keeps it
+// embeddable.
+//
+//go:embed all:migrations
+var embeddedMigrations embed.FS
+
+// migrationsFS is the filesystem the runner reads migration scripts from,
+// rooted so that scripts sit at the top level. It is a package variable so
+// tests can inject their own FS; production code must not change it.
+var migrationsFS fs.FS = mustSubFS(embeddedMigrations, "migrations")
+
+// migrationNameRe matches migration files named <version>_<name>.sql, e.g.
+// 0001_init.sql. Files not ending in .sql are ignored; .sql files not
+// matching the pattern are a load error.
+var migrationNameRe = regexp.MustCompile(`^([0-9]+)_[^/]+\.sql$`)
+
+// schemaMigrations is the version table owned by the runner itself. It is
+// created before any script runs. applied_at follows the package timestamp
+// convention: INTEGER Unix-epoch seconds (UTC).
+const schemaMigrations = `CREATE TABLE IF NOT EXISTS migrations (
+  version    INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  applied_at INTEGER NOT NULL DEFAULT (unixepoch())
+)`
+
+type migration struct {
+	version int64
+	name    string // base file name, recorded in migrations.name
+	script  string
+}
+
+// migrate brings the database up to date: it creates the version table, then
+// applies every pending script in lexical order, each inside its own
+// transaction together with its migrations row (a failing script rolls back
+// both its schema changes and its version row).
+func (d *DB) migrate() error {
+	if _, err := d.Exec(schemaMigrations); err != nil {
+		return fmt.Errorf("store: create migrations table: %w", err)
+	}
+	applied, err := d.appliedVersions()
+	if err != nil {
+		return err
+	}
+	scripts, err := loadMigrations(migrationsFS)
+	if err != nil {
+		return err
+	}
+	for _, m := range scripts {
+		if _, ok := applied[m.version]; ok {
+			continue
+		}
+		if err := d.apply(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Version returns the highest applied migration version, or 0 when none have
+// been applied.
+func (d *DB) Version() (int64, error) {
+	var version int64
+	err := d.DB.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM migrations`).Scan(&version)
+	if err != nil {
+		return 0, fmt.Errorf("store: read migration version: %w", err)
+	}
+	return version, nil
+}
+
+func (d *DB) appliedVersions() (map[int64]string, error) {
+	rows, err := d.DB.Query(`SELECT version, name FROM migrations`)
+	if err != nil {
+		return nil, fmt.Errorf("store: read applied migrations: %w", err)
+	}
+	defer rows.Close()
+	applied := make(map[int64]string)
+	for rows.Next() {
+		var version int64
+		var name string
+		if err := rows.Scan(&version, &name); err != nil {
+			return nil, fmt.Errorf("store: read applied migrations: %w", err)
+		}
+		applied[version] = name
+	}
+	return applied, rows.Err()
+}
+
+// apply runs one migration script and records its version inside a single
+// transaction. Scripts must not contain their own transaction control;
+// statements run sequentially on the transaction's connection.
+func (d *DB) apply(m migration) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return fmt.Errorf("store: begin migration %s: %w", m.name, err)
+	}
+	defer tx.Rollback() // no-op after Commit
+
+	if _, err := tx.Exec(m.script); err != nil {
+		return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+	}
+	if _, err := tx.Exec(`INSERT INTO migrations (version, name) VALUES (?, ?)`, m.version, m.name); err != nil {
+		return fmt.Errorf("store: record migration %s: %w", m.name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit migration %s: %w", m.name, err)
+	}
+	return nil
+}
+
+// loadMigrations reads every *.sql script from fsys in lexical order (the
+// order fs.ReadDir guarantees, which equals numeric order for the zero-padded
+// version prefix this package requires).
+func loadMigrations(fsys fs.FS) ([]migration, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, fmt.Errorf("store: read migrations: %w", err)
+	}
+	var out []migration
+	seen := make(map[int64]string)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		match := migrationNameRe.FindStringSubmatch(name)
+		if match == nil {
+			return nil, fmt.Errorf("store: migration file %q must be named <version>_<name>.sql", name)
+		}
+		version, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("store: migration file %q: %w", name, err)
+		}
+		if prev, dup := seen[version]; dup {
+			return nil, fmt.Errorf("store: duplicate migration version %d (%s, %s)", version, prev, name)
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, fmt.Errorf("store: read migration %s: %w", name, err)
+		}
+		seen[version] = name
+		out = append(out, migration{version: version, name: name, script: string(data)})
+	}
+	return out, nil
+}
+
+func mustSubFS(fsys fs.FS, dir string) fs.FS {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		// Only possible if the embedded directory is missing, i.e. a build
+		// error; panicking during package init is the honest signal.
+		panic("store: embed migrations: " + err.Error())
+	}
+	return sub
+}

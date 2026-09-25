@@ -153,6 +153,12 @@ Available flags:
     (--effort), codex takes low|medium|high|xhigh
     (-c model_reasoning_effort), opencode appends minimal|low|medium|high
     as a model #variant. Also available on `letsreview layers`.
+
+-version
+    Print the release version plus the stamped commit and Go toolchain,
+    then exit — e.g. "letsreview version v0.1.0 (commit abc1234, go
+    go1.25.5)". Release builds stamp the commit via -ldflags; plain source
+    builds show only the version and Go version.
 ```
 
 ### `letsreview layers`

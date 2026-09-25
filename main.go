@@ -26,6 +26,7 @@ import (
 	"github.com/mohammed-io/letsreview/internal/layergen"
 	"github.com/mohammed-io/letsreview/internal/mcp"
 	"github.com/mohammed-io/letsreview/internal/server"
+	"github.com/mohammed-io/letsreview/internal/version"
 )
 
 const defaultAddr = "127.0.0.1:55492"
@@ -93,6 +94,16 @@ func resolveSecondOpinions(cmd *cobra.Command) (layergen.SecondOpinionMode, laye
 	return mode, sec, rev, nil
 }
 
+// versionString renders the root --version output: the release version plus
+// the commit and Go toolchain baked into the binary. Release builds stamp
+// Commit via -ldflags; a plain source build shows just version and Go version.
+func versionString() string {
+	if version.Commit != "" {
+		return fmt.Sprintf("%s (commit %s, go %s)", version.Version, version.Commit, runtime.Version())
+	}
+	return fmt.Sprintf("%s (go %s)", version.Version, runtime.Version())
+}
+
 func newRootCmd(ctx context.Context) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "letsreview <repo>",
@@ -125,6 +136,7 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, gen)
 		},
 	}
+	rootCmd.Version = versionString()
 
 	rootCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
 	rootCmd.Flags().Bool("open", false, "open browser automatically (opt-in; default is silent)")

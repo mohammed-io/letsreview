@@ -4,11 +4,36 @@ set -e
 # Release script for letsreview
 # Usage: ./scripts/release.sh <version>
 # Example: ./scripts/release.sh 0.1.0
+# CI build mode: ./scripts/release.sh build <os> <arch> <outdir> [version]
 
 if [ -z "$1" ]; then
   echo "Usage: $0 <version>"
   echo "Example: $0 0.1.0"
   exit 1
+fi
+
+# `build` mode compiles one cross-target binary with version/commit/date
+# stamped via -ldflags and exits without touching git, the changelog, or
+# internal/version/version.go. Run from the repo root, like the release flow.
+# The stamped commit comes from RELEASE_COMMIT (CI passes GITHUB_SHA) or HEAD.
+if [ "$1" = "build" ]; then
+  if [ $# -lt 4 ]; then
+    echo "Usage: $0 build <os> <arch> <outdir> [version]"
+    echo "Example: $0 build darwin arm64 dist v0.1.0"
+    exit 1
+  fi
+  BUILD_OS="$2"
+  BUILD_ARCH="$3"
+  BUILD_OUTDIR="$4"
+  BUILD_VERSION="${5:-$(git describe --tags --always 2>/dev/null || echo dev)}"
+  BUILD_COMMIT="${RELEASE_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+  BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  BUILD_OUT="$BUILD_OUTDIR/letsreview-$BUILD_OS-$BUILD_ARCH"
+  BUILD_LDFLAGS="-s -w -X github.com/mohammed-io/letsreview/internal/version.Version=$BUILD_VERSION -X github.com/mohammed-io/letsreview/internal/version.Commit=$BUILD_COMMIT -X github.com/mohammed-io/letsreview/internal/version.Date=$BUILD_DATE"
+  mkdir -p "$BUILD_OUTDIR"
+  echo "Building $BUILD_OUT (version=$BUILD_VERSION commit=$BUILD_COMMIT)"
+  CGO_ENABLED=0 GOOS="$BUILD_OS" GOARCH="$BUILD_ARCH" go build -trimpath -ldflags "$BUILD_LDFLAGS" -o "$BUILD_OUT" .
+  exit 0
 fi
 
 VERSION="$1"

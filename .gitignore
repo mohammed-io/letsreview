@@ -1,5 +1,5 @@
 /letsreview
-dist/
+dist/*
 coverage.out
 .kilo
 .opencode
@@ -10,3 +10,4 @@ diff-example
 diff-example2
 agent-work/shots/
 internal/server/web/tsconfig.tsbuildinfo
+.superpowers/sdd/

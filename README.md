@@ -97,6 +97,7 @@ letsreview <repo>
 -clear-cache            delete cached review artifacts (generated JSONs, run snapshots, pipeline state) before serving
 -reasoning string        reasoning effort for all passes (low|medium|high, default harness default)
 -second-opinion string  when corroborating second-opinion models run: off|auto|always (default off)
+--version               print version, stamped commit and Go version, then exit
 ```
 
 `letsreview layers` runs four passes (lean layering, then summaries/diagrams, security, and strict review in parallel — all on agy/gemini by default), each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they never execute tools, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.

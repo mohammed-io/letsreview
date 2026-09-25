@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # One workflow, path-filtered per job (GitHub has no native per-job path
+  # filters for push/PR). dorny/paths-filter is the standard boring way; on
+  # workflow_dispatch and tag pushes both build jobs run regardless.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # push events diff against the previous commit; needs full history
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            go:
+              - '**.go'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'internal/server/web/**'
+              - '.github/workflows/ci.yml'
+
+  go:
+    name: Go (gofmt, vet, test, race, build)
+    needs: changes
+    if: >-
+      needs.changes.outputs.go == 'true' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure web/dist placeholder exists
+        # Root .gitignore ignores dist/ wholesale, so the intended
+        # dist/.gitkeep placeholder is not in fresh checkouts and
+        # //go:embed all:web/dist would fail before any vet/test/build.
+        run: mkdir -p internal/server/web/dist && touch internal/server/web/dist/.gitkeep
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: gofmt (fail on unformatted files)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: go test -race (concurrency-heavy packages)
+        run: go test -race ./internal/server/... ./internal/layergen/...
+      - name: go build
+        # web/dist carries a committed placeholder (dist/.gitkeep), so the
+        # embed compiles without npm; the web job proves the real bundle does.
+        run: go build .
+
+  web:
+    name: Web (npm ci, tsc, vite build, embed build)
+    needs: changes
+    if: >-
+      needs.changes.outputs.web == 'true' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: internal/server/web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: npm ci
+        working-directory: internal/server/web
+        run: npm ci
+      - name: tsc --noEmit
+        working-directory: internal/server/web
+        run: npx tsc --noEmit
+      - name: vite build
+        working-directory: internal/server/web
+        run: npm run build
+      - name: go build with fresh web/dist embedded
+        run: go build .
+
+  release:
+    name: Release (${{ github.ref_name }})
+    needs: [go, web]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: internal/server/web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: npm ci + vite build (real UI into release binaries)
+        working-directory: internal/server/web
+        run: |
+          npm ci
+          npm run build
+      - name: Build binaries (darwin/arm64, darwin/amd64, linux/arm64, linux/amd64)
+        env:
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          for platform in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            ./scripts/release.sh build "${platform%/*}" "${platform#*/}" dist "${GITHUB_REF_NAME}"
+          done
+      - name: SHA256 checksums
+        working-directory: dist
+        run: shasum -a 256 letsreview-* > SHA256SUMS
+      # Plain gh CLI, no third-party release action; create-or-upload keeps
+      # re-runs of a failed job idempotent.
+      - name: Create release and upload artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
