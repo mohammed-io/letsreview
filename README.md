@@ -212,6 +212,7 @@ Everything runs locally over stdio. No API keys, no cloud.
 make go-watch REPO=/path/to/git/repo
 cd internal/server/web && npm run dev   # terminal 2
 npm run review -- /path/to/git/repo     # terminal 3 (or any time)
+npm run mcp                             # MCP Inspector playground (tools UI)
 
 make web-build # build the web UI (embedded into the binary)
 make build     # build binary

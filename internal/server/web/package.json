@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "review": "node scripts/review.mjs",
+    "mcp": "node scripts/mcp.mjs",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "preview": "vite preview",

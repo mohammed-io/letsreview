@@ -86,6 +86,28 @@ The bare vite URL (`http://127.0.0.1:55491/`) also works: the API probe
 reaches Go through the proxy and redirects to the `#/projects` list to
 pick one.
 
+#### MCP playground
+
+`npm run mcp` (also from `internal/server/web`) is the interactive
+playground for the MCP server: it builds the Go binary (`LETSREVIEW_BIN`
+skips the build) and launches the official MCP Inspector against
+`<bin> mcp -a <addr>` — UI at `http://localhost:6274` (Inspector 2.x;
+sandbox on :6275), session token printed on start. Connect, browse the
+tool schemas, call tools, and watch every JSON-RPC message in the
+protocol pane. `LETSREVIEW_ADDR` selects the backend exactly like the
+other dev scripts (the MCP server joins that server, or boots an embedded
+one when nothing answers), and `LETSREVIEW_DB` gives the embedded mode a
+scratch database.
+
+Headless variants for scripts and CI-ish checks — everything after
+`--cli` goes to the inspector CLI verbatim:
+
+```sh
+npm run mcp -- --cli --method tools/list
+npm run mcp -- --cli --method tools/call --tool-name get_pending_events \
+    --tool-arg sessionId=example --tool-arg afterSeq=0
+```
+
 `LETSREVIEW_ADDR` overrides the proxy target when a second letsreview instance
 runs on another port (e.g. `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev`
 serves vite on :55598, proxying to :55599).
@@ -1186,6 +1208,10 @@ Start MCP server:
 ```sh
 ./letsreview mcp
 ```
+
+For interactive testing during development, `npm run mcp` (in
+`internal/server/web/`) launches the MCP Inspector playground against this
+command — see the web development section.
 
 Default HTTP address:
 
