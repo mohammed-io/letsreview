@@ -83,13 +83,11 @@ type SecondOpinion struct {
 	// Mode is off, auto, or always; the caller validates it together with
 	// the flag/env tiers via layergen.ParseSecondOpinionMode.
 	Mode string `toml:"mode"`
-	// Security*/Review* name the corroborating harness + model for the
+	// Security / Review name the corroborating harness + model for the
 	// security and review passes. Pairs; empty inherits downward to env
 	// and the documented defaults.
-	SecurityName  string `toml:"security_name"`
-	SecurityModel string `toml:"security_model"`
-	ReviewName    string `toml:"review_name"`
-	ReviewModel   string `toml:"review_model"`
+	Security Pass `toml:"security"`
+	Review   Pass `toml:"review"`
 }
 
 // globalConfigPath returns the global config file's location. It is a
@@ -180,18 +178,8 @@ func mergeInto(dst *Config, src Config) {
 	if src.SecondOpinion.Mode != "" {
 		dst.SecondOpinion.Mode = src.SecondOpinion.Mode
 	}
-	if src.SecondOpinion.SecurityName != "" {
-		dst.SecondOpinion.SecurityName = src.SecondOpinion.SecurityName
-	}
-	if src.SecondOpinion.SecurityModel != "" {
-		dst.SecondOpinion.SecurityModel = src.SecondOpinion.SecurityModel
-	}
-	if src.SecondOpinion.ReviewName != "" {
-		dst.SecondOpinion.ReviewName = src.SecondOpinion.ReviewName
-	}
-	if src.SecondOpinion.ReviewModel != "" {
-		dst.SecondOpinion.ReviewModel = src.SecondOpinion.ReviewModel
-	}
+	mergePass(&dst.SecondOpinion.Security, &src.SecondOpinion.Security)
+	mergePass(&dst.SecondOpinion.Review, &src.SecondOpinion.Review)
 }
 
 func mergePass(dst, src *Pass) {
@@ -223,28 +211,50 @@ func expandHome(path string) string {
 // cleanly under the strict rules Load enforces.
 func DefaultTOML() string {
 	return `[server]
-addr = "127.0.0.1:55492"
+addr = "127.0.0.1:55492"          # host:port the web UI listens on
 
 [db]
-path = "~/.letsreview/letsreview.db"
+path = "~/.letsreview/letsreview.db"  # ~ expands; ":memory:" = ephemeral
 
+# Shared defaults for every pipeline pass (layers, describe, security,
+# review).
 [harness]
-name      = "agy"
-model     = "gemini-3.8-flash-low"
-reasoning = ""
-timeout   = "30m"
+name      = "agy"                    # agy | codex | opencode — claude is not supported
+model     = "gemini-3.8-flash-low"   # model id the harness CLI accepts
+reasoning = ""                       # low | medium | high — empty = harness default
+timeout   = "30m"                    # Go duration
 
+# Per-pass overrides. Only name / model may be set here; anything left
+# commented inherits from [harness] above. Uncomment to diverge one pass.
 [harness.layers]
-[harness.describe]
-[harness.security]
-[harness.review]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
 
+[harness.describe]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
+
+[harness.security]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
+
+[harness.review]
+# name  = "codex" # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
+
+# Corroborating second-opinion models for the security and review passes.
+# mode: auto runs a second opinion only when a pass warrants corroboration;
+# always forces it on every run. Pairs must be complete or not set at all.
 [second_opinion]
-mode           = "off"
-security_name  = "agy"
-security_model = "gpt-5.6-terra"
-review_name    = "agy"
-review_model   = "gpt-5.6-terra"
+mode = "off"                       # auto | always | off
+
+[second_opinion.security]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
+
+[second_opinion.review]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
 `
 }
 

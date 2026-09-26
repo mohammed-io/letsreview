@@ -123,8 +123,8 @@ func resolveSecondOpinions(cmd *cobra.Command, cfg *config.Config) (layergen.Sec
 	}
 	sec, err := layergen.ResolveSecondOpinion(
 		flagString(cmd, "security-second-bin"), flagString(cmd, "security-second-model"), flagString(cmd, "security-second-reasoning"),
-		configOrEnv(cfg.SecondOpinion.SecurityName, "SECURITY_SECOND_BIN"),
-		configOrEnv(cfg.SecondOpinion.SecurityModel, "SECURITY_SECOND_MODEL"),
+		configOrEnv(cfg.SecondOpinion.Security.Name, "SECURITY_SECOND_BIN"),
+		configOrEnv(cfg.SecondOpinion.Security.Model, "SECURITY_SECOND_MODEL"),
 		os.Getenv("SECURITY_SECOND_REASONING"),
 		layergen.DefaultSecuritySecond.Bin, layergen.DefaultSecuritySecond.Model, layergen.DefaultSecuritySecond.Reasoning)
 	if err != nil {
@@ -132,8 +132,8 @@ func resolveSecondOpinions(cmd *cobra.Command, cfg *config.Config) (layergen.Sec
 	}
 	rev, err := layergen.ResolveSecondOpinion(
 		flagString(cmd, "review-second-bin"), flagString(cmd, "review-second-model"), flagString(cmd, "review-second-reasoning"),
-		configOrEnv(cfg.SecondOpinion.ReviewName, "REVIEW_SECOND_BIN"),
-		configOrEnv(cfg.SecondOpinion.ReviewModel, "REVIEW_SECOND_MODEL"),
+		configOrEnv(cfg.SecondOpinion.Review.Name, "REVIEW_SECOND_BIN"),
+		configOrEnv(cfg.SecondOpinion.Review.Model, "REVIEW_SECOND_MODEL"),
 		os.Getenv("REVIEW_SECOND_REASONING"),
 		layergen.DefaultReviewSecond.Bin, layergen.DefaultReviewSecond.Model, layergen.DefaultReviewSecond.Reasoning)
 	if err != nil {

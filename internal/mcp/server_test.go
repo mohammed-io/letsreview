@@ -180,7 +180,7 @@ func addFeedback(t *testing.T, base, scope, sessionID string) string {
 }
 
 func TestMCPToolsRegistered(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	names := toolNames(t, srv)
 	expected := []string{"request_code_review", "get_pending_events", "get_review_result", "cancel_review", "resolve_feedback", "submit_explanation", "get_feedback", "mark_feedback_applied"}
 	for _, name := range expected {
@@ -206,7 +206,7 @@ func TestMCPToolsRegistered(t *testing.T) {
 }
 
 func TestMCPToolsDescriptionsMentionGetPendingEvents(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if desc := toolDescription(t, srv, "request_code_review"); !strings.Contains(desc, "get_pending_events") {
 		t.Fatal("request_code_review must mention get_pending_events")
 	}
@@ -216,7 +216,7 @@ func TestMCPToolsDescriptionsMentionGetPendingEvents(t *testing.T) {
 }
 
 func TestMCPRunServesInitialize(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}` + "\n"
@@ -237,7 +237,7 @@ func TestMCPRunServesInitialize(t *testing.T) {
 // embedded HTTP server.
 func TestMCPOwnEmbeddedServerIsNotJoined(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", "")
 	if err != nil {
 		t.Fatalf("request code review: %v", err)
@@ -260,7 +260,7 @@ func TestMCPOwnEmbeddedServerIsNotJoined(t *testing.T) {
 // TestMCPRequestCodeReviewRejectsBadRepo keeps the repo validation error a
 // clean tool error: the server answers 400 and the MCP layer wraps it.
 func TestMCPRequestCodeReviewRejectsBadRepo(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	// Explicit harness so the request proceeds past clarify to project
 	// registration, where the missing repo fails with a clean tool error.
 	if _, err := srv.doRequestCodeReview(context.Background(), filepath.Join(t.TempDir(), "missing"), "working", "", "", "agy", ""); err == nil {
@@ -270,7 +270,7 @@ func TestMCPRequestCodeReviewRejectsBadRepo(t *testing.T) {
 
 func TestMCPGetPendingEventsReturnsEmpty(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 
 	out := getPendingEvents(t, srv, sessionID, lastSeq)
@@ -284,7 +284,7 @@ func TestMCPGetPendingEventsReturnsEmpty(t *testing.T) {
 
 func TestMCPGetPendingEventsReturnsReviewSubmitted(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -319,7 +319,7 @@ func TestMCPGetPendingEventsReturnsReviewSubmitted(t *testing.T) {
 
 func TestMCPGetPendingEventsReturnsExplanationRequested(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -347,7 +347,7 @@ func TestMCPGetPendingEventsReturnsExplanationRequested(t *testing.T) {
 
 func TestMCPSubmitExplanationRoundTrip(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -387,7 +387,7 @@ func TestMCPSubmitExplanationRoundTrip(t *testing.T) {
 
 func TestMCPGetPendingEventsIncrementsSeq(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -407,7 +407,7 @@ func TestMCPGetPendingEventsIncrementsSeq(t *testing.T) {
 }
 
 func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if _, err := srv.doGetReviewResult(context.Background(), "nonexistent"); err == nil {
 		t.Fatal("expected error for unknown session")
 	}
@@ -420,7 +420,7 @@ func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
 }
 
 func TestMCPResolveFeedbackUnknown(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if _, err := srv.doResolveFeedback(context.Background(), "nonexistent", "abc"); err == nil {
 		t.Fatal("expected error")
 	}
@@ -434,14 +434,14 @@ func TestMCPResolveFeedbackUnknown(t *testing.T) {
 }
 
 func TestMCPSubmitExplanationFailsForUnknownSession(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if _, err := srv.doSubmitExplanation(context.Background(), "nonexistent", "main.go", 1, 3, "test"); err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestMCPErrorResultHasPrefix(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	res, err := srv.handleGetReviewResult(t.Context(), callRequest(t, "get_review_result", map[string]any{"sessionId": "nonexistent"}))
 	if err != nil {
 		t.Fatalf("handler error: %v", err)
@@ -488,7 +488,7 @@ func TestMCPEndToEndAgainstJoinedRootServer(t *testing.T) {
 	base, stop := startRootServer(t, repo)
 	defer stop()
 
-	srv := NewMCPServer(base)
+	srv := newTestMCPServer(t, base)
 	sessionID, lastSeq := startSession(t, srv, repo)
 	if !srv.joined {
 		t.Fatal("expected the MCP server to join the listening root server")
@@ -611,7 +611,7 @@ func TestMCPJoinRejectsForeignListener(t *testing.T) {
 	defer listener.Close()
 
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer(listener.Addr().String())
+	srv := newTestMCPServer(t, listener.Addr().String())
 	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err == nil || !strings.Contains(err.Error(), "non-letsreview") {
 		t.Fatalf("expected foreign-listener error, got %v", err)
 	}
@@ -665,7 +665,7 @@ func TestMCPEmbeddedOpensConfiguredDB(t *testing.T) {
 	repo := makeMCPRepo(t)
 	dbPath := filepath.Join(t.TempDir(), "mcp-review.db")
 
-	srv := NewMCPServerWithDB("127.0.0.1:0", dbPath)
+	srv := newTestMCPServerWithDB(t, "127.0.0.1:0", dbPath)
 	if _, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "agy", ""); err != nil {
 		t.Fatalf("request code review: %v", err)
 	}
@@ -843,7 +843,7 @@ func TestMCPRequestCodeReviewHarnessResolution(t *testing.T) {
 			if tc.config != "" {
 				writeRepoConfig(t, repo, tc.config)
 			}
-			srv := NewMCPServer("127.0.0.1:0")
+			srv := newTestMCPServer(t, "127.0.0.1:0")
 			out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", tc.harnessParam, tc.modelParam)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -890,7 +890,7 @@ func TestMCPRequestCodeReviewHarnessResolution(t *testing.T) {
 func TestMCPRequestCodeReviewNeedsInputHasNoSideEffects(t *testing.T) {
 	isolatedHome(t)
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 
 	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
 	if err != nil {
@@ -915,7 +915,7 @@ func TestMCPRequestCodeReviewNeedsInputHasNoSideEffects(t *testing.T) {
 func TestMCPRequestCodeReviewClarifyToolResultShapes(t *testing.T) {
 	isolatedHome(t)
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 
 	res, err := srv.handleRequestCodeReview(context.Background(), callRequest(t, "request_code_review", map[string]any{"repoPath": repo}))
 	if err != nil {
@@ -947,7 +947,7 @@ func TestMCPRequestCodeReviewClarifyToolResultShapes(t *testing.T) {
 // TestMCPRequestCodeReviewDescriptionDocumentsClarify keeps the tool's
 // self-description in sync with the clarify contract and schema.
 func TestMCPRequestCodeReviewDescriptionDocumentsClarify(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	desc := toolDescription(t, srv, "request_code_review")
 	for _, want := range []string{"needs_input", "harness", "model", "passes"} {
 		if !strings.Contains(desc, want) {
@@ -971,7 +971,7 @@ func TestMCPRequestCodeReviewDescriptionDocumentsClarify(t *testing.T) {
 func TestMCPEndToEndClarifyOwnServer(t *testing.T) {
 	isolatedHome(t)
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 
 	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
 	if err != nil {
@@ -1047,7 +1047,7 @@ func TestMCPEndToEndClarifyJoinedRootServer(t *testing.T) {
 	base, stop := startRootServer(t, repo)
 	defer stop()
 
-	srv := NewMCPServer(base)
+	srv := newTestMCPServer(t, base)
 	out, err := srv.doRequestCodeReview(context.Background(), repo, "working", "", "", "", "")
 	if err != nil {
 		t.Fatalf("clarify request: %v", err)
@@ -1094,4 +1094,21 @@ func TestMCPEndToEndClarifyJoinedRootServer(t *testing.T) {
 	if !found {
 		t.Fatalf("expected review_submitted event through the joined server, got %+v", events.Events)
 	}
+}
+
+// newTestMCPServer builds a handler-test server with HOME pointed at an
+// empty temp dir, so the developer's real ~/.letsreview/config.toml cannot
+// leak into expectations (or fail strict decoding). NewMCPServerWithDB
+// variant keeps the configured-DB contract while isolating HOME the same
+// way.
+func newTestMCPServer(t *testing.T, addr string) *MCPServer {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	return NewMCPServer(addr)
+}
+
+func newTestMCPServerWithDB(t *testing.T, addr, dbPath string) *MCPServer {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	return NewMCPServerWithDB(addr, dbPath)
 }

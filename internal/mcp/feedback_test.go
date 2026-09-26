@@ -37,7 +37,7 @@ func sendComments(t *testing.T, base, scope, sessionID string, ids ...string) {
 // never sent is invisible to get_feedback, the sent one is listed fresh.
 func TestMCPGetFeedbackGateHidesUnsent(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, _ := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -69,7 +69,7 @@ func TestMCPGetFeedbackGateHidesUnsent(t *testing.T) {
 // note, and the review then carries only the remaining unresolved comment.
 func TestMCPFeedbackLoopOwnServer(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, lastSeq := startSession(t, srv, repo)
 	if srv.joined {
 		t.Fatal("expected the embedded (own) path")
@@ -146,7 +146,7 @@ func TestMCPFeedbackLoopJoinedRootServer(t *testing.T) {
 	base, stop := startRootServer(t, repo)
 	defer stop()
 
-	srv := NewMCPServer(base)
+	srv := newTestMCPServer(t, base)
 	sessionID, _ := startSession(t, srv, repo)
 	if !srv.joined {
 		t.Fatal("expected the MCP server to join the listening root server")
@@ -201,7 +201,7 @@ func TestMCPFeedbackLoopJoinedRootServer(t *testing.T) {
 // TestMCPMarkFeedbackAppliedUnknownSession: an unknown session fails with
 // the same clean error the other tools produce.
 func TestMCPMarkFeedbackAppliedUnknownSession(t *testing.T) {
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if _, err := srv.doMarkFeedbackApplied(context.Background(), "nonexistent", "abc", ""); err == nil {
 		t.Fatal("expected error for unknown session")
 	}

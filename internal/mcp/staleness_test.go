@@ -18,7 +18,7 @@ import (
 // applied) → superseded (a newer review started for the project).
 func TestMCPStalenessPayloadsOwnServer(t *testing.T) {
 	repo := makeMCPRepo(t)
-	srv := NewMCPServer("127.0.0.1:0")
+	srv := newTestMCPServer(t, "127.0.0.1:0")
 	sessionID, _ := startSession(t, srv, repo)
 	base := srv.httpAddr()
 	scope := projectScope(t, base, repo)
@@ -111,7 +111,7 @@ func TestMCPStalenessPayloadsJoinedServer(t *testing.T) {
 	base, stop := startRootServer(t, repo)
 	defer stop()
 
-	srv := NewMCPServer(base)
+	srv := newTestMCPServer(t, base)
 	sessionID, _ := startSession(t, srv, repo)
 	scope := projectScope(t, base, repo)
 

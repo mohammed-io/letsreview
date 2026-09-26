@@ -497,11 +497,15 @@ reasoning = "g-reasoning"
 timeout   = "45m"
 
 [second_opinion]
-mode           = "auto"
-security_name  = "g-sec2-bin"
-security_model = "g-sec2-model"
-review_name    = "g-rev2-bin"
-review_model   = "g-rev2-model"
+mode = "auto"
+
+[second_opinion.security]
+name  = "g-sec2-bin"
+model = "g-sec2-model"
+
+[second_opinion.review]
+name  = "g-rev2-bin"
+model = "g-rev2-model"
 
 [server]
 addr = "127.0.0.1:40001"

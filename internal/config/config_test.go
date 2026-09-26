@@ -57,8 +57,8 @@ timeout = "45m"
 name  = "agy"
 model = "layers-model"
 
-[second_opinion]
-review_name = "opencode"
+[second_opinion.review]
+name = "opencode"
 `)
 	home := withGlobal(t, `
 [server]
@@ -77,11 +77,15 @@ timeout   = "10m"
 name = "opencode"
 
 [second_opinion]
-mode           = "auto"
-security_name  = "codex"
-security_model = "sec-model"
-review_name    = "codex"
-review_model   = "rev-model"
+mode = "auto"
+
+[second_opinion.security]
+name  = "codex"
+model = "sec-model"
+
+[second_opinion.review]
+name  = "codex"
+model = "rev-model"
 `)
 	t.Setenv("HOME", home)
 
@@ -103,8 +107,8 @@ review_model   = "rev-model"
 	if cfg.Harness.Layers.Name != "agy" || cfg.Harness.Layers.Model != "layers-model" {
 		t.Errorf("harness.layers = %+v, want project override", cfg.Harness.Layers)
 	}
-	if cfg.SecondOpinion.ReviewName != "opencode" {
-		t.Errorf("second_opinion.review_name = %q, want project override", cfg.SecondOpinion.ReviewName)
+	if cfg.SecondOpinion.Review.Name != "opencode" {
+		t.Errorf("second_opinion.review.name = %q, want project override", cfg.SecondOpinion.Review.Name)
 	}
 	// Global values survive where the project file is empty.
 	if cfg.DB.Path != filepath.Join(home, "global.db") {
@@ -116,8 +120,8 @@ review_model   = "rev-model"
 	if cfg.Harness.Reasoning != "low" {
 		t.Errorf("harness.reasoning = %q, want inherited global", cfg.Harness.Reasoning)
 	}
-	if cfg.SecondOpinion.SecurityModel != "sec-model" {
-		t.Errorf("second_opinion.security_model = %q, want inherited global", cfg.SecondOpinion.SecurityModel)
+	if cfg.SecondOpinion.Security.Model != "sec-model" {
+		t.Errorf("second_opinion.security.model = %q, want inherited global", cfg.SecondOpinion.Security.Model)
 	}
 }
 
@@ -136,11 +140,15 @@ timeout   = "10m"
 name = "opencode"
 
 [second_opinion]
-mode           = "auto"
-security_name  = "codex"
-security_model = "sec-model"
-review_name    = "codex"
-review_model   = "rev-model"
+mode = "auto"
+
+[second_opinion.security]
+name  = "codex"
+model = "sec-model"
+
+[second_opinion.review]
+name  = "codex"
+model = "rev-model"
 `)
 	repo := withProject(t, `
 [server]
@@ -168,8 +176,8 @@ model = "layers-model"
 	if cfg.Harness.Layers.Name != "opencode" || cfg.Harness.Layers.Model != "layers-model" {
 		t.Errorf("harness.layers = %+v, want merged per field", cfg.Harness.Layers)
 	}
-	if cfg.SecondOpinion.Mode != "auto" || cfg.SecondOpinion.SecurityName != "codex" ||
-		cfg.SecondOpinion.SecurityModel != "sec-model" || cfg.SecondOpinion.ReviewModel != "rev-model" {
+	if cfg.SecondOpinion.Mode != "auto" || cfg.SecondOpinion.Security.Name != "codex" ||
+		cfg.SecondOpinion.Security.Model != "sec-model" || cfg.SecondOpinion.Review.Model != "rev-model" {
 		t.Errorf("second_opinion = %+v, want inherited global", cfg.SecondOpinion)
 	}
 	// The project file set nothing here.
@@ -297,11 +305,10 @@ func TestDefaultTOMLDecodesCleanly(t *testing.T) {
 		}
 	}
 	if cfg.SecondOpinion.Mode != "off" {
-		t.Errorf("second_opinion.mode = %q", cfg.SecondOpinion.Mode)
+		t.Errorf("second_opinion.mode = %q, want off", cfg.SecondOpinion.Mode)
 	}
-	if cfg.SecondOpinion.SecurityName != "agy" || cfg.SecondOpinion.SecurityModel != "gpt-5.6-terra" ||
-		cfg.SecondOpinion.ReviewName != "agy" || cfg.SecondOpinion.ReviewModel != "gpt-5.6-terra" {
-		t.Errorf("second_opinion = %+v", cfg.SecondOpinion)
+	if cfg.SecondOpinion.Security != (Pass{}) || cfg.SecondOpinion.Review != (Pass{}) {
+		t.Errorf("second_opinion pairs = %+v/%+v, want empty (commented template)", cfg.SecondOpinion.Security, cfg.SecondOpinion.Review)
 	}
 }
 

@@ -566,28 +566,50 @@ verbatim):
 
 ```toml
 [server]
-addr = "127.0.0.1:55492"
+addr = "127.0.0.1:55492"          # host:port the web UI listens on
 
 [db]
-path = "~/.letsreview/letsreview.db"
+path = "~/.letsreview/letsreview.db"  # ~ expands; ":memory:" = ephemeral
 
+# Shared defaults for every pipeline pass (layers, describe, security,
+# review).
 [harness]
-name      = "agy"
-model     = "gemini-3.8-flash-low"
-reasoning = ""
-timeout   = "30m"
+name      = "agy"                    # agy | codex | opencode — claude is not supported
+model     = "gemini-3.8-flash-low"   # model id the harness CLI accepts
+reasoning = ""                       # low | medium | high — empty = harness default
+timeout   = "30m"                    # Go duration
 
+# Per-pass overrides. Only name / model may be set here; anything left
+# commented inherits from [harness] above. Uncomment to diverge one pass.
 [harness.layers]
-[harness.describe]
-[harness.security]
-[harness.review]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
 
+[harness.describe]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
+
+[harness.security]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gemini-3.8-flash-low"
+
+[harness.review]
+# name  = "codex" # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
+
+# Corroborating second-opinion models for the security and review passes.
+# mode: auto runs a second opinion only when a pass warrants corroboration;
+# always forces it on every run. Pairs must be complete or not set at all.
 [second_opinion]
-mode           = "off"
-security_name  = "agy"
-security_model = "gpt-5.6-terra"
-review_name    = "agy"
-review_model   = "gpt-5.6-terra"
+mode = "off"                       # auto | always | off
+
+[second_opinion.security]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
+
+[second_opinion.review]
+# name  = "agy"   # agy | codex | opencode — claude is not supported
+# model = "gpt-5.6-terra"
 ```
 
 Key reference:
@@ -600,8 +622,8 @@ Key reference:
 | `harness.reasoning` | all four passes | Reasoning effort; empty means the harness default. Validated per harness like `--reasoning`. |
 | `harness.timeout` | all four passes | Per-pass bound as a Go duration (`"30m"`). Invalid durations are rejected. |
 | `harness.layers` / `harness.describe` / `harness.security` / `harness.review` | one pass each | Optional per-pass `name` / `model` overrides of the shared values. A config-set harness shows up in the pass timings, the UI pipeline states, and the generated artifacts. |
-| `second_opinion.mode` | corroborating passes | `off` / `auto` / `always`, same values as `--second-opinion` / `SECOND_OPINION`. |
-| `second_opinion.security_name` + `security_model`, `review_name` + `review_model` | security / review corroboration | Harness + model pairs, same pairing rule as the flags: configure both or neither. |
+| `second_opinion.mode` | corroborating passes | `auto` / `always` / `off` (default `off`), same values as `--second-opinion` / `SECOND_OPINION`. `auto` corroborates only when a pass warrants it; `always` forces every run. |
+| `second_opinion.security` / `second_opinion.review` | security / review corroboration | Nested `name` / `model` pairs (same shape as the `harness.<pass>` tables), same pairing rule as the flags: configure both or neither. |
 
 Example — codex for everything, agy only for the fast layering pass:
 
