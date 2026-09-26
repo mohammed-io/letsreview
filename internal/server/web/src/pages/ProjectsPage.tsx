@@ -106,7 +106,7 @@ function ProjectCard({ project, progress }: { project: ProjectInfo; progress?: P
         </div>
         <p className="mt-1 truncate font-mono text-xs text-txt-lo" title={project.repoPath}>{project.repoPath}</p>
       </div>
-      <button type="button" className="inline-flex min-h-9 items-center gap-3 whitespace-nowrap rounded-md border border-ink-500 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={() => navigate(`#/project/${project.id}/overview`)}>Open review <span aria-hidden="true">↗</span></button>
+      <a href={`#/project/${project.id}/overview`} className="inline-flex min-h-9 items-center gap-3 whitespace-nowrap rounded-md border border-ink-500 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:border-primary hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Open review <span aria-hidden="true">↗</span></a>
     </div>
     <div className="mt-6 grid grid-cols-2 gap-5 border-t border-border pt-5 sm:grid-cols-[minmax(0,2fr)_minmax(100px,.7fr)_minmax(100px,.7fr)] sm:gap-6">
       <div className="col-span-2 min-w-0 sm:col-span-1">

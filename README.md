@@ -207,6 +207,12 @@ Everything runs locally over stdio. No API keys, no cloud.
 ## Development
 
 ```sh
+# UI dev loop: Go API on :55492, vite (HMR) on :55491, then
+# register a repo + open it in the browser:
+make go-watch REPO=/path/to/git/repo
+cd internal/server/web && npm run dev   # terminal 2
+npm run review -- /path/to/git/repo     # terminal 3 (or any time)
+
 make web-build # build the web UI (embedded into the binary)
 make build     # build binary
 make test      # run tests

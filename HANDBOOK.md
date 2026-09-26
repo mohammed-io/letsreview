@@ -63,12 +63,28 @@ A second backend on another port stays paired with its own vite:
 `make go-watch REPO=/path/to/repo ARGS="--addr 127.0.0.1:55599"` plus
 `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev` (vite on :55598).
 
-Opening a project in dev: take the URL the Go process prints
+Opening a project in dev: either take the URL the Go process prints
 (`http://127.0.0.1:55492/#/project/<id>/overview`) and swap the port to
 the vite one (`http://127.0.0.1:55491/#/project/<id>/overview`) — the
-hash route (project + page) is the same on both servers. The bare vite
-URL (`http://127.0.0.1:55491/`) also works: the API probe reaches Go
-through the proxy and redirects to the `#/projects` list to pick one.
+hash route (project + page) is the same on both servers — or let the
+wrapper do it:
+
+```sh
+cd internal/server/web
+npm run review -- /path/to/git/repo
+```
+
+`npm run review -- <path>` registers the repo with the running server (the
+same idempotent `POST /api/projects` a CLI join uses) and opens the vite
+overview URL in your browser. It never starts a server for you: with
+nothing answering it exits non-zero and tells you to run
+`letsreview <repo>` first. It honors `LETSREVIEW_ADDR` exactly like the
+vite proxy (vite port = API port minus one), and `LETSREVIEW_NO_OPEN=1`
+prints the URL instead of opening a browser.
+
+The bare vite URL (`http://127.0.0.1:55491/`) also works: the API probe
+reaches Go through the proxy and redirects to the `#/projects` list to
+pick one.
 
 `LETSREVIEW_ADDR` overrides the proxy target when a second letsreview instance
 runs on another port (e.g. `LETSREVIEW_ADDR=http://127.0.0.1:55599 npm run dev`

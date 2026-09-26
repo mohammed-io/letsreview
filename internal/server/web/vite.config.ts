@@ -29,7 +29,25 @@ export default defineConfig({
     port: devPortFor(proxyTarget),
     strictPort: true,
     proxy: {
-      "/api": { target: proxyTarget, changeOrigin: true },
+      "/api": {
+        target: proxyTarget,
+        changeOrigin: true,
+        // The Go server's CSRF guard rejects state-changing requests whose
+        // Origin is not the backend's own host:port (lifecycle.go). The
+        // browser sends the vite origin, so the proxy rewrites it to the
+        // backend's — the production binary serves same-origin and never
+        // takes this path.
+        configure: (proxy) => {
+          proxy.on("proxyReq", (proxyReq) => {
+            // The guard validates Origin AND Referer when present, so the
+            // proxy rewrites both to the backend origin.
+            proxyReq.setHeader("Origin", proxyTarget);
+            if (proxyReq.getHeader("Referer")) {
+              proxyReq.setHeader("Referer", proxyTarget);
+            }
+          });
+        },
+      },
     },
   },
   build: {
