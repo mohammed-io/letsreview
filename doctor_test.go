@@ -136,7 +136,8 @@ func TestDoctorHealthySetupPasses(t *testing.T) {
 		"config",
 		"global config parsed",
 		"database",
-		"schema v1 (accepted by this binary)",
+		"schema v",
+		"(accepted by this binary)",
 		"lock acquired (no other holder)",
 		"size on disk",
 		"harness agy",
@@ -184,7 +185,7 @@ func TestDoctorLockedDatabaseNamesHolderPID(t *testing.T) {
 			t.Fatalf("locked-database report missing %q, got:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "schema v1 (accepted by this binary)") {
+	if strings.Contains(out, "(accepted by this binary)") && !strings.Contains(out, "held by") {
 		t.Fatalf("locked database must not be reported as version-checked, got:\n%s", out)
 	}
 

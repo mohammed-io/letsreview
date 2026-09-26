@@ -1,10 +1,12 @@
 package store
 
 import (
+	"database/sql"
 	"embed"
 	"fmt"
 	"io/fs"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -40,6 +42,19 @@ type migration struct {
 	version int64
 	name    string // base file name, recorded in migrations.name
 	script  string
+	// fn is a Go data migration run after script inside the same
+	// transaction — for remaps SQL cannot express (md5 id rebuilds) and
+	// idempotent column ensures (SQLite has no ADD COLUMN IF NOT EXISTS).
+	// A version with only fn ships no .sql file; it is registered in
+	// goMigrations below.
+	fn func(tx *sql.Tx) error
+}
+
+// goMigrations registers the Go-only migration steps by version. Each runs
+// inside its own transaction together with its migrations row, exactly like
+// a SQL script. Versions must stay above every SQL script's version.
+var goMigrations = map[int64]func(*sql.Tx) error{
+	2: ensureSchemaColumns,
 }
 
 // migrate brings the database up to date. Before anything is written it
@@ -68,6 +83,7 @@ func (d *DB) migrate() error {
 	if err != nil {
 		return err
 	}
+	scripts = append(scripts, goMigrationScripts(scripts, applied)...)
 	for _, m := range scripts {
 		if _, ok := applied[m.version]; ok {
 			continue
@@ -77,6 +93,30 @@ func (d *DB) migrate() error {
 		}
 	}
 	return nil
+}
+
+// goMigrationScripts folds the registered Go migrations into the pending
+// set: every goMigrations version above the newest SQL script ships as its
+// own migration entry (name "<version>_go"), unless already applied.
+func goMigrationScripts(scripts []migration, applied map[int64]string) []migration {
+	var newestSQL int64
+	for _, m := range scripts {
+		if m.version > newestSQL {
+			newestSQL = m.version
+		}
+	}
+	var out []migration
+	for version, fn := range goMigrations {
+		if version <= newestSQL || fn == nil {
+			continue // interleaved with SQL scripts is unsupported by design
+		}
+		if _, ok := applied[version]; ok {
+			continue
+		}
+		out = append(out, migration{version: version, name: fmt.Sprintf("%04d_go", version), fn: fn})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
+	return out
 }
 
 // storedVersion reports the on-disk MAX(migrations.version) without
@@ -97,13 +137,19 @@ func (d *DB) storedVersion() (int64, error) {
 	return d.Version()
 }
 
-// knownVersion is the newest migration version the binary's embedded FS
-// ships; 0 when the set is empty.
+// knownVersion is the newest migration version the binary ships — SQL
+// scripts plus registered Go migrations; 0 when neither has entries. The
+// version guard compares against this, so Go-only steps must count.
 func knownVersion(scripts []migration) int64 {
 	var known int64
 	for _, m := range scripts {
 		if m.version > known {
 			known = m.version
+		}
+	}
+	for v := range goMigrations {
+		if v > known {
+			known = v
 		}
 	}
 	return known
@@ -148,8 +194,15 @@ func (d *DB) apply(m migration) error {
 	}
 	defer tx.Rollback() // no-op after Commit
 
-	if _, err := tx.Exec(m.script); err != nil {
-		return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+	if m.script != "" {
+		if _, err := tx.Exec(m.script); err != nil {
+			return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+		}
+	}
+	if m.fn != nil {
+		if err := m.fn(tx); err != nil {
+			return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+		}
 	}
 	if _, err := tx.Exec(`INSERT INTO migrations (version, name) VALUES (?, ?)`, m.version, m.name); err != nil {
 		return fmt.Errorf("store: record migration %s: %w", m.name, err)

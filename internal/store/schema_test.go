@@ -76,8 +76,8 @@ func seedRunWithState(t *testing.T, db *DB, projectID string, branchID int64, ru
 func TestSchemaAppliedFromEmbeddedFS(t *testing.T) {
 	db := openAt(t, ":memory:", nil)
 
-	if got := mustVersion(t, db); got != 1 {
-		t.Fatalf("Version() = %d, want 1", got)
+	if got := mustVersion(t, db); got != 2 {
+		t.Fatalf("Version() = %d, want 2 (0001 plus the v2 column ensure)", got)
 	}
 	var name string
 	if err := db.QueryRow(`SELECT name FROM migrations WHERE version = 1`).Scan(&name); err != nil {
@@ -85,6 +85,12 @@ func TestSchemaAppliedFromEmbeddedFS(t *testing.T) {
 	}
 	if name != "0001_init.sql" {
 		t.Fatalf("migrations.name = %q, want 0001_init.sql", name)
+	}
+	if err := db.QueryRow(`SELECT name FROM migrations WHERE version = 2`).Scan(&name); err != nil {
+		t.Fatalf("read v2 migrations row: %v", err)
+	}
+	if name != "0002_go" {
+		t.Fatalf("migrations.name = %q, want 0002_go", name)
 	}
 	for _, obj := range []struct{ kind, name string }{
 		{"table", "projects"},

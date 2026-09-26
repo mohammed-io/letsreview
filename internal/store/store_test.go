@@ -15,12 +15,19 @@ import (
 
 // swapMigrationsFS replaces the runner's script source for the duration of
 // the test. fstest.MapFS is the throwaway test-only migration set; nothing
-// test-related ships in the embedded migrations FS.
+// test-related ships in the embedded migrations FS. The registered Go
+// migrations are cleared alongside: they target the shipped schema's
+// tables, and the runner-mechanics tests build their own version ladders.
 func swapMigrationsFS(t *testing.T, fsys fs.FS) {
 	t.Helper()
-	prev := migrationsFS
+	prevFS := migrationsFS
+	prevGo := goMigrations
 	migrationsFS = fsys
-	t.Cleanup(func() { migrationsFS = prev })
+	goMigrations = nil
+	t.Cleanup(func() {
+		migrationsFS = prevFS
+		goMigrations = prevGo
+	})
 }
 
 func mapFS(files map[string]string) fstest.MapFS {
@@ -109,11 +116,11 @@ func TestOpenFreshFile(t *testing.T) {
 	if !tableExists(t, db, "migrations") {
 		t.Fatal("migrations table missing after Open")
 	}
-	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 1 {
-		t.Fatalf("migrations rows = %d, want 1 (0001_init.sql)", got)
+	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 2 {
+		t.Fatalf("migrations rows = %d, want 2 (0001_init.sql + v2 ensure)", got)
 	}
-	if got := mustVersion(t, db); got != 1 {
-		t.Fatalf("Version() = %d, want 1", got)
+	if got := mustVersion(t, db); got != 2 {
+		t.Fatalf("Version() = %d, want 2", got)
 	}
 	for _, table := range []string{"projects", "branches", "pipeline_runs"} {
 		if !tableExists(t, db, table) {
@@ -377,7 +384,7 @@ func TestInMemoryMode(t *testing.T) {
 		t.Fatalf("db = path %q memory %v, want :memory: + true", db.Path(), db.InMemory())
 	}
 	if got := mustVersion(t, db); got != 1 {
-		t.Fatalf("Version() = %d, want 1", got)
+		t.Fatalf("Version() = %d, want 1 (injected FS ships only 0001_t)", got)
 	}
 	// Separate pool round-trips: with the shared-cache + single-conn wiring
 	// every call sees the same data instead of a fresh empty memory DB.
