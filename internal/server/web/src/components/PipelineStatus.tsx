@@ -148,6 +148,29 @@ export function PipelineBanner({ passName, what }: { passName: PipelinePass["nam
 }
 
 /**
+ * Inline hint for a pass that completed but produced nothing for this view
+ * (the model returned empty output — the pass never failed, so the regular
+ * banner stays hidden). Offers a lone-pass regenerate against the same
+ * snapshot. Hidden while the pass runs/fails — the banner covers those.
+ */
+export function EmptyPassHint({ passName, what, label }: { passName: PipelinePass["name"]; what: string; label: string }) {
+  const entry = usePipeline();
+  if (entry.status !== "ready") return null;
+  const pass = entry.snapshot.passes.find((p) => p.name === passName);
+  if (!pass || pass.status !== "done" || entry.snapshot.stale) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ink-600 bg-ink-850/60 px-3 py-2.5">
+      <IconRefresh size={14} className="shrink-0 text-txt-lo" />
+      <p className="min-w-0 flex-1 text-xs text-txt-mid">
+        <span className="font-medium text-txt-hi">No {what} were generated.</span>{" "}
+        The {pass.title.toLowerCase()} pass finished without any — regenerate it against the same diff.
+      </p>
+      <RetryButton projectID={entry.projectID} pass={pass.name} label={label} />
+    </div>
+  );
+}
+
+/**
  * Inline notice for pages that are already showing a pass's data from the
  * previous run while that pass regenerates. Disappears once the pass lands.
  */

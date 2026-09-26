@@ -13,7 +13,7 @@ import {
   IconX,
 } from "../ui/icons";
 import { IconBtn } from "../ui/kit";
-import { PreviousRunNotice } from "../components/PipelineStatus";
+import { EmptyPassHint, PipelineBanner, PreviousRunNotice } from "../components/PipelineStatus";
 import { DiagramsView } from "./layer/DiagramsView";
 import { FilesView } from "./layer/DiffViewer";
 import { FilePager } from "./layer/FilePager";
@@ -156,9 +156,23 @@ export default function LayerPage({ layerId }: { layerId: number }) {
         </div>
 
         {view === "diagrams" ? (
-          <DiagramsView diagrams={layer.diagrams} />
+          <>
+            <PipelineBanner passName="describe" what="Diagrams" />
+            {layer.diagrams.length === 0 ? (
+              <EmptyPassHint passName="describe" what="diagrams" label="Generate diagrams" />
+            ) : null}
+            <DiagramsView diagrams={layer.diagrams} />
+          </>
         ) : (
           <>
+            <PipelineBanner passName="describe" what="Summaries" />
+            <PipelineBanner passName="review" what="Review findings" />
+            {layer.files.reduce((n, f) => n + (f.hunkSummaries?.length ?? 0), 0) === 0 ? (
+              <EmptyPassHint passName="describe" what="per-line summaries" label="Generate summaries" />
+            ) : null}
+            {layer.findings === 0 ? (
+              <EmptyPassHint passName="review" what="review findings" label="Generate findings" />
+            ) : null}
             <PreviousRunNotice passName="layers" what="layers" />
             <FilesView layer={layer} fileIndex={fileIndex} />
           </>
