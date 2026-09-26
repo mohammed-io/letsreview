@@ -114,6 +114,13 @@ Available flags:
 -addr string
     Address to listen on. Default: 127.0.0.1:55492
 
+-allow-remote
+    Allow binding a non-loopback address (e.g. 0.0.0.0:55492). The local
+    server has no authentication, so the root command refuses non-loopback
+    binds at startup unless this flag is passed — and then prints a
+    warning. Host/Origin pinning still applies to every request; see the
+    Security model section under Operations.
+
 -db string
     SQLite database file for the review store. Precedence: --db, then the
     config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db.
@@ -1736,6 +1743,201 @@ history if present: `<repo>/.git/letsreview/reviews.json` (submitted reviews
 guarded per project (`meta` table) and never fails the server start; errors
 are logged only.
 
+## Operations
+
+The operator runbook for the review database and the server process: where
+the data lives, how to back it up and restore it, what the single-owner
+lock means, how schema upgrades happen, and what to do after a crash. The
+data-model semantics live in [State And Persistence](#state-and-persistence);
+this section is the procedure view.
+
+### Backup and restore
+
+Everything the server persists is a single SQLite file, resolved in this
+order (details in [Database location](#database-location)):
+
+1. `--db` flag
+2. config `[db].path`
+3. `LETSREVIEW_DB` environment variable
+4. default: `~/.letsreview/letsreview.db`
+
+**Automatic pre-migration snapshots.** When a binary with new migrations
+opens a database that still has migrations pending, it first snapshots the
+file with `VACUUM INTO` as `<db>.backup-<schema-version>-<unix-ts>` (for
+example `~/.letsreview/letsreview.db.backup-1-1758880800`), then rotates
+old snapshots so the newest **3** survive. Snapshots are plain SQLite
+database files, kept `0600` next to the database, and a failed snapshot
+aborts the open — the database is never migrated without one. No other
+backups are taken automatically: the snapshots protect against a bad
+migration, not against disk loss.
+
+**Manual backup.** Stop the server first (`letsreview stop` or SIGINT) —
+the single-owner lock below keeps other letsreview processes out anyway,
+and the graceful close checkpoints the WAL so the `.db` file alone is
+complete. Then copy the file, or use the sqlite3 CLI:
+
+```sh
+sqlite3 ~/.letsreview/letsreview.db ".backup '/backups/letsreview-$(date +%F).db'"
+```
+
+A plain file copy **while the server runs** is not a reliable backup:
+recent commits can sit in the `-wal` sidecar and never reach the copy.
+
+**Restore.** Stop the server, remove the old file's stale `-wal`/`-shm`
+sidecars (they belong to the old write-ahead log and must not be paired
+with the restored file), put the backup in place, start again. The
+`.lock` sidecar needs no attention — its lock died with the stopped
+server. A pre-migration snapshot restores by exactly this procedure.
+Optional sanity check before starting:
+
+```sh
+sqlite3 /path/to/restored.db "PRAGMA integrity_check;"
+```
+
+### Single-owner lock
+
+A file-backed database belongs to exactly one letsreview process at a
+time. Opening it takes an exclusive non-blocking `flock` on the sidecar
+`<db>.lock`, held until the store closes, and the owner stamps its pid
+into the sidecar. A second opener fails fast — it never waits — with the
+`database in use` error (`store.ErrDatabaseLocked`), naming the holder's
+pid and the join hint:
+
+```txt
+database in use by another letsreview process (pid 12345) — stop the
+server or join it with `letsreview -a <addr>` (~/.letsreview/letsreview.db)
+```
+
+Enforced everywhere a letsreview process opens the file:
+
+- a second **server** refuses to open a database a running server owns;
+- `letsreview sweep` and `letsreview prune` **refuse** while a server owns
+  the database — stop the server first, or work through the running one;
+- `letsreview doctor` turns the same failure into its database check
+  result, reporting the holder's pid and the stop-or-join hint (it opens
+  and immediately closes the store);
+- `letsreview mcp` never opens the file at all while a healthy server
+  answers on the address: it joins as an HTTP client instead.
+
+The escape hatch is joining, not concurrent opening:
+`letsreview -a <addr> <repo>` registers the repo with the running server.
+
+After a crash there is no stale lock to clean up: the kernel drops the
+`flock` when the owning process dies and the next `Open` takes it. The pid
+left behind in the sidecar may name a dead process — that is harmless.
+
+### Upgrade path
+
+Migrations are embedded in the binary and applied automatically by the
+same `Open` that starts the server (or runs `sweep`/`prune`/`doctor`).
+Before anything is written the binary snapshots the database (see
+[Backup](#backup-and-restore)), then applies each pending script in its
+own transaction together with its `migrations` row — a failing script
+rolls back both its schema changes and its version row, leaving the
+database on the old schema with the snapshot as the rollback point.
+Re-opening an already-migrated database applies nothing.
+
+Downgrades are refused, not guessed: a database written by a **newer**
+letsreview fails to open with `database written by a newer letsreview`
+(`store.ErrNewerSchema`), naming the binary's and the database's schema
+versions, before anything is written. The fix is to upgrade the binary —
+an older binary must never guess at a schema it cannot know. `letsreview
+doctor` surfaces this as a failed database check with the same hint.
+
+Read the applied migration versions with:
+
+```sh
+sqlite3 ~/.letsreview/letsreview.db \
+  "SELECT version, name, datetime(applied_at, 'unixepoch') FROM migrations ORDER BY version;"
+```
+
+A successful `doctor` database check reports the same version as
+`schema v<N> (accepted by this binary)`.
+
+### Data management at a glance
+
+The full semantics are in [Branch sweep](#branch-sweep-gone-branches),
+[Run retention](#run-retention-prune) and
+[Harness output bound](#harness-output-bound-raw_output). The operator
+summary:
+
+| Concern | Policy | Applied |
+| --- | --- | --- |
+| Pipeline runs | keep the newest **20** per project and everything newer than **30 days** | every server boot, every run reaching a terminal state (per project), and `letsreview prune` |
+| Gone branches | branch rows and their cascaded runs/sessions deleted; merged-but-present branches only with `--merged` | every server boot, and `letsreview sweep` |
+| Comment history | always survives both — rows detach (session/branch/run reference NULLed) and keep their `branch_name` snapshot and text | — |
+| Review events | session-scoped, never run-pruned; they go only when their session or branch does | — |
+| Run `raw_output` | stored bounded: first **8 KiB** + elision note + last **64 KiB** (~72 KiB max per row) | terminal write of each run |
+| `:memory:` database | config `[db] path = ":memory:"` is ephemeral: nothing survives the process | — |
+
+Both deletion CLIs are dry-run by default (`--live` writes), and
+`letsreview prune --vacuum` only acts together with `--live`.
+
+### Diagnostics
+
+- **`letsreview doctor`** — one PASS/FAIL line per check with a fix hint:
+  config, database, harnesses, server, environment
+  ([details](#letsreview-doctor)). Exits `0` only when every check passes,
+  `1` otherwise. The database check doubles as the upgrade check above.
+- **`letsreview status`** — read-only summary of the running server: the
+  server version, then per project the registered path, state
+  (`active`/`stale`/`pinned`), branch rows with last-seen times, the
+  latest pipeline run (state, created/finished times, error message) and
+  the unresolved comment count; `--json` for the raw payload
+  ([details](#letsreview-status)).
+- **Logging** — one `log/slog` JSON handler on stderr for the whole
+  process, tiered by `--log-level debug|info|warn|error` with
+  `LETSREVIEW_LOG` as the fallback (an explicit flag wins)
+  ([Logging](#logging)).
+- **Expected, not a bug:** pipeline runs failed with
+  `errored: interrupted by server restart` are the mark of a previously
+  crashed run, repaired on boot — see
+  [Orphaned runs after a crash](#orphaned-runs-after-a-crash).
+
+### Security model
+
+- **Local-only by default.** The server binds `127.0.0.1:55492`
+  (`--addr`/`-a`, falling back to config `[server] addr`). The root server
+  refuses a non-loopback `--addr` at startup unless `--allow-remote` is
+  passed — the local server has no authentication, so a non-loopback bind
+  exposes repo diffs and review fixes to anyone who can reach the address.
+  With `--allow-remote` the server starts but prints a warning. Wildcard
+  binds (`:55492`, `0.0.0.0`) and hostnames that resolve to any
+  non-loopback address count as non-loopback.
+- **Host/Origin pinning.** Every served request (root CLI server and the
+  MCP-embedded server alike) passes a guard derived from the address the
+  listener actually bound:
+  - **Host** (every request) must name the bound `host:port` or the
+    `localhost` alias — the DNS-rebinding defense; a page that points an
+    attacker hostname at 127.0.0.1 carries the wrong `Host` and is rejected
+    with `403` before routing. A missing `Host` header is rejected too.
+  - **Origin/Referer** (POST/PATCH/PUT/DELETE only) must, when present,
+    name this server over `http` — the cross-origin defense. Headerless
+    clients (`curl`, the CLI, the MCP client) send neither header and stay
+    allowed; a `null` origin, non-http scheme or other-host value fails
+    closed.
+  The port is exact: `http://localhost:<port>` and the bound spelling work,
+  other aliases do not. Because the allowed set comes from the *bound*
+  listener address, `--allow-remote` lifts the bind refusal but not the
+  pinning — a client reaching the server under some other hostname or IP
+  still gets `403`. Reaching a remote machine's server through a tunnel
+  that preserves `localhost` (e.g. `ssh -L`) keeps working.
+- **No secrets.** The database stores review data only: projects,
+  branches, sessions, comments, events, explanations, pipeline runs,
+  summaries and diagrams. Config files carry harness names and model ids,
+  never API keys; harness authentication lives in the harness CLIs' own
+  configuration (`agy`, `codex`, `opencode`), which the pipeline merely
+  invokes.
+
+### Crash playbook
+
+| Event | What happens | What to do |
+| --- | --- | --- |
+| Server killed outright (`SIGKILL`, power loss) | run rows stay `running`; the OS releases the database lock at process death | nothing — the next boot repairs the rows to `errored: interrupted by server restart` before serving, re-runs the sweep/prune boot hooks, and takes the lock; retry the run from the UI |
+| Graceful stop (SIGINT/SIGTERM, `letsreview stop`) | pipelines canceled first (each harness process group dies), in-flight HTTP drains with a 5s deadline, pipeline goroutines record their terminal run rows, the store closes with a WAL checkpoint, the pid entry is removed last | see [Graceful shutdown](#graceful-shutdown) |
+| Second signal during shutdown | immediate exit (exit code `128 + <signal>`); whatever the graceful sequence had not finished is finished by the next boot's repair hooks | nothing |
+| `letsreview stop` | SIGTERMs every live pid entry, waits for each graceful sequence, resorts to SIGKILL only when one hangs | see [PID File](#pid-file) |
+
 ## Static Assets
 
 By default, web UI is embedded from:
@@ -1831,6 +2033,45 @@ If MCP starts its embedded HTTP server itself, it uses the same address
 value. If a foreign process holds the address, `letsreview mcp` refuses to
 start its tools with an `address ... is in use by a non-letsreview server`
 error — stop that process or pick another address.
+
+### `database in use` error
+
+The review database is single-owner: a running server holds the
+`<db>.lock` `flock`, and `sweep`/`prune`/`doctor`/a second server fail
+fast with `database in use by another letsreview process (pid …)` while it
+runs. Stop the server (`letsreview stop`) or join it
+(`letsreview -a <addr> <repo>`); see [Single-owner lock](#single-owner-lock).
+
+### Nothing generated — empty diff
+
+An empty review scope never starts the AI passes: the CLI prints
+`no differences to review — skipping the AI pipeline` and records a
+`ready` run row (a finished run with no pass output, not an error). Make
+working-tree changes, or review a `--base` range
+(e.g. `--base main...HEAD`) that differs.
+
+### `Stale` badge on a review
+
+The header and comments page show an orange `Stale` badge when the
+session's output no longer matches the project's live state — hover for
+the reason:
+
+- `diff_changed` — the live diff changed since the review; line anchors
+  may be off.
+- `superseded` — a newer review exists for this project; work from that
+  one.
+
+Stale is honest labeling, not deletion: comments stay readable and
+resolved stays resolved. The same verdict rides the MCP
+`get_review_result`/`get_feedback` payloads (`stale`/`staleReason`).
+
+### Pipeline stream shows disconnected
+
+`GET .../change-stack/pipeline/stream` only exists while a run is active;
+the server closes it right after the terminal event, and the UI falls back
+to its normal 2-second polling on any stream error. A closed/disconnected
+stream between runs is the designed state, not a failure — see
+[Pipeline status stream (SSE)](#pipeline-status-stream-sse).
 
 ## Development Checklist
 

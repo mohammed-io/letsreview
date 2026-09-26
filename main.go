@@ -37,6 +37,44 @@ const defaultAddr = "127.0.0.1:55492"
 // printed.
 var errSilent = errors.New("")
 
+// isLoopbackBind reports whether addr binds loopback interfaces only. A
+// wildcard host ("", e.g. ":55492" or "0.0.0.0:55492") reaches every
+// interface and is never loopback; a hostname counts as loopback only when
+// every address it resolves to is loopback.
+func isLoopbackBind(addr string) (bool, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, fmt.Errorf("parse -a %q: want host:port (e.g. %s)", addr, defaultAddr)
+	}
+	return isLoopbackHost(host), nil
+}
+
+// isLoopbackHost reports whether host is a loopback endpoint: the literal
+// "localhost", anything in 127.0.0.0/8, ::1, or the v4-mapped ::ffff:127.x
+// forms (net.IP.IsLoopback covers all three).
+func isLoopbackHost(host string) bool {
+	if host == "" {
+		return false // wildcard bind
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip != nil {
+		return ip.IsLoopback()
+	}
+	addrs, err := net.LookupHost(host)
+	if err != nil || len(addrs) == 0 {
+		return false // unresolvable host: fail closed
+	}
+	for _, a := range addrs {
+		if candidate := net.ParseIP(a); candidate == nil || !candidate.IsLoopback() {
+			return false
+		}
+	}
+	return true
+}
+
 type projectResponse struct {
 	ID       string `json:"id"`
 	RepoPath string `json:"repoPath"`
@@ -234,7 +272,8 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, dbPath, gen)
+			allowRemote, _ := cmd.Flags().GetBool("allow-remote")
+			return runServer(ctx, cmd.OutOrStdout(), addr, args[0], open, layersJSON, findingsJSON, baseRef, generate, clearCache, dbPath, allowRemote, gen)
 		},
 	}
 	rootCmd.Version = versionString()
@@ -248,6 +287,7 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	}
 
 	rootCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
+	rootCmd.Flags().Bool("allow-remote", false, "allow binding a non-loopback address (the local server has no authentication)")
 	rootCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
 	rootCmd.Flags().Bool("open", false, "open browser automatically (opt-in; default is silent)")
 	rootCmd.Flags().String("layers-json", "", "layer grouping JSON (layers-output.json) — groups the diff into capability layers")
@@ -774,7 +814,21 @@ func checkGitRepo(dir string) error {
 	return nil
 }
 
-func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, dbPath string, genOpts layergen.Options) error {
+func runServer(ctx context.Context, stdout io.Writer, addr string, repoPath string, open bool, layersJSON string, findingsJSON string, baseRef string, generate bool, clearCache bool, dbPath string, allowRemote bool, genOpts layergen.Options) error {
+	// Bind enforcement: the local server has no authentication — it reads
+	// repo diffs and applies review fixes — so a non-loopback bind is only
+	// allowed when explicitly requested with --allow-remote.
+	loopback, err := isLoopbackBind(addr)
+	if err != nil {
+		return err
+	}
+	if !loopback {
+		if !allowRemote {
+			return fmt.Errorf("refusing to bind %s: not a loopback address. The local server has no authentication; serve on a loopback address (default %s) or pass --allow-remote to accept the risk", addr, defaultAddr)
+		}
+		fmt.Fprintf(stdout, "WARNING: serving on %s — non-loopback bind with no authentication: anyone who can reach this address can read your repos and apply review fixes\n", addr)
+	}
+
 	absRepo, err := filepath.Abs(repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve repo path: %w", err)

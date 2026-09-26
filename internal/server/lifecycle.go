@@ -3,7 +3,9 @@ package server
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -95,6 +97,123 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 // per-connection controls (SetWriteDeadline keeps SSE streams alive past
 // the server's WriteTimeout).
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ---- Host/Origin pinning (DNS-rebinding + cross-origin defense) ----
+
+// The local server has no authentication: its API can read repo paths and
+// apply review fixes, so anything that can reach the HTTP surface with a
+// plausible request can act. Two headers decide whether a request may name
+// this server at all:
+//
+//   - Host (every request): the DNS-rebinding defense. A malicious page
+//     can point a hostname at 127.0.0.1 and read responses (DNS pinning
+//     does not stop the request, only the read); such requests carry the
+//     attacker's hostname in Host, never this server's address, so they
+//     are 403'd before routing.
+//   - Origin/Referer (POST/PATCH/PUT/DELETE only): the cross-origin
+//     defense. Browsers attach Origin (and Referer) to cross-site
+//     state-changing requests; headerless clients (curl, the CLI, the MCP
+//     client) send neither and stay allowed.
+//
+// The check is deliberately strict about the port: only the bound host:port
+// and the localhost alias are accepted.
+
+// requestGuard validates Host and Origin/Referer against one bind target.
+type requestGuard struct {
+	bindHost string // lower-cased, no brackets ("127.0.0.1", "::1", "0.0.0.0")
+	bindPort string
+}
+
+// newRequestGuard builds the guard for a server bound to bindHost:bindPort.
+func newRequestGuard(bindHost, bindPort string) *requestGuard {
+	return &requestGuard{
+		bindHost: strings.ToLower(strings.Trim(bindHost, "[]")),
+		bindPort: bindPort,
+	}
+}
+
+// stateChanging reports whether the method can mutate server state — only
+// these requests owe an Origin/Referer proof.
+func stateChanging(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// hostOK accepts exactly the Host values this server answers on: the bound
+// host:port or the localhost alias. A port-less Host is only legal on the
+// http default port (which browsers strip); a missing Host (HTTP/1.0) is
+// rejected — no legitimate local client omits it.
+func (g *requestGuard) hostOK(hostHeader string) bool {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(hostHeader))
+	if err != nil {
+		if g.bindPort != "80" {
+			return false
+		}
+		host, port = strings.Trim(strings.TrimSpace(hostHeader), "[]"), "80"
+	}
+	return g.endpointOK(host, port)
+}
+
+// endpointOK compares one parsed (host, port) pair against the bind target.
+// The localhost alias is always accepted so the UI and CLI can use
+// http://localhost:<port> regardless of how the bind spelled its host.
+func (g *requestGuard) endpointOK(host, port string) bool {
+	if port != g.bindPort {
+		return false
+	}
+	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	return host == g.bindHost || host == "localhost"
+}
+
+// originOK requires every origin-bearing header on the request to name this
+// server over http. Both headers are checked when both are present (a
+// browser sends them consistently); an unparsable, non-http, or
+// other-origin value — including the "null" origin — fails closed.
+func (g *requestGuard) originOK(r *http.Request) bool {
+	for _, name := range []string{"Origin", "Referer"} {
+		v := strings.TrimSpace(r.Header.Get(name))
+		if v == "" {
+			continue // absent: headerless clients (curl, MCP) are allowed
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.Scheme != "http" {
+			return false
+		}
+		port := u.Port()
+		if port == "" {
+			if g.bindPort != "80" {
+				return false
+			}
+			port = "80"
+		}
+		if !g.endpointOK(u.Hostname(), port) {
+			return false
+		}
+	}
+	return true
+}
+
+// withRequestGuards wraps next with the Host check on every request and the
+// Origin/Referer check on state-changing ones, rejecting mismatches with
+// 403 before the router runs.
+func withRequestGuards(bindHost, bindPort string, next http.Handler) http.Handler {
+	g := newRequestGuard(bindHost, bindPort)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !g.hostOK(r.Host) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("request host %q is not this server's address", r.Host))
+			return
+		}
+		if stateChanging(r.Method) && !g.originOK(r) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("cross-origin %s rejected: Origin/Referer must be %s", r.Method, net.JoinHostPort(g.bindHost, g.bindPort)))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // orphanRunMessage is the error message recorded on pipeline runs found
 // still marked 'running' when a server boots: their owning process is gone

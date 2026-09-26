@@ -89,6 +89,7 @@ letsreview <repo>
 
 ```
 -addr string            listen address (default "127.0.0.1:55492")
+-allow-remote           allow a non-loopback listen address (no authentication — expect a warning)
 -db string              SQLite file for the review store (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)
 -open                   open browser automatically (opt-in; default silent)
 -layers-json string     layer grouping JSON — groups the diff into capability layers

@@ -748,7 +748,7 @@ func (s *Server) Close() error {
 
 func (s *Server) Serve(listener net.Listener) error {
 	s.startReaper()
-	srv := newHTTPServer(s.Handler())
+	srv := newHTTPServer(s.guardedHandler(listener))
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -768,7 +768,7 @@ func (s *Server) Serve(listener net.Listener) error {
 // the caller closes it.
 func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) error {
 	s.startReaper()
-	srv := newHTTPServer(s.Handler())
+	srv := newHTTPServer(s.guardedHandler(listener))
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -794,6 +794,20 @@ func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) e
 // recovery middleware (JSON 500 on /api/*, net/http default elsewhere).
 func (s *Server) Handler() http.Handler {
 	return withRecover(s.mux)
+}
+
+// guardedHandler pins the Host/Origin checks to the address the listener
+// actually bound (the -a value may spell localhost, :0, …): requests whose
+// Host names some other server — the DNS-rebinding signature — are 403'd
+// before routing. Every Serve path goes through this, so the root CLI
+// server and the MCP-embedded server are both guarded.
+func (s *Server) guardedHandler(ln net.Listener) http.Handler {
+	host, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		Log.Warn("serving without host pinning", "addr", ln.Addr().String())
+		return s.Handler()
+	}
+	return withRequestGuards(host, port, s.Handler())
 }
 
 func (s *Server) routes() {

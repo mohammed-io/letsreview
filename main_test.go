@@ -1362,3 +1362,70 @@ func TestSweepAndPruneRefuseLockedDatabase(t *testing.T) {
 		t.Fatalf("prune dry run after owner released: %v\n%s", err, out)
 	}
 }
+
+// TestIsLoopbackHost pins the loopback classification behind the --allow-remote
+// gate: the whole 127.0.0.0/8 range, ::1, the v4-mapped ::ffff:127.x form and
+// the localhost literal are loopback; wildcard and every other address are
+// not. Only resolver-free inputs are tested so the suite stays offline.
+func TestIsLoopbackHost(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"127.0.0.1", true},
+		{"127.8.8.8", true}, // whole 127.0.0.0/8, not just .1
+		{"::1", true},
+		{"::ffff:127.0.0.1", true}, // v4-mapped
+		{"localhost", true},
+		{"", false},            // wildcard bind ":port"
+		{"0.0.0.0", false},     // wildcard bind
+		{"::", false},          // wildcard bind
+		{"192.168.1.5", false}, // LAN
+		{"10.0.0.2", false},
+		{"::2", false},
+		{"::ffff:192.168.1.5", false},
+	}
+	for _, tc := range cases {
+		if got := isLoopbackHost(tc.host); got != tc.want {
+			t.Errorf("isLoopbackHost(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+	// Malformed bind targets are refused before the loopback question
+	// matters.
+	if _, err := isLoopbackBind("127.0.0.1"); err == nil {
+		t.Error("isLoopbackBind without a port must error")
+	}
+}
+
+// TestRootCommandRefusesNonLoopbackBind drives the real root command: a
+// non-loopback -a is rejected at startup with an actionable error, and the
+// flag exists for the explicit opt-in.
+func TestRootCommandRefusesNonLoopbackBind(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // no config files: the flag alone decides
+	rootCmd := newRootCmd(context.Background())
+	rootCmd.SetArgs([]string{"--addr", "0.0.0.0:59991", t.TempDir()})
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	err := rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected refusal for non-loopback bind")
+	}
+	if !strings.Contains(err.Error(), "loopback") || !strings.Contains(err.Error(), "--allow-remote") {
+		t.Fatalf("refusal must name the problem and the opt-in, got: %v", err)
+	}
+
+	// The flag itself is registered so the documented opt-in parses.
+	rootCmd = newRootCmd(context.Background())
+	if err := rootCmd.ParseFlags([]string{"--allow-remote"}); err != nil {
+		t.Fatalf("--allow-remote flag must parse: %v", err)
+	}
+
+	// A loopback bind sails past the check (this repo path is bogus, so the
+	// command still fails — but on the repo, not the bind).
+	rootCmd = newRootCmd(context.Background())
+	rootCmd.SetArgs([]string{"--addr", "127.0.0.1:59991", filepath.Join(t.TempDir(), "missing-repo")})
+	rootCmd.SetOut(&stdout)
+	if err := rootCmd.Execute(); err != nil && strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("loopback bind must not trip the bind check, got: %v", err)
+	}
+}
