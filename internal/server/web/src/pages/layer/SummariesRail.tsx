@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DiffSection, HunkSummary, LayerFile } from "../../types";
 import { parseUnifiedDiff } from "../files/parseDiff";
 import { unresolvedCount, useReview } from "../../lib/feedback";
@@ -33,7 +33,14 @@ interface RailEntry {
 // plus Comment shortcuts. Seen state is shared with the inline file-card
 // lists through lib/seen, so both always agree.
 
-export default function SummariesRail({ files }: { files: LayerFile[] }) {
+export default function SummariesRail({
+  files,
+  activeIndex,
+}: {
+  files: LayerFile[];
+  /** Topmost visible file card in the diff — drives the scroll sync. */
+  activeIndex?: number | null;
+}) {
   const { summariesRailOpen } = useUi();
   const [tab, setTab] = useState<RailTab>("summaries");
   const [filter, setFilter] = useState<SevFilter>("all");
@@ -41,6 +48,31 @@ export default function SummariesRail({ files }: { files: LayerFile[] }) {
   const seen = useSeen();
   const review = useReview();
   const route = useRoute();
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll-sync (diff → rail): keep the active file's section pinned in
+  // view. Instant scroll — smooth here fights the user's own scrolling.
+  useEffect(() => {
+    if (tab !== "summaries" || activeIndex == null || !listRef.current) return;
+    const container = listRef.current;
+    const section = container.querySelector<HTMLElement>(
+      `[data-lr-summary-index="${activeIndex}"]`,
+    );
+    if (!section) return;
+    const target = section.offsetTop - 4;
+    if (Math.abs(container.scrollTop - target) > 8) {
+      container.scrollTop = target;
+    }
+  }, [activeIndex, tab]);
+
+  /** Rail → diff: smooth-scroll the diff to this file's card. */
+  const scrollToCard = (file: LayerFile) => {
+    const index = files.indexOf(file);
+    if (index < 0) return;
+    document
+      .querySelector(`[data-lr-file-index="${index}"]`)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const entries = useMemo<RailEntry[]>(() => {
     const out: RailEntry[] = [];
@@ -201,7 +233,7 @@ export default function SummariesRail({ files }: { files: LayerFile[] }) {
               </button>
             ))}
           </div>
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-4">
+          <div ref={listRef} className="relative min-h-0 flex-1 space-y-3 overflow-y-auto px-2 pb-4">
             {entries.length === 0 ? (
               <div className="px-1 py-8 text-center text-xs text-txt-faint">
                 No summaries yet — they land with the describe pass.
@@ -212,12 +244,20 @@ export default function SummariesRail({ files }: { files: LayerFile[] }) {
               </div>
             ) : (
               groupByFile(shown).map((group) => (
-                <section key={group.file.path} className="space-y-1.5">
+                <section
+                  key={group.file.path}
+                  data-lr-summary-index={files.indexOf(group.file)}
+                  className="space-y-1.5"
+                >
                   <button
                     type="button"
-                    onClick={() => scrollToCanvasLine(group.file.path, group.entries[0].summary.start)}
+                    onClick={() => scrollToCard(group.file)}
                     title={`Jump to ${group.file.path}`}
-                    className="block w-full truncate px-1 pt-1 text-left font-mono text-2xs text-txt-lo hover:text-txt-mid"
+                    className={`block w-full truncate px-1 pt-1 text-left font-mono text-2xs transition-colors hover:text-txt-mid ${
+                      activeIndex != null && group.file === files[activeIndex]
+                        ? "text-txt-hi"
+                        : "text-txt-lo"
+                    }`}
                   >
                     {group.file.path}
                   </button>

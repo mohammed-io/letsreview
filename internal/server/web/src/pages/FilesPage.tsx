@@ -182,7 +182,7 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
     <div className="flex h-full min-w-0 flex-1 flex-row bg-[#0d0d0f]">
       <div className="h-full min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1500px] flex-col gap-3 p-4">
-        {files.map((f) => (
+        {files.map((f, i) => (
           <div
             key={f.path}
             ref={(el) => {
@@ -192,7 +192,7 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
             className="scroll-mt-[52px]"
           >
             <LazyMount estimate={(f.added + f.deleted) * 19 + 90}>
-              <FileCard file={f} target={target === f.path} />
+              <FileCard file={f} target={target === f.path} index={i} />
             </LazyMount>
           </div>
         ))}

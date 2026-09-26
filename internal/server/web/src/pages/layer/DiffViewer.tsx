@@ -393,7 +393,15 @@ function HunkSummaryList({
 
 // ---------- file card ----------
 
-export function FileCard({ file, target }: { file: LayerFile; target: boolean }) {
+export function FileCard({
+  file,
+  target,
+  index,
+}: {
+  file: LayerFile;
+  target: boolean;
+  index: number;
+}) {
   // Collapse lives in the shared store so the keyboard (h/l) can fold the
   // cursor's file from anywhere in the diff view.
   const collapsed = useUi().collapsedFiles[file.path] === true;
@@ -541,6 +549,7 @@ export function FileCard({ file, target }: { file: LayerFile; target: boolean })
   return (
     <div
       ref={cardRef}
+      data-lr-file-index={index}
       className="scroll-mt-[52px] overflow-visible rounded-lg border border-ink-700 bg-[#131316]"
     >
       {/* header */}
@@ -688,7 +697,7 @@ export function FilesView({ layer, fileIndex }: { layer: Layer; fileIndex?: numb
   return (
     <div className="flex flex-col gap-3 px-6 pb-16">
       {layer.files.map((f, i) => (
-        <FileCard key={`${f.path}-${i}`} file={f} target={fileIndex === i} />
+        <FileCard key={`${f.path}-${i}`} file={f} target={fileIndex === i} index={i} />
       ))}
     </div>
   );

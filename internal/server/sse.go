@@ -155,6 +155,14 @@ type ssePassPayload struct {
 	IsReplay bool                `json:"isReplay,omitempty"`
 }
 
+// sseLogPayload carries a pass's FULL captured log after a chunk landed —
+// full frames, not deltas, so a client that joined mid-pass cannot lose a
+// chunk and no offset bookkeeping is needed.
+type sseLogPayload struct {
+	Pass string `json:"pass"`
+	Log  string `json:"log"`
+}
+
 // sseDonePayload closes the stream: terminal status plus the final
 // snapshot (per-pass timings included, and per-pass error strings — the
 // same exposure the polling endpoint has always had).

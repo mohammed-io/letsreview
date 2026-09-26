@@ -152,10 +152,15 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	if rowID != 0 {
 		// CI-style pass logs (QALAMIO-52): every harness invocation's
 		// stdout appends to the run row. Persistence failures never break
-		// the running pass.
+		// the running pass, and the full log streams to SSE subscribers
+		// (QALAMIO-57) — full frames, so mid-pass joiners stay consistent.
 		opts.OnPassLog = func(pass layergen.PassName, chunk string) {
 			if err := s.store.db.AppendPassLog(rowID, string(pass), chunk); err != nil {
 				Log.Error("append pass log", "run", rowID, "pass", string(pass), "err", err)
+				return
+			}
+			if rec, err := s.store.db.GetPassLog(rowID, string(pass)); err == nil {
+				s.pipelineEvents().publish(projectID, "log", sseLogPayload{Pass: string(pass), Log: rec.Log})
 			}
 		}
 	}

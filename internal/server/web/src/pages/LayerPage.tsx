@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLayer } from "../lib/layer-api";
 import { navigate, useRoute } from "../router";
 import { routeToHash } from "../types";
@@ -63,6 +63,31 @@ export default function LayerPage({ layerId }: { layerId: number }) {
   const ui = useUi();
   const route = useRoute();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Topmost visible file card (files view) — drives the summaries rail's
+  // scroll sync.
+  const [activeFileIndex, setActiveFileIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (ui.layerView === "diagrams") return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const cards = el.querySelectorAll<HTMLElement>("[data-lr-file-index]");
+      let current: number | null = null;
+      // The sticky toolbar (~44px) hides card tops; a card counts as
+      // active once its top crosses under it.
+      const line = el.getBoundingClientRect().top + 56;
+      cards.forEach((c) => {
+        if (c.getBoundingClientRect().top <= line) {
+          current = Number(c.dataset.lrFileIndex);
+        }
+      });
+      setActiveFileIndex(current);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ui.layerView]);
 
   const entry = useLayer(layerId);
   const layer = entry.status === "ready" ? entry.layer : undefined;
@@ -178,7 +203,9 @@ export default function LayerPage({ layerId }: { layerId: number }) {
           </>
         )}
       </div>
-      {view === "files" ? <SummariesRail files={layer.files} /> : null}
+      {view === "files" ? (
+        <SummariesRail files={layer.files} activeIndex={activeFileIndex} />
+      ) : null}
     </div>
   );
 }

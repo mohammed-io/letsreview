@@ -34,10 +34,13 @@ export function usePassLog(
   pass: string,
   running: boolean,
 ): PipelinePassLog | undefined {
+  const live = usePipelineStreamLive(projectID);
   const query = useQuery({
     queryKey: keys.passLog(projectID, pass),
     queryFn: () => fetchPassLog(projectID, pass),
-    refetchInterval: running ? 2_000 : false,
+    // SSE log frames update the cache while the stream is open; the poll
+    // is only the fallback for a closed stream.
+    refetchInterval: running && !live ? 2_000 : false,
   });
   return query.data;
 }
@@ -137,6 +140,25 @@ function applyDone(projectID: string, data: string) {
   }
 }
 
+/** One pass-log frame: replace the cached log for that pass (full frames). */
+function applyLog(projectID: string, data: string) {
+  try {
+    const ev = JSON.parse(data) as { pass: string; log: string };
+    const prev = queryClient.getQueryData<PipelinePassLog>(
+      keys.passLog(projectID, ev.pass),
+    );
+    queryClient.setQueryData<PipelinePassLog>(keys.passLog(projectID, ev.pass), {
+      pass: ev.pass,
+      runId: prev?.runId ?? "",
+      state: prev?.state ?? "running",
+      log: ev.log,
+      truncated: prev?.truncated ?? false,
+    });
+  } catch {
+    // Malformed frame: the next poll snapshot re-baselines the log.
+  }
+}
+
 function openPipelineStream(projectID: string) {
   if (stream?.projectID === projectID) return;
   closePipelineStream();
@@ -149,6 +171,7 @@ function openPipelineStream(projectID: string) {
   };
   es.addEventListener("snapshot", (e) => applySnapshot(projectID, (e as MessageEvent).data));
   es.addEventListener("pass", (e) => applyPass(projectID, (e as MessageEvent).data));
+  es.addEventListener("log", (e) => applyLog(projectID, (e as MessageEvent).data));
   es.addEventListener("done", (e) => {
     applyDone(projectID, (e as MessageEvent).data);
     finish(); // terminal: server closed its side too
