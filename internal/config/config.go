@@ -121,6 +121,62 @@ func Load(projectRepoPath string) (Config, error) {
 	return cfg, nil
 }
 
+// HarnessesBySource collects every harness name set in the global or the
+// project config file — the shared [harness] name, any per-pass
+// [harness.<pass>] name, and any configured second-opinion pair name — and
+// maps each name to the files that set it, highest precedence first
+// (project, then global; deduplicated). A missing file contributes
+// nothing; a malformed file surfaces as an error so callers can point at
+// it. Names are returned in first-appearance order.
+func HarnessesBySource(projectRepoPath string) ([]string, map[string][]string, error) {
+	type src struct {
+		path string
+		cfg  Config
+	}
+	var files []src
+	if projectRepoPath != "" {
+		p := filepath.Join(projectRepoPath, ".letsreview", "config.toml")
+		cfg := Config{}
+		if err := mergeFile(&cfg, p); err != nil {
+			return nil, nil, err
+		}
+		files = append(files, src{p, cfg})
+	}
+	if p := globalConfigPath(); p != "" {
+		cfg := Config{}
+		if err := mergeFile(&cfg, p); err != nil {
+			return nil, nil, err
+		}
+		files = append(files, src{p, cfg})
+	}
+	var order []string
+	bySrc := map[string][]string{}
+	add := func(name, path string) {
+		if name == "" {
+			return
+		}
+		if _, ok := bySrc[name]; !ok {
+			order = append(order, name)
+		}
+		for _, p := range bySrc[name] {
+			if p == path {
+				return
+			}
+		}
+		bySrc[name] = append(bySrc[name], path)
+	}
+	for _, f := range files {
+		add(f.cfg.Harness.Name, f.path)
+		add(f.cfg.Harness.Layers.Name, f.path)
+		add(f.cfg.Harness.Describe.Name, f.path)
+		add(f.cfg.Harness.Security.Name, f.path)
+		add(f.cfg.Harness.Review.Name, f.path)
+		add(f.cfg.SecondOpinion.Security.Name, f.path)
+		add(f.cfg.SecondOpinion.Review.Name, f.path)
+	}
+	return order, bySrc, nil
+}
+
 // mergeFile decodes the TOML file at path strictly (unknown keys are
 // rejected, so typos fail loudly) and merges its set fields into cfg.
 func mergeFile(cfg *Config, path string) error {

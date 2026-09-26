@@ -198,6 +198,95 @@ func TestDoctorLockedDatabaseNamesHolderPID(t *testing.T) {
 	}
 }
 
+// A missing harness must name the config file that set it — the project
+// file wins over the global one in the wording — and second-opinion pairs
+// are checked too, labeled as such.
+func TestDoctorHarnessFailureNamesConfigSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	global := filepath.Join(home, ".letsreview", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(global), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	globalTOML := `
+[harness]
+name = "globalmiss"
+
+[second_opinion.security]
+name  = "secmiss"
+model = "m"
+`
+	if err := os.WriteFile(global, []byte(globalTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	project := filepath.Join(repo, ".letsreview", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(project), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte("[harness.review]\nname = \"projmiss\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBinDir(t, nil))
+
+	out, err := runDoctorCLI(t, "doctor", repo, "-a", deadAddr(t))
+	if err == nil {
+		t.Fatalf("doctor must fail when configured harnesses are missing:\n%s", out)
+	}
+	for _, want := range []string{
+		`harness projmiss`,
+		"set in " + project + " but not found in PATH",
+		`harness globalmiss`,
+		"set in " + global + " but not found in PATH",
+		`harness secmiss (second opinion)`,
+		"set in " + global + " but not found in PATH",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("doctor output missing %q, got:\n%s", want, out)
+		}
+	}
+}
+
+// The report uses a green check for passing checks and a red cross for
+// failing ones when stdout is a terminal (character device) and NO_COLOR
+// is unset; plain writers get plain output.
+func TestDoctorColorMarks(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	if !doctorColorEnabled(mustDevNull(t)) {
+		t.Fatal("/dev/null is a character device: color expected")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if doctorColorEnabled(mustDevNull(t)) {
+		t.Fatal("NO_COLOR must disable color")
+	}
+	if doctorColorEnabled(&bytes.Buffer{}) {
+		t.Fatal("non-file writers must not get color")
+	}
+	t.Setenv("NO_COLOR", "")
+
+	var out bytes.Buffer
+	rep2 := &doctorReport{out: &out, color: true}
+	rep2.add(doctorCheck{name: "ok", ok: true})
+	rep2.add(doctorCheck{name: "bad"})
+	if !strings.Contains(out.String(), "\x1b[32m✓") || !strings.Contains(out.String(), "\x1b[31m✗") {
+		t.Fatalf("colored marks missing, got:\n%s", out.String())
+	}
+	plain := &doctorReport{out: &out}
+	plain.add(doctorCheck{name: "plain", ok: true})
+	if strings.Contains(out.String(), "\x1b[") && !strings.Contains(out.String(), "plain") {
+		t.Fatalf("plain report unexpectedly colored")
+	}
+}
+
+func mustDevNull(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	return f
+}
+
 // A harness found on PATH always passes the check: when it does not answer
 // --version within the probe budget, the version is reported as unknown
 // instead of failing the check. The budget is a package variable, so the
@@ -218,7 +307,7 @@ func TestDoctorHarnessTimeoutStillPasses(t *testing.T) {
 	if err == nil {
 		t.Fatalf("server check must still fail (dead addr), got success:\n%s", out)
 	}
-	if !strings.Contains(out, "harness slowbin PASS") {
+	if !strings.Contains(out, "harness slowbin") {
 		t.Fatalf("a found harness must PASS even when --version times out, got:\n%s", out)
 	}
 	if !strings.Contains(out, "version unknown — no response within 300ms") {

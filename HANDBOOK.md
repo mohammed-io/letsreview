@@ -454,8 +454,11 @@ the freed space, and prints the database file size before and after. Passing
 
 ### `letsreview doctor`
 
-One-shot health report — one PASS/FAIL line per check with a fix hint for
-every failure. Exits 0 only when every check passes, 1 otherwise:
+One-shot health report — one line per check with a fix hint for every
+failure. Every line starts with a green `✓` when the check passes and a
+red `✗` when it fails (color is automatic on a terminal; set `NO_COLOR`
+or pipe the output for plain text). Exits 0 only when every check passes,
+1 otherwise:
 
 ```sh
 letsreview doctor                    # global config, db, harnesses, server, environment
@@ -480,12 +483,17 @@ Checks, in order:
   "upgrade the binary"), the single-owner lock state (a database held by a
   running server fails with the holder's pid and the join hint), the
   pre-migration backups on disk, and the file size.
-- **harness `agy`/`codex`/…** — one line per distinct effective harness:
-  `exec.LookPath` plus, when the binary answers `--version` within the 5s
-  probe budget, its version string. Found on PATH is what the check
+- **harness `agy`/`codex`/…** — one line per distinct harness the
+  configuration can put on a pass, including second-opinion pairs
+  (labeled `second opinion`): `exec.LookPath` plus, when the binary
+  answers `--version` within the 5s probe budget, its version string.
+  Found on PATH is what the check
   requires: a harness that hangs or errors on `--version` still passes,
-  with the version reported as `unknown (no response within 5s)`; a
-  missing one fails with an install/config hint.
+  with the version reported as `unknown (no response within 5s)`. A
+  missing one fails and names the config file that set it —
+  `set in <repo>/.letsreview/config.toml but not found in PATH` (the
+  project file wins over the global one in the wording) — or
+  `built-in default` when nobody configured it.
 - **server** — `GET http://<addr>/api/health` with a 2s timeout; reports
   running (and the version when the response carries one) or fails with
   the start hint.

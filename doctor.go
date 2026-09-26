@@ -82,18 +82,25 @@ type doctorCheck struct {
 
 type doctorReport struct {
 	out    io.Writer
+	color  bool
 	checks []doctorCheck
 	failed int
 }
 
 func (r *doctorReport) add(c doctorCheck) {
-	r.checks = append(r.checks, c)
-	verdict := "PASS"
+	mark := "✓"
 	if !c.ok {
-		verdict = "FAIL"
+		mark = "✗"
 		r.failed++
 	}
-	fmt.Fprintf(r.out, "%-12s %-4s %s\n", c.name, verdict, c.detail)
+	if r.color {
+		if c.ok {
+			mark = "\x1b[32m✓\x1b[0m"
+		} else {
+			mark = "\x1b[31m✗\x1b[0m"
+		}
+	}
+	fmt.Fprintf(r.out, "%s %-14s %s\n", mark, c.name, c.detail)
 	for _, line := range c.lines {
 		fmt.Fprintf(r.out, "  %s\n", line)
 	}
@@ -102,15 +109,30 @@ func (r *doctorReport) add(c doctorCheck) {
 	}
 }
 
+// doctorColorEnabled reports whether ANSI color is appropriate for w: a
+// character-device stdout (a terminal) and no NO_COLOR set. Test writers
+// (bytes.Buffer) get plain output, keeping assertions stable.
+func doctorColorEnabled(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 // runDoctor performs the one-shot health report and returns errSilent when
 // any check failed (so main exits 1). Every check runs independently: a
 // failing config still lets the database, harness and server checks report.
 func runDoctor(cmd *cobra.Command, stdout io.Writer, repo string) error {
-	rep := &doctorReport{out: stdout}
+	rep := &doctorReport{out: stdout, color: doctorColorEnabled(stdout)}
 
 	cfg, passes := doctorCheckConfig(rep, cmd, repo)
 	doctorCheckDatabase(rep, cmd, cfg)
-	doctorCheckHarnesses(rep, passes)
+	doctorCheckHarnesses(rep, repo, cfg, passes)
 	doctorCheckServer(rep, cmd, cfg)
 	doctorCheckEnvironment(rep)
 
@@ -303,34 +325,85 @@ func lockHolderPID(dbPath string) (int, bool) {
 // tests can shrink it instead of sleeping past five seconds.
 var harnessProbeBudget = 5 * time.Second
 
-// doctorCheckHarnesses checks every effective pass harness against PATH.
-// Found on PATH = PASS — the check's contract is binary presence, never
-// version capture. A `<bin> --version` probe decorates found harnesses;
-// one that hangs or errors within the probe budget is still reported
-// PASS, with the version shown as unknown.
-func doctorCheckHarnesses(rep *doctorReport, passes []doctorPass) {
-	seen := map[string]bool{}
-	for _, p := range passes {
-		if seen[p.bin] {
-			continue
+// doctorCheckHarnesses checks every harness the configuration can put on
+// a pass — the effective per-pass bins plus any configured second-opinion
+// pair — against PATH. A missing binary fails with the config file that
+// set it (project wins over global in the wording); a binary nobody
+// configured is reported as the built-in default. Found on PATH = PASS —
+// the check's contract is binary presence, never version capture. A
+// `<bin> --version` probe decorates found harnesses; one that hangs or
+// errors within the probe budget is still reported PASS, with the version
+// shown as unknown.
+func doctorCheckHarnesses(rep *doctorReport, repo string, cfg config.Config, passes []doctorPass) {
+	sources, bySrc, srcErr := config.HarnessesBySource(repo)
+	if srcErr != nil {
+		// The config check already reported the malformed file; harness
+		// attribution simply falls back to the default wording.
+		sources, bySrc = nil, map[string][]string{}
+	}
+	type cand struct {
+		bin    string
+		set    bool // named by a config file (vs the compiled default)
+		second bool // configured for a second-opinion pass
+	}
+	bins := map[string]cand{}
+	var order []string
+	add := func(bin string, set, second bool) {
+		if bin == "" {
+			return
 		}
-		seen[p.bin] = true
-		path, err := exec.LookPath(p.bin)
+		c, ok := bins[bin]
+		if !ok {
+			order = append(order, bin)
+		}
+		bins[bin] = cand{bin, c.set || set, c.second || second}
+	}
+	for _, p := range passes {
+		add(p.bin, false, false)
+	}
+	add(cfg.SecondOpinion.Security.Name, true, true)
+	add(cfg.SecondOpinion.Review.Name, true, true)
+	// Configured names may not surface in the effective passes when a
+	// scope/env tier hid them; every configured name is checked, and ones
+	// already present gain their config-source attribution.
+	for _, name := range sources {
+		add(name, true, false)
+	}
+
+	for _, bin := range order {
+		c := bins[bin]
+		path, err := exec.LookPath(bin)
 		if err != nil {
+			detail := "not found in PATH"
+			var src string
+			if c.set {
+				if paths := bySrc[bin]; len(paths) > 0 {
+					src = paths[0]
+				}
+			}
+			if src != "" {
+				detail = fmt.Sprintf("set in %s but not found in PATH", src)
+			} else {
+				detail = "not found in PATH (built-in default — set [harness] name in a config file to point elsewhere)"
+			}
+			role := ""
+			if c.second {
+				role = " (second opinion)"
+			}
 			rep.add(doctorCheck{
-				name:   fmt.Sprintf("harness %s", p.bin),
-				detail: "not found in PATH",
-				hint:   fmt.Sprintf("install %s, or point the pass flags / config [harness] name at an installed harness", p.bin),
+				name:   fmt.Sprintf("harness %s%s", bin, role),
+				detail: detail,
+				hint:   fmt.Sprintf("install %s, or update the config file that names it", bin),
 			})
 			continue
 		}
 		detail := path
-		if v := harnessVersion(p.bin); v != "" {
+		if v := harnessVersion(bin); v != "" {
 			detail = fmt.Sprintf("%s (%s)", path, v)
 		} else {
 			detail = fmt.Sprintf("%s (version unknown — no response within %s)", path, harnessProbeBudget)
 		}
-		rep.add(doctorCheck{name: fmt.Sprintf("harness %s", p.bin), ok: true, detail: detail})
+		rep.add(doctorCheck{name: fmt.Sprintf("harness %s", bin), ok: true, detail: detail})
 	}
 }
 
