@@ -174,6 +174,11 @@ function PassLogPane({
           {pass.harness} · {pass.model} · attempt {pass.attempt}
           {running ? " · tailing…" : ""}
         </span>
+        {pass.status === "failed" && pass.error ? (
+          <span className="ml-auto truncate font-mono text-2xs text-crit" title={pass.error}>
+            {pass.error}
+          </span>
+        ) : null}
       </div>
       <pre
         ref={preRef}
