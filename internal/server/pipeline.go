@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
@@ -121,7 +122,7 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	if err != nil {
 		// Persistence never breaks a running review pipeline; the run still
 		// has its state.json snapshot on disk.
-		fmt.Fprintf(os.Stderr, "letsreview: record pipeline run for %s: %v\n", projectID, err)
+		Log.Error("record pipeline run", "project", projectID, "err", err)
 		rowID = 0
 	}
 
@@ -134,9 +135,10 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		s.recordPipelinePasses(rowID, pipe)
 		if ps.Error != "" && rowID != 0 {
 			if err := s.store.db.AppendPipelineOutput(rowID, ps.Error); err != nil {
-				fmt.Fprintf(os.Stderr, "letsreview: append pipeline output: %v\n", err)
+				Log.Error("append pipeline output", "err", err)
 			}
 		}
+		s.ssePublishPassIfCurrent(projectID, pipe, ps)
 		if prevOnPass != nil {
 			prevOnPass(ps)
 		}
@@ -161,6 +163,7 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		outcome, err := pipe.Run(runCtx)
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
 		s.finishPipelineRun(projectID, rowID, err)
+		s.ssePublishRunDoneIfCurrent(projectID, pipe, err)
 		s.pipelineMu.Lock()
 		if s.pipelineCancels[projectID] == entry {
 			delete(s.pipelineCancels, projectID)
@@ -194,12 +197,21 @@ func diffHashFor(ctx context.Context, opts layergen.Options) string {
 	return layergen.HashDiff(raw)
 }
 
+// pipelinePassesMu serializes recordPipelinePasses. Describe, security and
+// review complete concurrently; without the lock their read-snapshot-then-
+// write cycles interleave and lose updates — the run row would keep a
+// finished pass "running" forever, which the restart snapshot
+// (runRowStatus) and the SSE replay (sseReplayPasses) both read.
+var pipelinePassesMu sync.Mutex
+
 // recordPipelinePasses mirrors the pipeline's current pass states into the
 // run row after every pass completion.
 func (s *Server) recordPipelinePasses(rowID int64, pipe *layergen.Pipeline) {
 	if rowID == 0 || pipe == nil {
 		return
 	}
+	pipelinePassesMu.Lock()
+	defer pipelinePassesMu.Unlock()
 	passes := pipe.Snapshot().Passes
 	rows := make([]store.PassState, len(passes))
 	for i, p := range passes {
@@ -210,7 +222,7 @@ func (s *Server) recordPipelinePasses(rowID int64, pipe *layergen.Pipeline) {
 		return
 	}
 	if err := s.store.db.SetPipelinePasses(rowID, raw); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: record pipeline passes: %v\n", err)
+		Log.Error("record pipeline passes", "err", err)
 	}
 }
 
@@ -273,7 +285,7 @@ func (s *Server) finalizeRunOutput(rowID int64) {
 	err := s.store.db.QueryRow(`SELECT raw_output FROM pipeline_runs WHERE id = ?`, rowID).Scan(&full)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
-			fmt.Fprintf(os.Stderr, "letsreview: read pipeline output of run %d: %v\n", rowID, err)
+			Log.Error("read pipeline output", "run", rowID, "err", err)
 		}
 		return
 	}
@@ -282,7 +294,7 @@ func (s *Server) finalizeRunOutput(rowID int64) {
 		return
 	}
 	if _, err := s.store.db.Exec(`UPDATE pipeline_runs SET raw_output = ? WHERE id = ?`, bounded, rowID); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: bound pipeline output of run %d: %v\n", rowID, err)
+		Log.Error("bound pipeline output", "run", rowID, "err", err)
 	}
 }
 
@@ -306,7 +318,7 @@ func (s *Server) finishPipelineRun(projectID string, rowID int64, runErr error) 
 		err = s.store.db.UpdatePipelineRunState(rowID, store.RunSuccessful)
 	}
 	if err != nil && !errors.Is(err, store.ErrInvalidTransition) {
-		fmt.Fprintf(os.Stderr, "letsreview: finish pipeline run %d: %v\n", rowID, err)
+		Log.Error("finish pipeline run", "run", rowID, "err", err)
 	}
 	s.finalizeRunOutput(rowID)
 	s.pruneRunsForProject(projectID)
@@ -327,9 +339,10 @@ func (s *Server) recordSkippedRun(projectID string, branch store.Branch, opts la
 		BaseRef:   opts.BaseRef,
 		CreatedAt: time.Now().UTC(),
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: record skipped run for %s: %v\n", projectID, err)
+		Log.Error("record skipped run", "project", projectID, "err", err)
 		return
 	}
+	s.ssePublishSkippedDone(projectID)
 	s.pruneRunsForProject(projectID)
 }
 
@@ -686,7 +699,7 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 	if !s.runPipelineRetry(projectID, pipe, func(ctx context.Context) (layergen.Outcome, error) {
 		outcome, err := pipe.RetryPass(ctx, from)
 		if err != nil && !errors.Is(err, layergen.ErrPassRunning) {
-			fmt.Fprintf(os.Stderr, "letsreview: retry %s: %v\n", from, err)
+			Log.Error("retry pass", "pass", from, "err", err)
 		}
 		return outcome, err
 	}) {
@@ -720,6 +733,7 @@ func (s *Server) runPipelineRetry(projectID string, pipe *layergen.Pipeline, ret
 		s.pipelineMu.Unlock()
 		cancel()
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
+		s.ssePublishRetryDoneIfCurrent(projectID, pipe)
 	}()
 	return true
 }

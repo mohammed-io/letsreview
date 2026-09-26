@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,14 +46,14 @@ func metaSet(db *store.DB, key, value string) {
 	// Defensive DDL: databases migrated before the meta table joined
 	// 0001_init.sql need it created on first use. Harmless otherwise.
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: create meta table: %v\n", err)
+		Log.Error("legacy import: create meta table", "err", err)
 		return
 	}
 	if _, err := db.Exec(`
 		INSERT INTO meta (key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value
 	`, key, value); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: record %s: %v\n", key, err)
+		Log.Error("legacy import: record", "key", key, "err", err)
 	}
 }
 
@@ -64,7 +63,7 @@ func metaSet(db *store.DB, key, value string) {
 func importLegacyRepo(db *store.DB, repoPath string, explicitFindings string) {
 	projects, err := db.ListProjects()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: list projects: %v\n", err)
+		Log.Error("legacy import: list projects", "err", err)
 		return
 	}
 	if len(projects) > 0 {
@@ -86,7 +85,7 @@ func importLegacyRepo(db *store.DB, repoPath string, explicitFindings string) {
 	// needs zero projects), so it seeds the row itself. The owner
 	// registration afterwards just refreshes it.
 	if _, _, err := db.UpsertProject(repoPath, store.ProjectActive); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: seed project: %v\n", err)
+		Log.Error("legacy import: seed project", "err", err)
 		return
 	}
 
@@ -109,7 +108,7 @@ func importLegacyReviews(db *store.DB, repoPath string, projectID string) bool {
 	}
 	var records []ReviewRecord
 	if err := json.Unmarshal(data, &records); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: parse %s: %v\n", reviewsPath(repoPath), err)
+		Log.Error("legacy import: parse reviews", "path", reviewsPath(repoPath), "err", err)
 		return false
 	}
 	current := gitdiff.Branch(context.Background(), repoPath)
@@ -124,7 +123,7 @@ func importLegacyReviews(db *store.DB, repoPath string, projectID string) bool {
 		}
 		branchRow, err := db.UpsertBranch(projectID, branch)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: legacy import: branch %q: %v\n", branch, err)
+			Log.Error("legacy import: branch", "branch", branch, "err", err)
 			continue
 		}
 
@@ -145,11 +144,11 @@ func importLegacyReviews(db *store.DB, repoPath string, projectID string) bool {
 				Meta:      meta,
 				CreatedAt: rec.SubmittedAt,
 			}); err != nil {
-				fmt.Fprintf(os.Stderr, "letsreview: legacy import: session %s: %v\n", sessionID, err)
+				Log.Error("legacy import: session", "session", sessionID, "err", err)
 				continue
 			}
 		} else if err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: legacy import: lookup session %s: %v\n", sessionID, err)
+			Log.Error("legacy import: lookup session", "session", sessionID, "err", err)
 			continue
 		}
 
@@ -161,7 +160,7 @@ func importLegacyReviews(db *store.DB, repoPath string, projectID string) bool {
 			if _, err := db.GetComment(id); err == nil {
 				continue // already imported
 			} else if !errors.Is(err, store.ErrNotFound) {
-				fmt.Fprintf(os.Stderr, "letsreview: legacy import: lookup comment %s: %v\n", id, err)
+				Log.Error("legacy import: lookup comment", "comment", id, "err", err)
 				continue
 			}
 			createdAt := c.CreatedAt
@@ -183,7 +182,7 @@ func importLegacyReviews(db *store.DB, repoPath string, projectID string) bool {
 				Resolved:   c.Resolved,
 				ResolvedAt: c.ResolvedAt,
 			}); err != nil {
-				fmt.Fprintf(os.Stderr, "letsreview: legacy import: comment %s: %v\n", id, err)
+				Log.Error("legacy import: comment", "comment", id, "err", err)
 				continue
 			}
 			importedAny = true
@@ -206,12 +205,12 @@ func importLegacyFindings(db *store.DB, repoPath string, projectID string, expli
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: read %s: %v\n", path, err)
+		Log.Error("legacy import: read", "path", path, "err", err)
 		return false
 	}
 	var findings changestack.FindingsJSON
 	if err := json.Unmarshal(data, &findings); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: parse %s: %v\n", path, err)
+		Log.Error("legacy import: parse findings", "path", path, "err", err)
 		return false
 	}
 
@@ -221,7 +220,7 @@ func importLegacyFindings(db *store.DB, repoPath string, projectID string, expli
 	}
 	branchRow, err := db.UpsertBranch(projectID, branch)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: branch for findings: %v\n", err)
+		Log.Error("legacy import: branch for findings", "err", err)
 		return false
 	}
 	runRowID, err := db.CreatePipelineRun(store.PipelineRun{
@@ -232,7 +231,7 @@ func importLegacyFindings(db *store.DB, repoPath string, projectID string, expli
 		CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: legacy import: synthetic run row: %v\n", err)
+		Log.Error("legacy import: synthetic run row", "err", err)
 		return false
 	}
 
@@ -247,7 +246,7 @@ func importLegacyFindings(db *store.DB, repoPath string, projectID string, expli
 			Text:          strings.TrimSpace(f.Title + "\n" + f.Detail),
 			Kind:          store.SummaryKindHunk,
 		}); err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: legacy import: summary for %s: %v\n", f.File, err)
+			Log.Error("legacy import: summary", "file", f.File, "err", err)
 		}
 	}
 	for _, layer := range findings.Diagrams {
@@ -263,7 +262,7 @@ func importLegacyFindings(db *store.DB, repoPath string, projectID string, expli
 			continue
 		}
 		if err := db.SaveDiagrams(runRowID, layer.LayerID, diagrams); err != nil {
-			fmt.Fprintf(os.Stderr, "legacy import: diagrams for layer %d: %v\n", layer.LayerID, err)
+			Log.Error("legacy import: diagrams", "layer", layer.LayerID, "err", err)
 		}
 	}
 	return len(findings.Findings) > 0 || len(findings.Diagrams) > 0

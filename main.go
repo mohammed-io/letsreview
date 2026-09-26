@@ -239,6 +239,14 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	}
 	rootCmd.Version = versionString()
 
+	// Structured logging: one slog JSON handler for the whole process,
+	// initialized before any command runs (LETSREVIEW_LOG env, then this
+	// flag — an explicit flag wins).
+	rootCmd.PersistentFlags().String("log-level", "", "log verbosity: debug|info|warn|error (default LETSREVIEW_LOG or info)")
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		initLogging(cmd)
+	}
+
 	rootCmd.Flags().StringP("addr", "a", defaultAddr, "address to listen on")
 	rootCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
 	rootCmd.Flags().Bool("open", false, "open browser automatically (opt-in; default is silent)")
@@ -541,7 +549,66 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	pruneCmd.Flags().Int("days", server.DefaultRunDays, "additionally keep runs created within the last D days")
 	pruneCmd.Flags().Bool("vacuum", false, "after a live prune, VACUUM the database and report its size before/after")
 
-	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd, sweepCmd, pruneCmd)
+	doctorCmd := &cobra.Command{
+		Use:   "doctor [<repo>]",
+		Short: "One-shot health report: config, database, harnesses, server, environment",
+		Long: "Check the local letsreview setup and print one PASS/FAIL line per check\n" +
+			"with a fix hint for every failure. Checks: config files (global + project\n" +
+			"when <repo> is given, with the effective harness/model per pass), the\n" +
+			"review database (schema version, single-owner lock, backups, size), the\n" +
+			"pass harnesses on PATH, the running server (/api/health), and the\n" +
+			"environment (git, ~/.letsreview permissions). Exits 0 only when every\n" +
+			"check passes.\n\n" +
+			"The database check opens the resolved store (--db > config [db].path >\n" +
+			"LETSREVIEW_DB > ~/.letsreview/letsreview.db) and closes it again; while\n" +
+			"a letsreview server owns the database the check reports the holder's\n" +
+			"pid and the join hint instead.",
+		Args: cobra.MaximumNArgs(1),
+		// The report itself is the error output; a failed doctor exits 1
+		// through errSilent without cobra's usage dump after it.
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var repo string
+			if len(args) == 1 {
+				abs, err := filepath.Abs(args[0])
+				if err != nil {
+					return fmt.Errorf("resolve repo path: %w", err)
+				}
+				repo = abs
+			}
+			return runDoctor(cmd, cmd.OutOrStdout(), repo)
+		},
+	}
+	doctorCmd.Flags().String("db", "", "SQLite database file (default: config [db].path, then LETSREVIEW_DB, then ~/.letsreview/letsreview.db)")
+	doctorCmd.Flags().StringP("addr", "a", defaultAddr, "address of the running letsreview server")
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Summarize the running server: projects, branches, latest runs, unresolved comments",
+		Long: "Read-only overview of the running letsreview server: its version plus,\n" +
+			"per project, the registered path, branch(es) with their last-seen times,\n" +
+			"the latest pipeline run (state, created/finished times) and the\n" +
+			"unresolved comment count — the same state the web UI shows. Use --json\n" +
+			"for machine-readable output. With no server running it fails with the\n" +
+			"start hint instead.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// No repo argument, so only the global config file applies (the
+			// same rule the sweep/prune/mcp commands follow).
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			addr := resolveAddr(cmd, &cfg)
+			asJSON, _ := cmd.Flags().GetBool("json")
+			return runStatus(cmd.Context(), cmd.OutOrStdout(), addr, asJSON)
+		},
+	}
+	statusCmd.Flags().StringP("addr", "a", defaultAddr, "address of the running letsreview server")
+	statusCmd.Flags().Bool("json", false, "output raw JSON")
+
+	rootCmd.AddCommand(mcpCmd, stopCmd, initCmd, layersCmd, findingsCmd, commentsCmd, sweepCmd, pruneCmd, doctorCmd, statusCmd)
 	return rootCmd
 }
 

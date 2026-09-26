@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/layergen"
@@ -303,7 +302,7 @@ func (s *Server) stampSentAt(feedback []Feedback) {
 	}
 	sent, err := sentAtBySession(s.store.db, feedback[0].SessionID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: list sent comments: %v\n", err)
+		Log.Error("list sent comments", "err", err)
 		return
 	}
 	for i := range feedback {
@@ -427,7 +426,7 @@ func (s *Server) listAppliedFeedbackFor(w http.ResponseWriter, r *http.Request, 
 		}
 		var payload feedbackAppliedPayload
 		if err := json.Unmarshal(row.Payload, &payload); err != nil || payload.CommentID == "" {
-			fmt.Fprintf(os.Stderr, "letsreview: decode feedback_applied event %d: %v\n", row.Seq, err)
+			Log.Error("decode feedback_applied event", "seq", row.Seq, "err", err)
 			continue
 		}
 		out = append(out, AppliedFeedback{

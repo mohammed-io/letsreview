@@ -104,7 +104,7 @@ func SweepBranches(db *store.DB, opts SweepOptions) ([]SweepResult, error) {
 		}
 		result, err := sweepBranchRow(db, row.id, row.path, row.name, opts.Live)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: sweep %s %s: %v\n", row.path, row.name, err)
+			Log.Error("sweep branch", "project", row.path, "branch", row.name, "err", err)
 			if firstErr == nil {
 				firstErr = fmt.Errorf("sweep branch %q of %s: %w", row.name, row.path, err)
 			}
@@ -216,9 +216,9 @@ func branchMerged(ctx context.Context, repoPath, name string) bool {
 func sweepGoneBranchesAtBoot(db *store.DB) {
 	swept, err := SweepBranches(db, SweepOptions{Live: true})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: branch sweep: %v\n", err)
+		Log.Error("branch sweep", "err", err)
 	}
 	for _, result := range swept {
-		fmt.Fprintf(os.Stderr, "letsreview: %s\n", result)
+		Log.Info(result.String())
 	}
 }

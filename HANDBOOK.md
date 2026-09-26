@@ -166,6 +166,15 @@ Available flags:
     builds show only the version and Go version.
 ```
 
+Global flag, valid on every subcommand:
+
+```txt
+-log-level string
+    Log verbosity: debug|info|warn|error. Precedence: --log-level, then
+    LETSREVIEW_LOG, then info. Applies to the whole process (CLI and the
+    embedded server's diagnostics); see Logging.
+```
+
 ### `letsreview init`
 
 Writes a starter config file so you can edit it in place:
@@ -436,6 +445,90 @@ age window in days (default 30). `--vacuum` only acts together with
 the freed space, and prints the database file size before and after. Passing
 `--keep 0 --days 0` is refused: that would delete every run.
 
+### `letsreview doctor`
+
+One-shot health report — one PASS/FAIL line per check with a fix hint for
+every failure. Exits 0 only when every check passes, 1 otherwise:
+
+```sh
+letsreview doctor                    # global config, db, harnesses, server, environment
+letsreview doctor /path/to/repo      # also parses the project config of that repo
+letsreview doctor --db /path/to/review.db -a 127.0.0.1:55492
+```
+
+Checks, in order:
+
+- **config** — which of `~/.letsreview/config.toml` and (with a repo
+  argument) `<repo>/.letsreview/config.toml` were found, whether they parse
+  (a malformed file fails with `file:line` from the TOML error), and the
+  effective `harness/model` per pass (`layers`, `describe`, `security`,
+  `review`) resolved through the same precedence chain a run uses:
+  per-pass flag → shared flag → per-pass config → shared config → env →
+  compiled default. A missing global config fails the check (run
+  `letsreview init -g`); a missing project config is only a note.
+- **database** — opens the resolved store (`--db` > config `[db].path` >
+  `LETSREVIEW_DB` > `~/.letsreview/letsreview.db`) and closes it again.
+  Reports the schema version (a successful open proves this binary accepts
+  the schema; a database written by a *newer* letsreview fails with
+  "upgrade the binary"), the single-owner lock state (a database held by a
+  running server fails with the holder's pid and the join hint), the
+  pre-migration backups on disk, and the file size.
+- **harness `agy`/`codex`/…** — one line per distinct effective harness:
+  `exec.LookPath` plus, when the binary answers `--version` within 2
+  seconds, its version string. A harness that hangs is still reported
+  found; a missing one fails with an install/config hint.
+- **server** — `GET http://<addr>/api/health` with a 2s timeout; reports
+  running (and the version when the response carries one) or fails with
+  the start hint.
+- **environment** — `git` on PATH (with its version) and, when
+  `~/.letsreview` exists, its permissions (it holds the review database;
+  group/other access fails the check).
+
+### `letsreview status`
+
+Read-only summary of the **running** server — the same state the web UI
+shows, one block per project:
+
+```sh
+letsreview status                    # all projects on 127.0.0.1:55492
+letsreview status -a 127.0.0.1:6000  # another server instance
+letsreview status --json             # raw GET /api/status payload
+```
+
+Per project: the registered path and its state (`active`/`stale`/`pinned`),
+the branch rows with their last-seen times, the latest pipeline run (state,
+created/finished times, error message), and the unresolved comment count.
+The first line carries the server address and version. With no server
+running, the command fails cleanly with the start hint
+(`letsreview <repo>`).
+
+## Logging
+
+All diagnostics go through one structured logger: Go's `log/slog` with a
+JSON handler on stderr. Every line is a JSON object with `time`, `level`
+(`DEBUG`/`INFO`/`WARN`/`ERROR`), `msg`, and structured attributes (for
+example `"err"`, `"project"`, `"branch"`), so lines can be grepped or
+shipped as-is:
+
+```json
+{"time":"2026-09-26T12:00:00+03:00","level":"INFO","msg":"swept /repos/demo gone: 1 runs, 1 sessions, 1 comments kept"}
+{"time":"2026-09-26T12:00:01+03:00","level":"WARN","msg":"shutdown proceeding with pipeline goroutines still finishing"}
+```
+
+Verbosity: `--log-level debug|info|warn|error` (valid on every
+subcommand), falling back to the `LETSREVIEW_LOG` environment variable; an
+explicit flag wins, and the default is `info`.
+
+Scope: the server's diagnostics (boot repairs such as orphan-run recovery,
+branch sweep and run retention; store write failures; panic recovery)
+log through slog. The `letsreview: …` plain-text lines on stderr that
+commands print directly — CLI-facing messages like "second signal" — are
+user output, not log lines, and stay verbatim. The opt-in pipeline tracer
+(`LETSREVIEW_PIPELINE_DEBUG=1`, `[pipeline-debug] …` lines) keeps its
+plain-text format. Agent-harness CLIs (`agy`, `codex`, `opencode`) and the
+layergen pipeline write their own diagnostics and are not part of this
+handler.
+
 ## Configuration
 
 Two optional TOML files configure letsreview:
@@ -640,7 +733,8 @@ offers to start generation.
 
 Each pipeline pass reports `pending` → `running` → `done`/`failed` (plus
 `idle` before the first run), with harness, model, attempt count, and
-duration. The UI polls the snapshot every 2 seconds:
+duration. The UI follows the status over the SSE stream while a run is
+active (2-second polling otherwise — see "Pipeline status stream" below):
 
 - the sidebar Generation card lists all four passes with live timings and
   per-pass Retry buttons on failure
@@ -659,8 +753,51 @@ API (default and project-scoped forms):
 
 ```txt
 GET  /api/projects/{projectID}/change-stack/pipeline
+GET  /api/projects/{projectID}/change-stack/pipeline/stream   (Server-Sent Events)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 ```
+
+### Pipeline status stream (SSE)
+
+`GET .../change-stack/pipeline/stream` pushes pipeline transitions while a
+run is active. The response is `text/event-stream`; an unknown project
+answers `404` before any stream byte. The server closes the stream right
+after the terminal event, and a client that sees a non-active snapshot
+(`idle`) closes its side — the stream never idles a run that does not
+exist.
+
+Event frames carry a monotonic `id`:
+
+- `event: snapshot` — the full status object `GET .../pipeline` returns
+  (`overall`, `passes`, `updatedAt`, `diffHash`, `runId`, `stale`). Always
+  the first event of a connection.
+- `event: pass` — one pass changed, emitted by the pipeline adapter's pass
+  hook at completion (`pass` is the pass's full state, `overall` the new
+  overall state). Pass *start* is visible in the snapshot; pass events
+  fire when a pass lands (`done`/`failed`).
+- `event: done` — terminal, then the server closes the stream:
+  `{"status": "successful"|"errored"|"ready", "snapshot": {...}}`. A
+  `ready` done marks an empty-diff skip (no pass ran). Per-pass timings
+  ride the snapshot; per-pass error strings ride each pass record.
+
+Heartbeats are `: ping` comment lines every 15 seconds, and every write
+pushes the connection's write deadline forward (~75s), so a stream
+outlives the HTTP server's 60s `WriteTimeout` — other routes keep theirs.
+
+Reconnect: an `EventSource` resends its `Last-Event-ID` automatically. The
+server then replays every pass the run row's persisted passes JSON records
+as finished — flagged `isReplay: true` — followed by a fresh `snapshot`.
+The snapshot alone re-baselines exact state (the set a client already saw
+is not tracked anywhere — no extra table), so no transition can be missed
+whether the client merges only pass deltas or replaces state on snapshots.
+
+The web UI opens the stream while the polled snapshot reports an active
+run (`running`/`pending`), applies `pass` events incrementally, flips
+terminal on `done`, and closes the source. On any stream error it falls
+back to the existing 2-second polling path (which also remains the
+fallback for agents and non-JS clients); the next active run opens a
+fresh stream. While the stream is live the 2s poll pauses — the Network
+tab shows one long-running stream instead of poll spikes.
 
 `GET` returns `{ overall, passes: [{ name, title, status, harness, model,
 attempt, startedAt, finishedAt, durationMs, error }], updatedAt, diffHash,
@@ -1374,6 +1511,7 @@ GET /api/projects/{projectID}/change-stack/blast
 GET /api/projects/{projectID}/change-stack/files          (every file WITH its full diff, bulk-loaded once by the files view)
 GET /api/projects/{projectID}/change-stack/files/{path}  (one file with its full diff; fallback only)
 GET /api/projects/{projectID}/change-stack/pipeline
+GET /api/projects/{projectID}/change-stack/pipeline/stream   (SSE: pipeline status until terminal)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 POST /api/projects/{projectID}/apply-suggestion    (write a suggested change into the working tree)
 GET /api/projects/{projectID}/reviews              (submitted review history, newest first)
@@ -1404,6 +1542,7 @@ Project registry and health:
 
 ```txt
 GET    /api/health                                  ({"status":"ok"} — no project fields)
+GET    /api/status                                  (read-only ops summary: server version + per-project branches, latest run, unresolved comment count — what `letsreview status` reads)
 GET    /api/projects                                (list registered projects, oldest first)
 POST   /api/projects                                (register/join with {"repoPath"})
 DELETE /api/projects/{projectID}                    (close: delete the project and its review state)

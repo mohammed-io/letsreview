@@ -315,12 +315,12 @@ func (s *Store) PublishReviewEvent(event ReviewEvent) ReviewEvent {
 		Explanation:        event.Explanation,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: encode review event: %v\n", err)
+		Log.Error("encode review event", "err", err)
 		return event
 	}
 	seq, err := s.db.PublishEvent(event.Type, event.ProjectID, event.SessionID, payload)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: persist review event: %v\n", err)
+		Log.Error("persist review event", "err", err)
 		return event
 	}
 	event.Seq = seq
@@ -357,7 +357,7 @@ func (s *Store) notify(event ReviewEvent) {
 func (s *Store) GetEventsAfter(sessionID string, afterSeq int64) []ReviewEvent {
 	rows, err := s.db.ListEventsBySession(sessionID, afterSeq)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: list review events: %v\n", err)
+		Log.Error("list review events", "err", err)
 		return nil
 	}
 	if len(rows) == 0 {
@@ -439,12 +439,12 @@ func decodeStoreEvent(row store.ReviewEvent) ReviewEvent {
 func (s *Store) RegisterProject(project Project) {
 	id, _, err := s.db.UpsertProject(project.RepoPath, store.ProjectPinned)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: register project %s: %v\n", project.RepoPath, err)
+		Log.Error("register project", "path", project.RepoPath, "err", err)
 		return
 	}
 	if branch := gitdiff.Branch(context.Background(), project.RepoPath); branch != "" {
 		if _, err := s.db.UpsertBranch(id, branch); err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: register branch %s of %s: %v\n", branch, project.RepoPath, err)
+			Log.Error("register branch", "branch", branch, "path", project.RepoPath, "err", err)
 		}
 	}
 }
@@ -460,7 +460,7 @@ func (s *Store) ListProjects() []Project {
 		ORDER BY created_at, rowid
 	`)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: list projects: %v\n", err)
+		Log.Error("list projects", "err", err)
 		return nil
 	}
 	defer rows.Close()
@@ -470,7 +470,7 @@ func (s *Store) ListProjects() []Project {
 		var row store.Project
 		var created, ping int64
 		if err := rows.Scan(&row.ID, &row.Path, &row.State, &created, &ping); err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: list projects: scan: %v\n", err)
+			Log.Error("list projects: scan", "err", err)
 			return nil
 		}
 		row.CreatedAt = time.Unix(created, 0).UTC()
@@ -478,7 +478,7 @@ func (s *Store) ListProjects() []Project {
 		list = append(list, storeProject(row))
 	}
 	if err := rows.Err(); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: list projects: %v\n", err)
+		Log.Error("list projects", "err", err)
 		return nil
 	}
 	return list
@@ -490,7 +490,7 @@ func (s *Store) ListProjects() []Project {
 func (s *Store) RemoveProject(projectID string) bool {
 	res, err := s.db.Exec(`DELETE FROM projects WHERE id = ?`, projectID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: remove project %s: %v\n", projectID, err)
+		Log.Error("remove project", "project", projectID, "err", err)
 		return false
 	}
 	removed, err := res.RowsAffected()
@@ -511,7 +511,7 @@ func (s *Store) AddExplanation(projectID string, sessionID string, explanation E
 		CreatedAt: explanation.CreatedAt,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: store explanation %s: %v\n", explanation.ID, err)
+		Log.Error("store explanation", "id", explanation.ID, "err", err)
 	}
 }
 
@@ -570,7 +570,7 @@ func (s *Store) ResolveFeedback(projectID, sessionID, feedbackID string) bool {
 		return false
 	}
 	if err := s.db.ResolveComment(feedbackID, time.Time{}); err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: resolve comment %s: %v\n", feedbackID, err)
+		Log.Error("resolve comment", "feedback", feedbackID, "err", err)
 		return false
 	}
 	return true
@@ -798,6 +798,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.health)
+	s.mux.HandleFunc("GET /api/status", s.status)
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
 	s.mux.HandleFunc("POST /api/projects", s.registerProject)
 	s.mux.HandleFunc("DELETE /api/projects/{projectID}", s.removeProject)
@@ -835,6 +836,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects/{projectID}/reviews", s.projectListReviews)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline", s.projectPipeline)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/retry", s.projectPipelineRetry)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/stream", s.projectPipelineStream)
 
 	// The offline demo stack ships in the binary so the UI can preview
 	// without a built bundle; the SPA is served from the embedded dist build.
@@ -947,7 +949,7 @@ func (s *Server) registerProjectRow(ctx context.Context, repoPath string, projec
 	}
 	if branch := gitdiff.Branch(ctx, repoPath); branch != "" {
 		if _, err := s.store.db.UpsertBranch(id, branch); err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: register branch of %s: %v\n", repoPath, err)
+			Log.Error("register branch", "path", repoPath, "err", err)
 		}
 	}
 	return s.store.db.GetProject(id)
@@ -1063,7 +1065,7 @@ func (s *Server) pruneStale(now time.Time) []string {
 		}
 		if row.LastPing.Before(cutoff) {
 			if err := s.store.db.SetProjectState(row.ID, store.ProjectStale); err != nil {
-				fmt.Fprintf(os.Stderr, "letsreview: mark project %s stale: %v\n", row.ID, err)
+				Log.Error("mark project stale", "project", row.ID, "err", err)
 				continue
 			}
 			removed = append(removed, row.ID)
@@ -1537,7 +1539,7 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 	// store already holds it, so sink failures must not fail the submit.
 	for _, sink := range s.reviewSinks {
 		if err := sink.PublishReview(r.Context(), projectID, review); err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: review sink: %v\n", err)
+			Log.Error("review sink", "err", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "submitted", "sessionId": sessionRow.ID, "commentCount": len(submitted)})
@@ -1637,7 +1639,7 @@ func (s *Server) addExplanationFor(w http.ResponseWriter, r *http.Request, proje
 	for _, reqRow := range mustListRequests(s.store.db, sessionID) {
 		if reqRow.FilePath == req.FilePath && reqRow.StartLine == req.StartLine && reqRow.EndLine == req.EndLine && !reqRow.Resolved {
 			if err := s.store.db.ResolveExplanationRequest(reqRow.ID); err != nil {
-				fmt.Fprintf(os.Stderr, "letsreview: resolve explanation request %s: %v\n", reqRow.ID, err)
+				Log.Error("resolve explanation request", "id", reqRow.ID, "err", err)
 			}
 		}
 	}
@@ -1694,7 +1696,7 @@ func eventsAfterFromQuery(r *http.Request) int64 {
 func mustListRequests(db *store.DB, sessionID string) []store.ExplanationRequest {
 	rows, err := db.ListExplanationRequests(sessionID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: list explanation requests: %v\n", err)
+		Log.Error("list explanation requests", "err", err)
 		return nil
 	}
 	return rows
@@ -1837,7 +1839,7 @@ func (s *Server) upsertBranchRow(ctx context.Context, projectID, repoPath string
 	}
 	branch, err := s.store.db.UpsertBranch(projectID, name)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: upsert branch %s of %s: %v\n", name, repoPath, err)
+		Log.Error("upsert branch", "branch", name, "path", repoPath, "err", err)
 		return store.Branch{}
 	}
 	return branch

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -92,6 +91,11 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+// Unwrap exposes the underlying writer so http.ResponseController can reach
+// per-connection controls (SetWriteDeadline keeps SSE streams alive past
+// the server's WriteTimeout).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // orphanRunMessage is the error message recorded on pipeline runs found
 // still marked 'running' when a server boots: their owning process is gone
 // (crash or kill -9) and they will never finish. The UI renders the row as
@@ -114,11 +118,11 @@ func recoverOrphanRuns(db *store.DB) {
 		WHERE state = 'running'
 	`, orphanRunMessage, time.Now().UTC().Unix())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: recover orphan pipeline runs: %v\n", err)
+		Log.Error("recover orphan pipeline runs", "err", err)
 		return
 	}
 	if n, err := res.RowsAffected(); err == nil && n > 0 {
-		fmt.Fprintf(os.Stderr, "letsreview: marked %d interrupted pipeline run(s) as errored\n", n)
+		Log.Info("marked interrupted pipeline runs as errored", "count", n)
 	}
 }
 
@@ -150,7 +154,7 @@ func (s *Server) waitPipelines(timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		fmt.Fprintf(os.Stderr, "letsreview: shutdown proceeding with pipeline goroutines still finishing\n")
+		Log.Warn("shutdown proceeding with pipeline goroutines still finishing")
 	}
 }
 

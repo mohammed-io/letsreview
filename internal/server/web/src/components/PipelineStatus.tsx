@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatDuration, retryPipeline, usePipeline } from "../lib/pipeline";
+import { formatDuration, retryPipeline, usePipeline, usePipelineStreamLive } from "../lib/pipeline";
 import type { PipelinePass } from "../types";
 import { Chip, Dot } from "../ui/kit";
 import { IconCheckCircle, IconRefresh, IconSpinner, IconX } from "../ui/icons";
@@ -172,6 +172,10 @@ export function PreviousRunNotice({ passName, what }: { passName: PipelinePass["
 
 /** Sidebar card: overall pipeline state with per-pass timings. */export function PipelineCard() {
   const entry = usePipeline();
+  // Hooks before any early return: the card mounts/unmounts whole, but a
+  // loading→ready flip must not reorder hook calls.
+  const liveProject = entry.status === "ready" ? entry.projectID : null;
+  const live = usePipelineStreamLive(liveProject);
   if (entry.status !== "ready") return null;
   const { snapshot, projectID } = entry;
   if (snapshot.overall === "idle") return null;
@@ -181,6 +185,14 @@ export function PreviousRunNotice({ passName, what }: { passName: PipelinePass["
       <div className="flex items-center gap-1.5">
         <Dot color={STATUS_DOT[snapshot.overall] ?? STATUS_DOT.pending} />
         <span className="text-[13px] text-txt-hi">Generation</span>
+        {live ? (
+          <span
+            className="rounded border border-acc-blue/40 px-1 py-px font-mono text-[9px] uppercase tracking-wide text-acc-blue"
+            title="Updates arrive over the live pipeline stream; the 2s poll is paused"
+          >
+            live
+          </span>
+        ) : null}
         <span className="ml-auto text-2xs capitalize text-txt-faint">{snapshot.overall}</span>
       </div>
       {regenerating ? (

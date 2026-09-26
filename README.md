@@ -109,6 +109,8 @@ Merged-and-deleted branches leave stale rows in the review database. `letsreview
 
 Old pipeline runs are pruned under a retention policy — the newest 20 per project plus anything newer than 30 days survive; the server applies it on boot and after every run, and `letsreview prune` applies it on demand (dry run by default, `--live` to delete, `--vacuum` to reclaim disk space). Comment history always survives a prune.
 
+Two operators' helpers round out the CLI: `letsreview doctor` checks the local setup (config files, review database and its lock, pass harnesses on PATH, running server, git) one PASS/FAIL line at a time with a fix hint per failure, and `letsreview status` prints a read-only summary of the running server — per project the registered path, branches, latest pipeline run and unresolved comment count (`--json` for the raw payload). Diagnostics are structured JSON logs on stderr, tiered by `--log-level debug|info|warn|error` or `LETSREVIEW_LOG` (flag wins).
+
 ### Multiple repos in one server
 
 The first `letsreview` process starts the server. If you run another one with the same address, it registers its repo with the existing server instead of starting a second one. All repos share one UI, each under its own `#/project/<id>/…` URL — there is no default project. The bare server URL lists every active project, where you can open or close them; closed projects are deleted from the SQLite review store (their sessions and comments go with them).

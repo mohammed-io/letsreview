@@ -123,7 +123,7 @@ func PrunePipelineRuns(db *store.DB, opts PruneOptions) ([]PruneResult, error) {
 	for _, p := range projects {
 		result, err := PruneProjectRuns(db, p.id, opts)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "letsreview: prune runs of %s: %v\n", p.path, err)
+			Log.Error("prune runs", "project", p.path, "err", err)
 			if firstErr == nil {
 				firstErr = fmt.Errorf("prune runs of %s: %w", p.path, err)
 			}
@@ -190,11 +190,11 @@ func (s *Server) pruneRunsForProject(projectID string) {
 		Now:    time.Now(),
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: prune runs of %s: %v\n", projectID, err)
+		Log.Error("prune runs", "project", projectID, "err", err)
 		return
 	}
 	if result.Pruned > 0 {
-		fmt.Fprintf(os.Stderr, "letsreview: retention %s\n", result)
+		Log.Info("retention", "result", result.String())
 	}
 }
 
@@ -211,11 +211,11 @@ func pruneRunsAtBoot(db *store.DB) {
 		Now:    time.Now(),
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "letsreview: run retention prune: %v\n", err)
+		Log.Error("run retention prune", "err", err)
 	}
 	for _, result := range results {
 		if result.Pruned > 0 {
-			fmt.Fprintf(os.Stderr, "letsreview: %s\n", result)
+			Log.Info(result.String())
 		}
 	}
 	if debugPipeline {
