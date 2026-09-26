@@ -52,7 +52,9 @@ type migration struct {
 
 // goMigrations registers the Go-only migration steps by version. Each runs
 // inside its own transaction together with its migrations row, exactly like
-// a SQL script. Versions must stay above every SQL script's version.
+// a SQL script. They may interleave with SQL scripts by version — apply
+// order is the sorted version sequence, and the applied check skips
+// whatever a database already has.
 var goMigrations = map[int64]func(*sql.Tx) error{
 	2: ensureSchemaColumns,
 }
@@ -96,19 +98,14 @@ func (d *DB) migrate() error {
 }
 
 // goMigrationScripts folds the registered Go migrations into the pending
-// set: every goMigrations version above the newest SQL script ships as its
-// own migration entry (name "<version>_go"), unless already applied.
+// set: every registered version not yet applied ships as its own migration
+// entry (name "<version>_go"), sorted into version order alongside the SQL
+// scripts.
 func goMigrationScripts(scripts []migration, applied map[int64]string) []migration {
-	var newestSQL int64
-	for _, m := range scripts {
-		if m.version > newestSQL {
-			newestSQL = m.version
-		}
-	}
 	var out []migration
 	for version, fn := range goMigrations {
-		if version <= newestSQL || fn == nil {
-			continue // interleaved with SQL scripts is unsupported by design
+		if fn == nil {
+			continue
 		}
 		if _, ok := applied[version]; ok {
 			continue

@@ -117,6 +117,12 @@ type Options struct {
 	// latest state. The server uses it to refresh its stack cache as soon
 	// as one pass lands; it must not block.
 	OnPass func(PassState)
+	// OnPassLog observes the raw agent stdout of every harness invocation
+	// within a pass — primary runs, retries (attempt N), and corroborating
+	// second opinions alike. Chunks arrive per invocation and are meant to
+	// be appended by the caller (CI-style pass logs). The prompt is not
+	// included; output and harness errors are.
+	OnPassLog func(pass PassName, chunk string)
 	// Exec overrides the subprocess adapter per pass. Tests use it to
 	// inject fake runners; when nil the RunnerConfig subprocess runs.
 	Exec map[PassName]AgentRunner
@@ -1297,12 +1303,54 @@ func (p *Pipeline) doMerge() error {
 // execFor resolves the runner for a pass: the injected test fake wins,
 // otherwise the configured subprocess adapter runs.
 func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
+	var inner AgentRunner
 	if p.opts.Exec != nil {
 		if fake, ok := p.opts.Exec[name]; ok && fake != nil {
-			return fake
+			inner = fake
 		}
 	}
-	return cfg
+	if inner == nil {
+		inner = cfg
+	}
+	if p.opts.OnPassLog == nil {
+		return inner
+	}
+	return loggedRunner{name: name, inner: inner, p: p}
+}
+
+// loggedRunner records every harness invocation's stdout (and failure)
+// through Options.OnPassLog — the capture point for CI-style pass logs.
+// It wraps the resolved runner, whatever tier produced it, so attempts and
+// second opinions land in the same pass log.
+type loggedRunner struct {
+	name  PassName
+	inner AgentRunner
+	p     *Pipeline
+}
+
+func (l loggedRunner) Run(ctx context.Context, prompt string) (string, error) {
+	out, err := l.inner.Run(ctx, prompt)
+	if hook := l.p.opts.OnPassLog; hook != nil {
+		hook(l.name, formatPassLog(l.inner, out, err))
+	}
+	return out, err
+}
+
+// formatPassLog renders one invocation as an appendable chunk: a header
+// naming the harness (fakes identify themselves), the raw stdout, and the
+// runner error when the invocation failed.
+func formatPassLog(inner AgentRunner, out string, err error) string {
+	var b strings.Builder
+	if rc, ok := inner.(RunnerConfig); ok {
+		fmt.Fprintf(&b, "[harness %s · model %s]\n", rc.Bin, rc.Model)
+	} else {
+		b.WriteString("[fake runner]\n")
+	}
+	b.WriteString(out)
+	if err != nil {
+		fmt.Fprintf(&b, "\n[harness error] %v\n", err)
+	}
+	return b.String()
 }
 
 // stagedRun is the private per-run workspace handed to agent subprocesses:

@@ -604,3 +604,48 @@ func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
 		t.Fatalf("current states must be untouched: %+v", withDescribe)
 	}
 }
+
+// The pass-log endpoint serves the captured agent stdout of the newest
+// run: 404 before any run exists, 400 for an unknown pass, and the stored
+// log once one was captured (QALAMIO-52).
+func TestPipelineLogEndpoint(t *testing.T) {
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
+	pid := onlyProjectID(t, app)
+
+	get := func(query string) (*httptest.ResponseRecorder, string) {
+		req := httptest.NewRequest(http.MethodGet, scopedPath(pid, "/change-stack/pipeline/log"+query), nil)
+		rec := httptest.NewRecorder()
+		app.Handler().ServeHTTP(rec, req)
+		return rec, rec.Body.String()
+	}
+
+	if rec, _ := get("?pass=layers"); rec.Code != http.StatusNotFound {
+		t.Fatalf("log with no run = %d, want 404", rec.Code)
+	}
+	if rec, body := get("?pass=nope"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown pass = %d, want 400 (%s)", rec.Code, body)
+	}
+
+	branch, err := app.store.db.UpsertBranch(pid, "main")
+	if err != nil {
+		t.Fatalf("seed branch: %v", err)
+	}
+	rowID, err := app.store.db.CreatePipelineRun(store.PipelineRun{
+		RunID: "logrun1", ProjectID: pid, BranchID: branch.ID, State: store.RunRunning,
+	})
+	if err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	if err := app.store.db.AppendPassLog(rowID, "layers", "[fake runner]\nraw model output\n"); err != nil {
+		t.Fatalf("append log: %v", err)
+	}
+
+	rec, body := get("?pass=layers")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("log after capture = %d, want 200 (%s)", rec.Code, body)
+	}
+	if !strings.Contains(body, "raw model output") || !strings.Contains(body, `"pass":"layers"`) {
+		t.Fatalf("log payload missing fields, got %s", body)
+	}
+}

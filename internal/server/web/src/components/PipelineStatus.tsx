@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { formatDuration, retryPipeline, usePipeline, usePipelineStreamLive } from "../lib/pipeline";
-import type { PipelinePass } from "../types";
+import { formatDuration, passElapsed, retryPipeline, usePipeline, usePipelineStreamLive } from "../lib/pipeline";
+import { navigate } from "../router";
+import { routeToHash, type PipelinePass } from "../types";
 import { Chip, Dot } from "../ui/kit";
 import { IconCheckCircle, IconRefresh, IconSpinner, IconX } from "../ui/icons";
 
@@ -11,14 +12,6 @@ const STATUS_DOT: Record<string, string> = {
   done: "#3fb970",
   failed: "#f16a5f",
 };
-
-function elapsed(pass: PipelinePass): number {
-  if (pass.durationMs > 0) return pass.durationMs;
-  if (pass.status === "running" && pass.startedAt) {
-    return Date.now() - new Date(pass.startedAt).getTime();
-  }
-  return 0;
-}
 
 function RetryButton({
   projectID,
@@ -120,7 +113,7 @@ export function PipelineBanner({ passName, what }: { passName: PipelinePass["nam
           <span className="font-medium text-txt-hi">{pass.title} is being generated…</span>{" "}
           {what} will appear here when it lands.
           <span className="mt-0.5 block font-mono text-[10px] text-txt-faint">
-            {pass.harness} · {pass.model} · {formatDuration(elapsed(pass))}
+            {pass.harness} · {pass.model} · {formatDuration(passElapsed(pass))}
             {pass.attempt > 1 ? ` · attempt ${pass.attempt}` : ""}
           </span>
         </p>
@@ -187,13 +180,15 @@ export function PreviousRunNotice({ passName, what }: { passName: PipelinePass["
         data from the previous run until the new {what} land.
       </span>
       <span className="ml-auto font-mono text-2xs text-txt-faint">
-        {pass.harness} · {formatDuration(elapsed(pass))}
+        {pass.harness} · {formatDuration(passElapsed(pass))}
       </span>
     </div>
   );
 }
 
-/** Sidebar card: overall pipeline state with per-pass timings. */export function PipelineCard() {
+/** Sidebar card: overall pipeline state with per-pass timings. Pass titles
+ * link to the pipeline page (agent output per pass). */
+export function PipelineCard() {
   const entry = usePipeline();
   // Hooks before any early return: the card mounts/unmounts whole, but a
   // loading→ready flip must not reorder hook calls.
@@ -235,12 +230,17 @@ export function PreviousRunNotice({ passName, what }: { passName: PipelinePass["
             ) : (
               <Dot color={STATUS_DOT[p.status] ?? STATUS_DOT.pending} />
             )}
-            <span className="truncate text-txt-mid" title={`${p.harness} · ${p.model}`}>
+            <button
+              type="button"
+              className="min-w-0 flex-1 truncate text-left text-txt-mid transition-colors hover:text-txt-hi focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              title={`Open ${p.title} output`}
+              onClick={() => navigate(routeToHash({ name: "pipeline", pass: p.name, projectID }))}
+            >
               {p.title}
-            </span>
-            <span className="ml-auto shrink-0 font-mono text-txt-faint">
+            </button>
+            <span className="shrink-0 font-mono text-txt-faint">
               {p.status === "done" || p.status === "failed" || p.status === "running"
-                ? formatDuration(elapsed(p))
+                ? formatDuration(passElapsed(p))
                 : "—"}
             </span>
             {p.status === "failed" ? (

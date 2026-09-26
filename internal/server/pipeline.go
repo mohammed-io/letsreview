@@ -149,6 +149,16 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	opts.OnPass = func(ps layergen.PassState) {
 		s.onPipelinePass(projectID, rowID, pipe, ps, prevOnPass)
 	}
+	if rowID != 0 {
+		// CI-style pass logs (QALAMIO-52): every harness invocation's
+		// stdout appends to the run row. Persistence failures never break
+		// the running pass.
+		opts.OnPassLog = func(pass layergen.PassName, chunk string) {
+			if err := s.store.db.AppendPassLog(rowID, string(pass), chunk); err != nil {
+				Log.Error("append pass log", "run", rowID, "pass", string(pass), "err", err)
+			}
+		}
+	}
 	pipe = layergen.NewPipeline(opts)
 	s.pipelineMu.Lock()
 	s.pipelines[projectID] = pipe
@@ -774,6 +784,53 @@ func (s *Server) runPipelineRetry(projectID string, pipe *layergen.Pipeline, ret
 
 func (s *Server) projectPipeline(w http.ResponseWriter, r *http.Request) {
 	s.pipelineFor(w, r, r.PathValue("projectID"))
+}
+
+// projectPipelineLog serves GET /api/projects/{projectID}/change-stack/
+// pipeline/log?pass=<name> — the captured agent stdout of one pass of the
+// project's newest run (CI-style logs, QALAMIO-52). The log carries every
+// invocation within the pass: primary run, retry attempts, and corroborat-
+// ing second opinions, each under its own header line. Pass is required;
+// a pass that has not logged anything yet answers 404 so the UI can say
+// "waiting for output".
+func (s *Server) projectPipelineLog(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if _, ok := s.project(projectID); !ok {
+		writeError(w, http.StatusNotFound, errors.New("project not found"))
+		return
+	}
+	pass := r.URL.Query().Get("pass")
+	switch pass {
+	case "layers", "describe", "security", "review":
+	default:
+		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, or review"))
+		return
+	}
+	runs, err := s.store.db.ListRuns(projectID, 1)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(runs) == 0 {
+		writeError(w, http.StatusNotFound, errors.New("no pipeline run for project"))
+		return
+	}
+	run := runs[0]
+	logRec, err := s.store.db.GetPassLog(run.ID, pass)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"pass": pass, "runId": run.RunID, "state": run.State, "log": "", "truncated": false,
+		})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pass": pass, "runId": run.RunID, "state": run.State,
+		"log": logRec.Log, "truncated": logRec.Truncated, "updatedAt": logRec.UpdatedAt,
+	})
 }
 
 func (s *Server) projectPipelineRetry(w http.ResponseWriter, r *http.Request) {

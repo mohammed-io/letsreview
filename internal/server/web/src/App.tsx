@@ -10,6 +10,7 @@ import Sidebar from "./components/Sidebar";
 import SearchModal from "./components/SearchModal";
 import KeyboardHint from "./components/KeyboardHint";
 import OverviewPage from "./pages/OverviewPage";
+import PipelinePage from "./pages/PipelinePage";
 import LayerPage from "./pages/LayerPage";
 import { BlastRadiusPage } from "./pages/BlastRadiusPage";
 import FilesPage from "./pages/FilesPage";
@@ -51,6 +52,9 @@ export default function App() {
       break;
     case "blast":
       content = <BlastRadiusPage />;
+      break;
+    case "pipeline":
+      content = <PipelinePage projectID={route.projectID} pass={route.pass} />;
       break;
     case "layer":
       content = <LayerPage layerId={route.layerId} />;

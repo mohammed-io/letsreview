@@ -3,6 +3,45 @@ import { keys, queryClient, useProjectID } from "./query";
 import { useQuery } from "@tanstack/react-query";
 import type { PipelinePass, PipelineSnapshot } from "../types";
 
+/** One pass's captured agent stdout (CI-style log, QALAMIO-52). */
+export interface PipelinePassLog {
+  pass: string;
+  runId: string;
+  state: string;
+  log: string;
+  truncated: boolean;
+  updatedAt?: number;
+}
+
+async function fetchPassLog(
+  projectID: string,
+  pass: string,
+): Promise<PipelinePassLog> {
+  const res = await fetch(
+    `/api/projects/${projectID}/change-stack/pipeline/log?pass=${encodeURIComponent(pass)}`,
+  );
+  if (!res.ok) throw new Error(`pass log: ${res.status}`);
+  return (await res.json()) as PipelinePassLog;
+}
+
+/**
+ * Captured agent stdout for one pass of the current run. While the pass is
+ * running the query tails the endpoint every 2s; when idle it fetches once
+ * per open.
+ */
+export function usePassLog(
+  projectID: string,
+  pass: string,
+  running: boolean,
+): PipelinePassLog | undefined {
+  const query = useQuery({
+    queryKey: keys.passLog(projectID, pass),
+    queryFn: () => fetchPassLog(projectID, pass),
+    refetchInterval: running ? 2_000 : false,
+  });
+  return query.data;
+}
+
 /**
  * Live pipeline snapshot for the current project.
  *
@@ -228,4 +267,13 @@ export function formatDuration(ms: number): string {
   const m = Math.floor(s / 60);
   const rest = s % 60;
   return rest === 0 ? `${m}m0s` : `${m}m${rest}s`;
+}
+
+/** Elapsed wall time of a pass: settled duration, or live age while running. */
+export function passElapsed(pass: PipelinePass): number {
+  if (pass.durationMs > 0) return pass.durationMs;
+  if (pass.status === "running" && pass.startedAt) {
+    return Date.now() - new Date(pass.startedAt).getTime();
+  }
+  return 0;
 }

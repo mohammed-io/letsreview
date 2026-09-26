@@ -43,6 +43,8 @@ export const keys = {
   projects: ["projects"] as const,
   progress: (project: string) => ["progress", project] as const,
   pipeline: (project: string) => ["pipeline", project] as const,
+  passLog: (project: string, pass: string) =>
+    ["pass-log", project, pass] as const,
   sessions: (project: string) => ["sessions", project] as const,
   feedback: (project: string, session: string) =>
     ["feedback", project, session] as const,

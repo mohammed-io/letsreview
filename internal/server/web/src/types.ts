@@ -285,6 +285,7 @@ export type Route =
   | { name: "projects"; projectID?: string }
   | { name: "overview"; projectID?: string }
   | { name: "blast"; projectID?: string }
+  | { name: "pipeline"; pass?: string; projectID?: string }
   | { name: "layer"; layerId: number; view?: "files" | "diagrams"; fileIndex?: number; projectID?: string }
   | { name: "files"; file?: string; projectID?: string }
   | { name: "comments"; projectID?: string }
@@ -307,6 +308,8 @@ export function routeToHash(r: Route): string {
       return `${base}${sep}overview`;
     case "blast":
       return `${base}${sep}blast-radius`;
+    case "pipeline":
+      return `${base}${sep}pipeline${r.pass ? `/${r.pass}` : ""}`;
     case "layer": {
       const params: string[] = [];
       if (r.view) params.push(`view=${r.view}`);
@@ -336,6 +339,11 @@ export function parseHash(hash: string): Route {
 
   if (rest === "" || rest.includes("overview")) return { name: "overview", projectID };
   if (rest.includes("blast-radius")) return { name: "blast", projectID };
+  if (rest === "pipeline" || rest.startsWith("pipeline/")) {
+    const seg = rest.split("/")[1] ?? "";
+    const pass = ["layers", "describe", "security", "review"].includes(seg) ? seg : undefined;
+    return { name: "pipeline", pass, projectID };
+  }
   if (rest === "comments") return { name: "comments", projectID };
   if (rest === "history") return { name: "history", projectID };
   if (rest === "files" || rest.startsWith("files?")) {

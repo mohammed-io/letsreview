@@ -23,6 +23,7 @@ import {
   IconGear,
   IconHome,
   IconLayers,
+  IconList,
   IconPanel,
   IconPulse,
   IconSearch,
@@ -324,6 +325,13 @@ export default function Sidebar() {
             }`}
           />
           <span>Security blast radius</span>
+        </button>
+        <button
+          onClick={() => go(routeToHash({ name: "pipeline", projectID: route.projectID }))}
+          className={navRowCls(route.name === "pipeline")}
+        >
+          <IconList size={15} className="shrink-0" />
+          <span>Pipeline</span>
         </button>
       </nav>
 

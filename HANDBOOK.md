@@ -830,9 +830,23 @@ API (default and project-scoped forms):
 
 ```txt
 GET  /api/projects/{projectID}/change-stack/pipeline
+GET  /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>
 GET  /api/projects/{projectID}/change-stack/pipeline/stream   (Server-Sent Events)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 ```
+
+### Pass logs (CI-style)
+
+Every harness invocation's stdout — primary run, retry attempts, and
+corroborating second opinions — is captured per pass and stored in the
+database (`pipeline_pass_logs`, keyed by run + pass, tail-capped at 1 MiB,
+deleted with the run by retention). `GET .../pipeline/log?pass=<layers|describe|security|review>`
+returns `{pass, runId, state, log, truncated}` for the newest run; a pass
+that has not logged yet returns an empty `log` with 200. The UI surfaces
+this on the **Pipeline page** (sidebar → Pipeline): pass list on the left,
+the selected pass's agent output on the right, tail-following while the
+pass runs. Pass titles in the sidebar generation card link to the same
+page.
 
 ### Pipeline status stream (SSE)
 
@@ -1592,6 +1606,7 @@ GET /api/projects/{projectID}/change-stack/blast
 GET /api/projects/{projectID}/change-stack/files          (every file WITH its full diff, bulk-loaded once by the files view)
 GET /api/projects/{projectID}/change-stack/files/{path}  (one file with its full diff; fallback only)
 GET /api/projects/{projectID}/change-stack/pipeline
+GET /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>  (captured agent stdout per pass)
 GET /api/projects/{projectID}/change-stack/pipeline/stream   (SSE: pipeline status until terminal)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 POST /api/projects/{projectID}/apply-suggestion    (write a suggested change into the working tree)
