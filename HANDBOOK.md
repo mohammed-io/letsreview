@@ -481,9 +481,11 @@ Checks, in order:
   running server fails with the holder's pid and the join hint), the
   pre-migration backups on disk, and the file size.
 - **harness `agy`/`codex`/…** — one line per distinct effective harness:
-  `exec.LookPath` plus, when the binary answers `--version` within 2
-  seconds, its version string. A harness that hangs is still reported
-  found; a missing one fails with an install/config hint.
+  `exec.LookPath` plus, when the binary answers `--version` within the 5s
+  probe budget, its version string. Found on PATH is what the check
+  requires: a harness that hangs or errors on `--version` still passes,
+  with the version reported as `unknown (no response within 5s)`; a
+  missing one fails with an install/config hint.
 - **server** — `GET http://<addr>/api/health` with a 2s timeout; reports
   running (and the version when the response carries one) or fails with
   the start hint.

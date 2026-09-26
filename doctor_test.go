@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mohammed-io/letsreview/internal/server"
 	"github.com/mohammed-io/letsreview/internal/store"
@@ -194,6 +195,34 @@ func TestDoctorLockedDatabaseNamesHolderPID(t *testing.T) {
 	}
 	if runs != 1 {
 		t.Fatalf("doctor must not touch a locked database: %d runs, want 1", runs)
+	}
+}
+
+// A harness found on PATH always passes the check: when it does not answer
+// --version within the probe budget, the version is reported as unknown
+// instead of failing the check. The budget is a package variable, so the
+// case is deterministic (the fake bin sleeps far past it) and fast.
+func TestDoctorHarnessTimeoutStillPasses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	prev := harnessProbeBudget
+	harnessProbeBudget = 300 * time.Millisecond
+	t.Cleanup(func() { harnessProbeBudget = prev })
+	writeConfig(t, filepath.Join(home, ".letsreview", "config.toml"), "[harness]\nname = \"slowbin\"\n")
+	t.Setenv("PATH", fakeBinDir(t, map[string]string{
+		// /bin/sleep by absolute path: the fake PATH holds only this dir.
+		"slowbin": "#!/bin/sh\n/bin/sleep 2\necho \"slowbin 1.0\"\n",
+	}))
+
+	out, err := runDoctorCLI(t, "doctor", "--db", filepath.Join(t.TempDir(), "harness.db"), "-a", deadAddr(t))
+	if err == nil {
+		t.Fatalf("server check must still fail (dead addr), got success:\n%s", out)
+	}
+	if !strings.Contains(out, "harness slowbin PASS") {
+		t.Fatalf("a found harness must PASS even when --version times out, got:\n%s", out)
+	}
+	if !strings.Contains(out, "version unknown — no response within 300ms") {
+		t.Fatalf("timed-out version probe must be reported as unknown, got:\n%s", out)
 	}
 }
 

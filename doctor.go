@@ -299,9 +299,15 @@ func lockHolderPID(dbPath string) (int, bool) {
 	return pid, true
 }
 
+// harnessProbeBudget bounds each `<bin> --version` probe. A variable so
+// tests can shrink it instead of sleeping past five seconds.
+var harnessProbeBudget = 5 * time.Second
+
 // doctorCheckHarnesses checks every effective pass harness against PATH.
-// A `<bin> --version` probe with a 2s budget decorates found harnesses; a
-// harness that hangs or errors on --version is still reported found.
+// Found on PATH = PASS — the check's contract is binary presence, never
+// version capture. A `<bin> --version` probe decorates found harnesses;
+// one that hangs or errors within the probe budget is still reported
+// PASS, with the version shown as unknown.
 func doctorCheckHarnesses(rep *doctorReport, passes []doctorPass) {
 	seen := map[string]bool{}
 	for _, p := range passes {
@@ -321,16 +327,18 @@ func doctorCheckHarnesses(rep *doctorReport, passes []doctorPass) {
 		detail := path
 		if v := harnessVersion(p.bin); v != "" {
 			detail = fmt.Sprintf("%s (%s)", path, v)
+		} else {
+			detail = fmt.Sprintf("%s (version unknown — no response within %s)", path, harnessProbeBudget)
 		}
 		rep.add(doctorCheck{name: fmt.Sprintf("harness %s", p.bin), ok: true, detail: detail})
 	}
 }
 
-// harnessVersion probes `<bin> --version` with a 2s budget and returns the
-// first output line. Timeouts and failures return "" — doctor never blocks
-// on a hung CLI and reports the harness as found without a version.
+// harnessVersion probes `<bin> --version` within harnessProbeBudget and
+// returns the first output line. Timeouts and failures return "" — doctor
+// never blocks on a hung CLI and the harness stays a PASS.
 func harnessVersion(bin string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), harnessProbeBudget)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "--version").Output()
 	if err != nil || ctx.Err() != nil {
