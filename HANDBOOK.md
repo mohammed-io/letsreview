@@ -794,7 +794,11 @@ the Comment button opens a composer pre-anchored to it. The layer and files
 views also mount a right-hand Summaries rail with Summaries / Comments tabs:
 per-file summary groups with the same seen toggles, severity filter, and
 progress counter (shared with the inline lists), plus a comments list that
-jumps to the file each comment anchors to. The overview "What
+jumps to the file each comment anchors to. The rail scroll-syncs with the
+diff: scrolling the file cards pins the matching per-file section in the
+rail, and clicking a section header smooth-scrolls the diff to that file's
+card (no route change — line-level jumps via the arrow/Comment stay as
+they are). The overview "What
 changed" prefers the pass's two-sentence domain-language summary (closed
 with the file/layer scope) over the mechanical layer-title enumeration,
 and "Why it matters" names review findings plus security concerns.
@@ -866,6 +870,11 @@ Event frames carry a monotonic `id`:
   hook at completion (`pass` is the pass's full state, `overall` the new
   overall state). Pass *start* is visible in the snapshot; pass events
   fire when a pass lands (`done`/`failed`).
+- `event: log` — a pass's captured log grew: `{"pass": "<pass>", "log":
+  "<full log so far>"}`. Full frames, not deltas — a client that joined
+  mid-pass cannot lose a chunk. The pass-log endpoint stays the source of
+  truth (`truncated` and run metadata); 2-second polling continues only
+  while the stream is closed.
 - `event: done` — terminal, then the server closes the stream:
   `{"status": "successful"|"errored"|"ready", "snapshot": {...}}`. A
   `ready` done marks an empty-diff skip (no pass ran). Per-pass timings

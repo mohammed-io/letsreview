@@ -67,8 +67,11 @@ export default function LayerPage({ layerId }: { layerId: number }) {
   // scroll sync.
   const [activeFileIndex, setActiveFileIndex] = useState<number | null>(null);
 
+  const entry = useLayer(layerId);
+  const layer = entry.status === "ready" ? entry.layer : undefined;
+
   useEffect(() => {
-    if (ui.layerView === "diagrams") return;
+    if (ui.layerView === "diagrams" || entry.status !== "ready") return;
     const el = scrollRef.current;
     if (!el) return;
     const onScroll = () => {
@@ -87,10 +90,7 @@ export default function LayerPage({ layerId }: { layerId: number }) {
     el.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
     return () => el.removeEventListener("scroll", onScroll);
-  }, [ui.layerView]);
-
-  const entry = useLayer(layerId);
-  const layer = entry.status === "ready" ? entry.layer : undefined;
+  }, [ui.layerView, entry.status]);
   if (entry.status !== "ready" || !layer) {
     return (
       <div className="flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-[#0d0d0f]">
