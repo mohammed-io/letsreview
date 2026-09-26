@@ -577,7 +577,7 @@ path = "~/.letsreview/letsreview.db"  # ~ expands; ":memory:" = ephemeral
 name      = "agy"                    # agy | codex | opencode — claude is not supported
 model     = "gemini-3.8-flash-low"   # model id the harness CLI accepts
 reasoning = ""                       # low | medium | high — empty = harness default
-timeout   = "30m"                    # Go duration
+timeout   = "30m"
 
 # Per-pass overrides. Only name / model may be set here; anything left
 # commented inherits from [harness] above. Uncomment to diverge one pass.
