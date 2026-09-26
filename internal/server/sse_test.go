@@ -266,6 +266,18 @@ func TestPipelineStreamSnapshotPassDoneOrdering(t *testing.T) {
 				t.Fatal("stream stayed open after done")
 			}
 			return
+		case "log":
+			// Pass-log frames (QALAMIO-57) interleave with pass events:
+			// full-log payloads for one pass of this run.
+			var ev sseLogPayload
+			if err := json.Unmarshal([]byte(f.data), &ev); err != nil {
+				t.Fatalf("decode log event: %v", err)
+			}
+			switch ev.Pass {
+			case "layers", "describe", "security", "review":
+			default:
+				t.Fatalf("log event with unknown pass %q", ev.Pass)
+			}
 		case "snapshot":
 			t.Fatal("unexpected second snapshot mid-run")
 		default:
