@@ -280,6 +280,39 @@ func TestPickBinModelPrecedence(t *testing.T) {
 	}
 }
 
+// TestHarnessErrorCarriesStdoutTail: opencode reports provider errors
+// (quota, no-route) as JSON on stdout with a silent stderr. The harness
+// error must surface that tail, not a bare "exit status 1".
+func TestHarnessErrorCarriesStdoutTail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake harness")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "opencode-fake")
+	script := "#!/bin/sh\nprintf '%s' '{\"type\":\"error\",\"error\":{\"type\":\"provider.quota\",\"message\":\"limit: 20\"}}'\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := RunnerConfig{
+		Bin:          bin,
+		Model:        "m",
+		DiffPath:     filepath.Join(dir, "inputs", "review.diff"),
+		WorkspaceDir: filepath.Join(dir, "inputs"),
+		Timeout:      10,
+	}.withDefaults()
+	_, err := cfg.run(t.Context(), "PROMPT")
+	if err == nil {
+		t.Fatal("expected harness failure")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "provider.quota") {
+		t.Fatalf("error should carry stdout tail, got %q", msg)
+	}
+	if strings.Contains(msg, "exit status 1") {
+		t.Fatalf("bare exit status should not be the only cause, got %q", msg)
+	}
+}
+
 func TestOverallDerivation(t *testing.T) {
 	mk := func(statuses ...PassStatus) []PassState {
 		names := []PassName{PassLayers, PassSecurity, PassReview}

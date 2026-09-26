@@ -234,7 +234,13 @@ func execBounded(ctx context.Context, bin string, args []string, dir string) (st
 	select {
 	case err := <-done:
 		if err != nil {
+			// stderr first, but opencode (and friends) report provider
+			// errors (quota, no-route) as JSON on stdout — fall back to
+			// the stdout tail so failures carry a real cause.
 			tail := lastLines(stderr.String(), 4)
+			if tail == "" {
+				tail = lastLines(stdout.String(), 4)
+			}
 			if tail == "" {
 				tail = err.Error()
 			}
