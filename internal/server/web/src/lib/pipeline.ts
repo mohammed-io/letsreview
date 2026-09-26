@@ -167,7 +167,14 @@ export function usePipeline(): PipelineEntry {
   return { status: "ready", snapshot: query.data, projectID: projectID! };
 }
 
-/** Retry a failed pass (or start the pipeline when idle). */
+/**
+ * Retry a failed pass (or start the pipeline when idle). On a 202 the
+ * cached snapshot is patched optimistically — target pass straight to
+ * "running" — so the banner flips to its generating state immediately
+ * instead of flashing back to idle until the next poll or SSE event lands.
+ * Rejections surface the server's reason (e.g. 409 "retry unavailable
+ * while … is still running") instead of a bare status code.
+ */
 export async function retryPipeline(
   projectID: string,
   pass?: string,
@@ -180,10 +187,37 @@ export async function retryPipeline(
       body: JSON.stringify({ pass: pass ?? "" }),
     },
   );
-  if (!res.ok) throw new Error(`retry: ${res.status}`);
-  await queryClient.invalidateQueries({
-    queryKey: keys.pipeline(projectID),
-  });
+  if (!res.ok) {
+    let detail = `retry: ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) detail = body.error;
+    } catch {
+      // Non-JSON body: keep the status-code fallback.
+    }
+    throw new Error(detail);
+  }
+  queryClient.setQueryData<PipelineSnapshot>(keys.pipeline(projectID), (prev) =>
+    prev
+      ? {
+          ...prev,
+          overall: "running",
+          passes: pass
+            ? prev.passes.map((p) =>
+                p.name === pass
+                  ? {
+                      ...p,
+                      status: "running" as const,
+                      startedAt: new Date().toISOString(),
+                      durationMs: 0,
+                      error: "",
+                    }
+                  : p,
+              )
+            : prev.passes,
+        }
+      : prev,
+  );
 }
 
 /** Short human duration matching the CLI ("12s", "3m41s"). */
