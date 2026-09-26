@@ -112,7 +112,9 @@ func sweepCount(t *testing.T, db *store.DB, query string, args ...any) int {
 }
 
 // captureStderr swaps os.Stderr for a pipe around fn and returns whatever
-// was written (the boot hooks log to stderr like recoverOrphanRuns).
+// was written (the boot hooks log to stderr like recoverOrphanRuns). The
+// swaps take stderrMu — the same lock stderrWriter.Write holds — so a log
+// line from a goroutine finishing out-of-band can never race the reroute.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -120,20 +122,26 @@ func captureStderr(t *testing.T, fn func()) string {
 		t.Fatalf("pipe: %v", err)
 	}
 	orig := os.Stderr
+	stderrMu.Lock()
 	os.Stderr = w
+	stderrMu.Unlock()
 	read := make(chan string, 1)
 	go func() {
 		data, _ := io.ReadAll(r)
 		read <- string(data)
 	}()
 	defer func() {
+		stderrMu.Lock()
 		os.Stderr = orig
+		stderrMu.Unlock()
 		w.Close()
 		r.Close()
 	}()
 	fn()
 	// Close the write end before draining, or ReadAll never returns.
+	stderrMu.Lock()
 	os.Stderr = orig
+	stderrMu.Unlock()
 	w.Close()
 	return <-read
 }

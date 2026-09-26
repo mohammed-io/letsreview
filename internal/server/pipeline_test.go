@@ -366,6 +366,70 @@ func TestStartPipelineSkipsEmptyScope(t *testing.T) {
 	}
 }
 
+// TestConcurrentFirstRetryAdmitsOneRun pins admission atomicity: concurrent
+// first-run retry requests (no pipeline registered yet) must yield exactly
+// ONE admitted run. The old check-then-swap let every request pass the
+// admission test before any of them registered, producing duplicate run
+// rows and concurrent harness invocations for one project.
+func TestConcurrentFirstRetryAdmitsOneRun(t *testing.T) {
+	repo := makeRepo(t)
+	// A gated layers pass holds the admitted run live for the whole burst,
+	// so the invariant is exact: one running row, everything else either
+	// rejected as already-starting (409) or deduped against the live pipe.
+	gate := newGated(sseLayersBody)
+	app := newTestServer(t, repo, WithPipelineOptions(layergen.Options{
+		OutDir:  filepath.Join(t.TempDir(), "pipe"),
+		Timeout: 30 * time.Second,
+		Exec:    execPasses(gate, nil, nil, nil),
+	}))
+	projectID := onlyProjectID(t, app)
+
+	const n = 6
+	codes := make(chan int, n)
+	for range n {
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{}`))
+			rec := httptest.NewRecorder()
+			app.Handler().ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	received := 0
+	for i := range n {
+		received = i + 1
+		select {
+		case code := <-codes:
+			if code >= http.StatusInternalServerError {
+				t.Fatalf("expected no server errors from the burst, got %d", code)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out collecting retry responses (%d/%d)", received, n)
+		}
+	}
+
+	// Exactly one run was admitted — one live row, and no retired sibling
+	// rows from racing setups.
+	runs, err := app.store.db.ListRuns(projectID, 10)
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	states := []string{}
+	live := 0
+	for _, r := range runs {
+		states = append(states, r.State)
+		if r.State == store.RunRunning {
+			live++
+		}
+	}
+	if live != 1 {
+		t.Fatalf("expected exactly 1 admitted run, got %d (row states %v)", live, states)
+	}
+
+	// Drain the admitted run to a clean terminal row.
+	close(gate.gate)
+	waitForRunState(t, app, store.RunSuccessful)
+}
+
 // newestRun returns the project's newest pipeline_runs row.
 func newestRun(t *testing.T, app *Server) store.PipelineRun {
 	t.Helper()

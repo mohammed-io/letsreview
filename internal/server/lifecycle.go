@@ -254,10 +254,41 @@ func (s *Server) cancelPipelines() {
 	s.pipelineMu.Lock()
 	defer s.pipelineMu.Unlock()
 	s.draining = true
-	for id, cancel := range s.pipelineCancels {
-		cancel.fn()
+	for id, set := range s.pipelineCancels {
+		for entry := range set {
+			entry.fn()
+		}
 		delete(s.pipelineCancels, id)
 	}
+}
+
+// addPipelineCancelLocked registers one live run/retry context. The caller
+// holds pipelineMu. Every live context gets its own entry in the project's
+// set: a lone-pass retry runs next to its run's remaining passes, so a
+// single per-project slot would orphan its previous owner and leave it
+// running past shutdown.
+func (s *Server) addPipelineCancelLocked(projectID string, entry *pipelineCancel) {
+	set := s.pipelineCancels[projectID]
+	if set == nil {
+		set = make(map[*pipelineCancel]struct{})
+		s.pipelineCancels[projectID] = set
+	}
+	set[entry] = struct{}{}
+}
+
+// releasePipelineCancel removes one run/retry's entry from the project's
+// cancel set and cancels its context (a spent cancel call is a no-op, but
+// it also releases the context's resources on the failure paths).
+func (s *Server) releasePipelineCancel(projectID string, entry *pipelineCancel) {
+	s.pipelineMu.Lock()
+	if set := s.pipelineCancels[projectID]; set != nil {
+		delete(set, entry)
+		if len(set) == 0 {
+			delete(s.pipelineCancels, projectID)
+		}
+	}
+	s.pipelineMu.Unlock()
+	entry.fn()
 }
 
 // waitPipelines blocks until every tracked background pipeline goroutine

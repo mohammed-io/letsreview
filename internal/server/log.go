@@ -3,6 +3,7 @@ package server
 import (
 	"log/slog"
 	"os"
+	"sync"
 )
 
 // stderrWriter routes every write to the process's current os.Stderr. The
@@ -12,7 +13,17 @@ import (
 // the code under test.
 type stderrWriter struct{}
 
-func (stderrWriter) Write(p []byte) (int, error) { return os.Stderr.Write(p) }
+// stderrMu serializes rerouting os.Stderr (tests swap it around the code
+// under test) against the writes routed through stderrWriter — the swap is
+// a global write that would otherwise race every concurrent log line, e.g.
+// one from a pass goroutine finishing after its test moved on.
+var stderrMu sync.Mutex
+
+func (stderrWriter) Write(p []byte) (int, error) {
+	stderrMu.Lock()
+	defer stderrMu.Unlock()
+	return os.Stderr.Write(p)
+}
 
 // Log is the server package's structured diagnostics logger: slog with a
 // JSON handler on stderr at info level. main.go replaces it with the

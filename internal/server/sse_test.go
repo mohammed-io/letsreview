@@ -377,6 +377,79 @@ func TestPipelineStreamHeartbeat(t *testing.T) {
 	}
 }
 
+// TestPipelineStreamKeepsTransitionCommittedDuringSnapshotRead pins the
+// reserve-before-read ordering behind the no-lost-transition contract: the
+// stream draws its snapshot id BEFORE reading state, so a transition
+// committed after that read carries an id above the snapshot's and is
+// delivered — even though the snapshot it re-baselines with cannot contain
+// it. Drawing the id after the read filtered exactly that frame and lost
+// the transition.
+func TestPipelineStreamKeepsTransitionCommittedDuringSnapshotRead(t *testing.T) {
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
+	base := startStreamServer(t, app)
+	projectID := onlyProjectID(t, app)
+
+	// Park the stream in the reserve-vs-read window: the hook fires right
+	// after the id reservation, and the snapshot lock keeps the read itself
+	// from completing until the test has committed a transition. The HTTP
+	// connect runs in its own goroutine: the client only sees response
+	// headers at the first frame write, which is parked behind the lock.
+	reserved := make(chan struct{})
+	sseAfterSnapshotIDReserve = func() { close(reserved) }
+	t.Cleanup(func() { sseAfterSnapshotIDReserve = nil })
+
+	app.pipelineMu.Lock()
+	type opened struct {
+		resp *http.Response
+		rd   *bufio.Reader
+	}
+	conn := make(chan opened, 1)
+	go func() {
+		resp, rd := openStream(t, base, projectID, "")
+		conn <- opened{resp, rd}
+	}()
+
+	select {
+	case <-reserved:
+	case <-time.After(5 * time.Second):
+		app.pipelineMu.Unlock()
+		t.Fatal("stream never reserved its snapshot id before the parked read")
+	}
+
+	// Commit a pass transition while the snapshot is guaranteed stale: the
+	// stream has not read state yet, so the snapshot it eventually serves
+	// can never contain this transition — delivery is only possible via
+	// the live frame.
+	passID := app.pipelineEvents().publish(projectID, "pass", ssePassPayload{
+		Pass:    layergen.PassState{Name: layergen.PassLayers, Title: "Layering", Status: layergen.PassDone},
+		Overall: layergen.PassRunning,
+	})
+	app.pipelineMu.Unlock()
+
+	o := <-conn
+	resp, rd := o.resp, o.rd
+	defer disconnect(t, resp)
+
+	snap, err := nextSSEFrame(t, rd)
+	if err != nil || snap.event != "snapshot" {
+		t.Fatalf("expected snapshot first (err=%v event=%q)", err, snap.event)
+	}
+	frame, err := nextSSEFrame(t, rd)
+	if err != nil {
+		t.Fatalf("transition committed during the snapshot read was lost: %v", err)
+	}
+	if frame.event != "pass" {
+		t.Fatalf("expected the committed pass transition, got %q id %d", frame.event, frame.id)
+	}
+	if frame.id != passID {
+		t.Fatalf("expected the committed frame id %d, got %d", passID, frame.id)
+	}
+	if frame.id <= snap.id {
+		t.Fatalf("committed transition id %d must exceed snapshot id %d", frame.id, snap.id)
+	}
+}
+
 // TestSSEFramePushesWriteDeadline unit-tests the WriteTimeout interplay:
 // every frame AND heartbeat must push the per-connection write deadline
 // forward (~75s), which is what lets a stream outlive the server's 60s

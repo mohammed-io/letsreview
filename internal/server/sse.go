@@ -257,6 +257,12 @@ func sseWriteFrame(w io.Writer, rc *http.ResponseController, event string, id ui
 	return err
 }
 
+// sseAfterSnapshotIDReserve, when set, fires right after the pipeline
+// stream reserved its snapshot id and before it reads the snapshot. Tests
+// use it to inject ordering around the reserve-vs-read window — the exact
+// seam of the no-lost-transition invariant.
+var sseAfterSnapshotIDReserve func()
+
 // projectPipelineStream serves GET /api/projects/{projectID}/change-stack/
 // pipeline/stream. Unknown projects answer 404 before any stream byte.
 func (s *Server) projectPipelineStream(w http.ResponseWriter, r *http.Request) {
@@ -268,9 +274,7 @@ func (s *Server) projectPipelineStream(w http.ResponseWriter, r *http.Request) {
 
 	broker := s.pipelineEvents()
 	// Subscribe BEFORE reading the snapshot: an event landing between the
-	// snapshot read and the subscription would otherwise be lost. Frames
-	// buffered in that window carry ids below the snapshot's and are
-	// discarded — their state is already inside the snapshot.
+	// snapshot read and the subscription would otherwise be lost.
 	ch := broker.subscribe(projectID)
 	defer broker.unsubscribe(projectID, ch)
 
@@ -282,8 +286,19 @@ func (s *Server) projectPipelineStream(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")
 	h.Set("Cache-Control", "no-cache")
 
-	snapshot := s.pipelineSnapshot(projectID)
+	// Draw the snapshot's id BEFORE reading the snapshot — publish draws
+	// its id before fanning out, so reserving here is the same ordering:
+	// any frame committed after the read has an id above snapshotID and is
+	// delivered, while frames below it are already inside the snapshot.
+	// Reserving after the read would drop a transition that lands between
+	// the read and the reservation (its id filters, its state is not in
+	// the snapshot) — the exact loss the no-lost-transition contract
+	// forbids.
 	snapshotID := broker.next.Add(1)
+	if sseAfterSnapshotIDReserve != nil {
+		sseAfterSnapshotIDReserve()
+	}
+	snapshot := s.pipelineSnapshot(projectID)
 	snapData, err := json.Marshal(snapshot)
 	if err != nil {
 		return

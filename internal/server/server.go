@@ -78,12 +78,15 @@ type Server struct {
 	// pipelineGenOpts templates on-demand pipeline runs (per-pass
 	// harness/model); pipelines tracks one live pipeline per project and
 	// pipelineArtifacts its latest generated artifact paths. pipelineCancels
-	// holds the context cancel func per live run/retry — graceful shutdown
-	// cancels them so layergen kills the harness process groups.
+	// holds the context cancel func of EVERY live run/retry, keyed by
+	// project: a lone-pass retry runs next to its run's remaining passes,
+	// so one slot per project would orphan the slot's previous owner and
+	// make it uncancellable. Graceful shutdown cancels them all — that is
+	// what makes layergen kill the harness process groups.
 	pipelineGenOpts   layergen.Options
 	pipelineMu        sync.Mutex
 	pipelines         map[string]*layergen.Pipeline
-	pipelineCancels   map[string]*pipelineCancel
+	pipelineCancels   map[string]map[*pipelineCancel]struct{}
 	pipelineArtifacts map[string]layergen.Result
 	// draining blocks new pipelines once shutdown started; pipelineWG
 	// tracks the goroutines that still write pipeline state, so store
@@ -221,10 +224,11 @@ type eventWaiter struct {
 	ch       chan ReviewEvent
 }
 
-// pipelineCancel pairs a live pipeline's context cancel func with an
-// identity: funcs are not comparable, so ownership checks compare these
-// pointers instead (a newer run replaces the entry; a finishing goroutine
-// only deletes its own).
+// pipelineCancel pairs one live run/retry's context cancel func with an
+// identity: funcs are not comparable, so cleanup compares these pointers
+// instead — a finishing goroutine removes exactly its own entry and never
+// a sibling's (a lone-pass retry legitimately runs next to its run's
+// remaining passes).
 type pipelineCancel struct {
 	fn context.CancelFunc
 }
@@ -701,7 +705,7 @@ func newServer(static fs.FS) *Server {
 		sweepInterval:     defaultSweepInterval,
 		stackCache:        map[string]*stackCacheEntry{},
 		pipelines:         map[string]*layergen.Pipeline{},
-		pipelineCancels:   map[string]*pipelineCancel{},
+		pipelineCancels:   map[string]map[*pipelineCancel]struct{}{},
 		pipelineArtifacts: map[string]layergen.Result{},
 		branchSeen:        map[string]string{},
 		reaperStop:        make(chan struct{}),
@@ -736,12 +740,16 @@ func (s *Server) Store() *Store {
 // Close releases the server's resources: the reaper goroutine stops and a
 // self-opened database (New) is closed. A store handed in via NewWithStore
 // stays with its owner.
+//
+// The handle is deliberately kept (never nil-ed): pipeline callbacks can
+// still be in flight — Close does not wait for them — and a closed
+// *sql.DB just rejects their writes with errors the writers already log.
+// Nil-ing here would race those readers AND hand them a nil pointer to
+// panic on. sql.DB.Close is idempotent, so repeated Closes are no-ops.
 func (s *Server) Close() error {
 	s.reaperDone.Do(func() { close(s.reaperStop) })
 	if s.ownsDB && s.store != nil && s.store.db != nil {
-		err := s.store.db.Close()
-		s.store.db = nil
-		return err
+		return s.store.db.Close()
 	}
 	return nil
 }

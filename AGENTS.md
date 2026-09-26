@@ -40,7 +40,7 @@ GOCACHE=/private/tmp/letsreview-gocache go build .
 
 - Root package: user CLI, starts/join local web server, and `mcp` subcommand for stdio server mode.
 - `internal/gitdiff`: Git diff command + unified diff parser.
-- `internal/server`: HTTP API, in-memory projects/sessions/comments/explanations.
+- `internal/server`: HTTP API, adapters over `internal/store` (SQLite) and `internal/config`.
 - `internal/server/web`: embedded browser UI.
 - `agent-work`: task tracking, not product runtime state.
 
@@ -49,7 +49,7 @@ GOCACHE=/private/tmp/letsreview-gocache go build .
 - `letsreview <repo>` requires an explicit repo path. No args shows help.
 - First CLI process owns HTTP server.
 - Later CLI processes register extra repos with same server and heartbeat.
-- UI shows live working tree diff, polling every 2s.
-- Feedback/comments are in memory with resolved status. Browser-only state uses `sessionStorage`.
+- UI shows live working tree diff; pipeline status streams via SSE with 2s polling fallback.
+- All state persists in SQLite at `~/.letsreview/letsreview.db` (`--db`/config/`LETSREVIEW_DB` override): projects, branches, pipeline runs, sessions, summaries, comments, explanations, events. Deleting a branch cascades its pipeline data; comment history survives (session/branch linkage NULLed, branch_name snapshot kept).
 - Submit review sends only unresolved comments to MCP agent.
-- Agent resolves each comment after applying the fix via `resolve_feedback`.
+- Agent reads approved comments via `get_feedback` and closes them via `mark_feedback_applied`; feedback goes stale on diff change or a newer review.

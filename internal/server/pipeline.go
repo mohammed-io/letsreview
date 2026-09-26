@@ -70,10 +70,28 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		s.pipelineMu.Unlock()
 		return pipe, nil
 	}
+	if len(s.pipelineCancels[projectID]) > 0 {
+		// A run is being set up, or a retry is live, for this project.
+		// Admitting a second start here would race two state machines over
+		// the same artifacts and double-register pipeline_runs rows.
+		s.pipelineMu.Unlock()
+		return nil, errPipelineStarting
+	}
+	// Reserve the project's live-run slot under the same lock that ran the
+	// checks above: two concurrent first-starts can no longer both pass
+	// admission and race the swap below. The reserved context is the one
+	// the run will use, so a shutdown landing mid-setup still cancels it.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	entry := &pipelineCancel{fn: cancel}
+	s.addPipelineCancelLocked(projectID, entry)
 	s.pipelineMu.Unlock()
+	fail := func(err error) (*layergen.Pipeline, error) {
+		s.releasePipelineCancel(projectID, entry)
+		return nil, err
+	}
 	project, ok := s.project(projectID)
 	if !ok {
-		return nil, errors.New("project not found")
+		return fail(errors.New("project not found"))
 	}
 	if opts.RepoPath == "" {
 		opts.RepoPath = project.RepoPath
@@ -86,12 +104,12 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	}
 	empty, err := opts.EmptyScope(ctx)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	branch := s.upsertBranchRow(ctx, projectID, project.RepoPath)
 	if empty {
 		s.recordSkippedRun(projectID, branch, opts)
-		return nil, layergen.ErrEmptyDiff
+		return fail(layergen.ErrEmptyDiff)
 	}
 	// Publish the artifact paths up front (files appear as passes finish) so
 	// stack revisions pick up each pass the moment it lands. Publishing only
@@ -129,32 +147,17 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	prevOnPass := opts.OnPass
 	var pipe *layergen.Pipeline
 	opts.OnPass = func(ps layergen.PassState) {
-		// Only the CURRENT pipeline may refresh UI state: a retired run
-		// finishing late must never replace what a newer run published.
-		s.pipelinePassDone(projectID, pipe)
-		s.recordPipelinePasses(rowID, pipe)
-		if ps.Error != "" && rowID != 0 {
-			if err := s.store.db.AppendPipelineOutput(rowID, ps.Error); err != nil {
-				Log.Error("append pipeline output", "err", err)
-			}
-		}
-		s.ssePublishPassIfCurrent(projectID, pipe, ps)
-		if prevOnPass != nil {
-			prevOnPass(ps)
-		}
+		s.onPipelinePass(projectID, rowID, pipe, ps, prevOnPass)
 	}
 	pipe = layergen.NewPipeline(opts)
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	entry := &pipelineCancel{fn: cancel}
 	s.pipelineMu.Lock()
 	s.pipelines[projectID] = pipe
-	s.pipelineCancels[projectID] = entry
 	s.pipelineMu.Unlock()
 	if !s.trackPipelineGoroutine() {
 		// The server started draining between the checks above; never let
 		// a run outlive shutdown. Finish the row so it cannot linger as a
 		// phantom running run.
-		cancel()
+		s.releasePipelineCancel(projectID, entry)
 		s.finishPipelineRun(projectID, rowID, errors.New("server is shutting down"))
 		return pipe, errors.New("server is shutting down")
 	}
@@ -164,15 +167,15 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
 		s.finishPipelineRun(projectID, rowID, err)
 		s.ssePublishRunDoneIfCurrent(projectID, pipe, err)
-		s.pipelineMu.Lock()
-		if s.pipelineCancels[projectID] == entry {
-			delete(s.pipelineCancels, projectID)
-		}
-		s.pipelineMu.Unlock()
-		cancel()
+		s.releasePipelineCancel(projectID, entry)
 	}()
 	return pipe, nil
 }
+
+// errPipelineStarting rejects a second concurrent start for one project:
+// the first run holds the project's live-run slot. Callers surface it as a
+// conflict, not a failure — the run it raced is the one to watch.
+var errPipelineStarting = errors.New("pipeline run already starting")
 
 // diffHashFor fingerprints the diff a pipeline is about to review, the same
 // way the pipeline's own snapshot identity will.
@@ -195,6 +198,28 @@ func diffHashFor(ctx context.Context, opts layergen.Options) string {
 		return ""
 	}
 	return layergen.HashDiff(raw)
+}
+
+// onPipelinePass is the adapter's OnPass hook (see StartPipeline): mirrors
+// pass state into the run row, appends failure output, fans the transition
+// out to SSE, and chains the caller's own hook. It runs on layergen's pass
+// goroutines, which can outlive the server — Close does not wait for
+// passes — so every store touch must tolerate a closed database (logged
+// error) instead of panicking on it.
+func (s *Server) onPipelinePass(projectID string, rowID int64, pipe *layergen.Pipeline, ps layergen.PassState, prevOnPass func(layergen.PassState)) {
+	// Only the CURRENT pipeline may refresh UI state: a retired run
+	// finishing late must never replace what a newer run published.
+	s.pipelinePassDone(projectID, pipe)
+	s.recordPipelinePasses(rowID, pipe)
+	if ps.Error != "" && rowID != 0 {
+		if err := s.store.db.AppendPipelineOutput(rowID, ps.Error); err != nil {
+			Log.Error("append pipeline output", "err", err)
+		}
+	}
+	s.ssePublishPassIfCurrent(projectID, pipe, ps)
+	if prevOnPass != nil {
+		prevOnPass(ps)
+	}
 }
 
 // pipelinePassesMu serializes recordPipelinePasses. Describe, security and
@@ -652,6 +677,10 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 			writeJSON(w, http.StatusOK, map[string]string{"status": "empty", "message": "no differences to review"})
 			return
 		}
+		if errors.Is(err, errPipelineStarting) {
+			writeError(w, http.StatusConflict, errors.New("a pipeline run is already starting"))
+			return
+		}
 		if err != nil || pipe == nil {
 			writeError(w, http.StatusInternalServerError, errors.New("could not start pipeline"))
 			return
@@ -715,23 +744,28 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 // process group) and waits for the goroutine before the store closes.
 // Reports whether the retry was admitted (false while draining).
 func (s *Server) runPipelineRetry(projectID string, pipe *layergen.Pipeline, retry func(ctx context.Context) (layergen.Outcome, error)) bool {
-	if !s.trackPipelineGoroutine() {
-		return false
-	}
 	retryCtx, cancel := context.WithCancel(context.Background())
 	entry := &pipelineCancel{fn: cancel}
+	// One critical section decides admission AND reachability: draining
+	// refuses the retry, and the registered entry is what cancelPipelines
+	// cancels — no window where a goroutine is tracked but its context is
+	// unreachable. The entry joins the project's cancel SET instead of
+	// replacing it: a lone-pass retry legitimately runs next to its run's
+	// remaining passes, and overwriting the slot would leave the run's own
+	// context uncancellable at shutdown.
 	s.pipelineMu.Lock()
-	s.pipelineCancels[projectID] = entry
+	if s.draining {
+		s.pipelineMu.Unlock()
+		cancel()
+		return false
+	}
+	s.pipelineWG.Add(1)
+	s.addPipelineCancelLocked(projectID, entry)
 	s.pipelineMu.Unlock()
 	go func() {
 		defer s.pipelineDone()
 		outcome, err := retry(retryCtx)
-		s.pipelineMu.Lock()
-		if s.pipelineCancels[projectID] == entry {
-			delete(s.pipelineCancels, projectID)
-		}
-		s.pipelineMu.Unlock()
-		cancel()
+		s.releasePipelineCancel(projectID, entry)
 		s.pipelineFinished(projectID, pipe, outcome.Result, err)
 		s.ssePublishRetryDoneIfCurrent(projectID, pipe)
 	}()

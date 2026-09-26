@@ -8,6 +8,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -178,6 +179,63 @@ func TestOrphanRunsErroredOnBoot(t *testing.T) {
 	}
 }
 
+// TestPipelineCallbacksSurviveClose drives the exact hooks the OnPass
+// wrapper and the run goroutine call — after Close. A pass goroutine can
+// outlive its server (Close does not wait for passes), and its store
+// writes must log against the closed database instead of panicking on the
+// nil handle the old Close left behind (regression: SetPipelinePasses on
+// a nil receiver crashed the whole process after shutdown).
+func TestPipelineCallbacksSurviveClose(t *testing.T) {
+	repo := makeRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "review.db")
+	app := newTestServer(t, repo, WithDBPath(dbPath))
+	projectID := onlyProjectID(t, app)
+	branch, err := app.store.db.UpsertBranch(projectID, "main")
+	if err != nil {
+		t.Fatalf("upsert branch: %v", err)
+	}
+	now := time.Now().UTC()
+	rowID, err := app.store.db.CreatePipelineRun(store.PipelineRun{
+		RunID: "late-callback", ProjectID: projectID, BranchID: branch.ID,
+		State: store.RunRunning, PID: os.Getpid(), CreatedAt: now, StartedAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("create running run: %v", err)
+	}
+	pipe := layergen.NewPipeline(layergen.Options{}) // idle state machine, no processes
+
+	if err := app.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatalf("second Close must stay idempotent: %v", err)
+	}
+
+	// A late pass completion — with a pass error, so the AppendPipelineOutput
+	// path runs too — plus the direct record and terminal writes: each must
+	// tolerate the closed store.
+	app.onPipelinePass(projectID, rowID, pipe, layergen.PassState{
+		Name: layergen.PassLayers, Title: "Layering", Status: layergen.PassFailed, Error: "harness died late",
+	}, nil)
+	app.recordPipelinePasses(rowID, pipe)
+	app.finishPipelineRun(projectID, rowID, errors.New("late failure"))
+
+	// The late writes were rejected by the closed database, not half-applied:
+	// the row stays 'running' until the next boot repairs it as an orphan.
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer db.Close()
+	run, err := db.GetRunByRunID("late-callback")
+	if err != nil {
+		t.Fatalf("read run after close: %v", err)
+	}
+	if run.State != store.RunRunning {
+		t.Fatalf("expected the post-close row untouched as running, got %q", run.State)
+	}
+}
+
 // hangAgent writes a fake harness binary that never finishes: the pass
 // runs until the server cancels its context. The name carries "agy" so the
 // capability gate accepts it, and the temp path doubles as a unique
@@ -193,6 +251,30 @@ func hangAgent(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// flipFlopLayersAgent returns a fake layers harness that succeeds instantly
+// until the sentinel file (second return value) appears, then hangs like
+// hangAgent. Same script path (same ps marker) for both invocations: the
+// main run's layers pass completes, the retried layers pass hangs once the
+// test creates the sentinel.
+func flipFlopLayersAgent(t *testing.T) (string, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake agent script is unix-only")
+	}
+	sentinel := filepath.Join(t.TempDir(), "go-hang")
+	path := filepath.Join(t.TempDir(), "flip-agy.sh")
+	script := "#!/bin/sh\n" +
+		"if [ -f " + sentinel + " ]; then\n  sleep 30\nfi\n" +
+		"cat <<'LAYERS'\n```json\n" +
+		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
+		"\n```\nLAYERS\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(sentinel) })
+	return path, sentinel
 }
 
 // processesMatching counts live processes whose command line contains the
@@ -305,6 +387,111 @@ func TestShutdownCancelsPipelineKillsHarnessAndErrorsRun(t *testing.T) {
 	layers := passByName(status, "layers")
 	if layers == nil || layers["status"] != "failed" || layers["error"] == "" {
 		t.Fatalf("expected layers pass failed with error, got %v", layers)
+	}
+}
+
+// TestShutdownCancelsLonePassRetryAndItsRun pins the cancel-slot
+// regression: a lone-pass retry admitted next to the run's still-running
+// pass must not overwrite the run's cancel entry. On SIGTERM BOTH harness
+// process groups die and the run row lands terminal — the old one-slot
+// registry left the original pass's context unreachable, its harness
+// alive past shutdown, and its goroutine outliving the wait.
+func TestShutdownCancelsLonePassRetryAndItsRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake agent scripts are unix-only")
+	}
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
+	projectID := onlyProjectID(t, app)
+
+	// Distinct harness scripts with distinct ps markers. The main run's
+	// layers pass completes instantly, then describe, security and review
+	// hang as the run's three live passes (layergen runs them
+	// concurrently, so every non-layers pass is busy and layers is the
+	// only idle retry target). The layers script flips on a sentinel: the
+	// main invocation succeeds, the retried invocation hangs — same bin,
+	// so the retried layers holds a live process next to the run's.
+	layersAgent, hangSentinel := flipFlopLayersAgent(t)
+	otherAgent := hangAgent(t)
+
+	pipe, err := app.StartPipeline(context.Background(), projectID, layergen.Options{
+		OutDir:      filepath.Join(t.TempDir(), "pipe"),
+		Bin:         layersAgent,
+		LayersBin:   layersAgent,
+		DescribeBin: otherAgent,
+		SecurityBin: otherAgent,
+		ReviewBin:   otherAgent,
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("start pipeline: %v", err)
+	}
+	waitFor(t, 15*time.Second, "run passes running", func() bool {
+		passes := pipe.Snapshot().Passes
+		return passes[1].Status == layergen.PassRunning &&
+			passes[2].Status == layergen.PassRunning &&
+			passes[3].Status == layergen.PassRunning
+	})
+	waitFor(t, 15*time.Second, "run harnesses alive", func() bool {
+		return processesMatching(t, otherAgent) > 0
+	})
+
+	// Lone-pass retry while the run's describe, security and review passes
+	// are still running: admitted by design — only the target pass itself
+	// must be idle. Flip the layers script first, so the retried pass
+	// hangs and holds a live harness process of its own.
+	if err := os.WriteFile(hangSentinel, []byte("hang"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{"pass":"layers"}`))
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 lone layers retry, got %d: %s", rec.Code, rec.Body.String())
+	}
+	waitFor(t, 15*time.Second, "layers retry pass running", func() bool {
+		return pipe.Snapshot().Passes[0].Status == layergen.PassRunning
+	})
+	waitFor(t, 15*time.Second, "retry harness alive", func() bool {
+		return processesMatching(t, layersAgent) > 0
+	})
+
+	// SIGTERM-equivalent: cancel every live pipeline context.
+	app.cancelPipelines()
+
+	// ALL harness process groups die — the original run's describe,
+	// security and review passes AND the retried layers. The old one-slot
+	// cancel registry let the retry overwrite the run's entry, leaving the
+	// run's own passes uncancellable and alive past shutdown.
+	waitFor(t, 15*time.Second, "original run harnesses gone", func() bool {
+		return processesMatching(t, otherAgent) == 0
+	})
+	waitFor(t, 15*time.Second, "retry layers harness gone", func() bool {
+		return processesMatching(t, layersAgent) == 0
+	})
+
+	// The run row lands terminal with the cancel reason...
+	var run store.PipelineRun
+	waitFor(t, 10*time.Second, "run row errored", func() bool {
+		runs, err := app.store.db.ListRuns(projectID, 1)
+		if err != nil || len(runs) == 0 {
+			return false
+		}
+		run = runs[0]
+		return run.State == store.RunErrored
+	})
+	if run.ErrorMessage == "" {
+		t.Fatal("expected the run row to carry the cancel reason")
+	}
+
+	// ...and both goroutines drained: shutdown could wait for them, and
+	// each removed exactly its own cancel entry.
+	app.waitPipelines(5 * time.Second)
+	app.pipelineMu.Lock()
+	remaining := len(app.pipelineCancels)
+	app.pipelineMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected no live cancel entries after drain, got %d", remaining)
 	}
 }
 
