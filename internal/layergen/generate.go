@@ -19,21 +19,6 @@ import (
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 )
 
-//go:embed prompts/layering.txt
-var layeringPrompt string
-
-//go:embed prompts/security.txt
-var securityPrompt string
-
-//go:embed prompts/review.txt
-var reviewPrompt string
-
-//go:embed prompts/describe.txt
-var describePrompt string
-
-//go:embed prompts/diagrams.txt
-var diagramsPrompt string
-
 //go:embed prompts/review-policy.txt
 var reviewPolicy string
 
@@ -399,13 +384,14 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	}
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	env := passEnv{p: p, st: st, runners: runners}
 
 	// Layering runs first, alone: describe, security and review findings
 	// map onto layers (and the blast graph needs layer nodes), so they
 	// wait for grouping to land. A layer failure stops the run before any
 	// analysis burns calls against an ungrouped diff.
-	p.opts.progress("running layering pass (AI agent)")
-	if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st); err != nil {
+	p.opts.progress(launchMsg(p.pass(PassLayers)))
+	if err := p.pass(PassLayers).Run(ctx, env); err != nil {
 		return p.outcome(), err
 	}
 	// Describe, security, review and diagrams run concurrently with each
@@ -416,27 +402,22 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		if _, err := p.doDescribe(ctx, p.execFor(PassDescribe, runners[PassDescribe]), st); err != nil {
-			errs[0] = err
-		}
+		errs[0] = p.pass(PassDescribe).Run(ctx, env)
 	}()
 	go func() {
 		defer wg.Done()
-		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st); err != nil {
-			errs[1] = err
-		}
+		errs[1] = p.pass(PassSecurity).Run(ctx, env)
 	}()
 	go func() {
 		defer wg.Done()
-		if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st); err != nil {
-			errs[2] = err
-		}
+		errs[2] = p.pass(PassReview).Run(ctx, env)
 	}()
 	go func() {
 		defer wg.Done()
 		// Diagrams enhance — their failure never fails the run; the
-		// pass row keeps the error and its retry affordance.
-		p.doDiagrams(ctx, p.execFor(PassDiagrams, runners[PassDiagrams]), st)
+		// pass row keeps the error and its retry affordance. Run
+		// soft-fails internally and always reports nil.
+		_ = p.pass(PassDiagrams).Run(ctx, env)
 	}()
 	wg.Wait()
 	// Findings publish even when a sibling pass failed: the merge runs
@@ -560,12 +541,13 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.persist()
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	env := passEnv{p: p, st: st, runners: runners}
 	// Layering first, alone (same order as a fresh run): the parallel
 	// tier waits for grouping. When the retry keeps upstream layers,
 	// re-adopt them instead of re-asking the model.
 	if start == 0 {
-		p.opts.progress("running layering pass (AI agent)")
-		if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st); err != nil {
+		p.opts.progress(launchMsg(p.pass(PassLayers)))
+		if err := p.pass(PassLayers).Run(ctx, env); err != nil {
 			return p.outcome(), err
 		}
 	} else {
@@ -589,27 +571,21 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 		if start > 1 {
 			return
 		}
-		if _, err := p.doDescribe(ctx, p.execFor(PassDescribe, runners[PassDescribe]), st); err != nil {
-			errs[0] = err
-		}
+		errs[0] = p.pass(PassDescribe).Run(ctx, env)
 	}()
 	go func() {
 		defer wg.Done()
 		if start > 2 {
 			return
 		}
-		if _, err := p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st); err != nil {
-			errs[1] = err
-		}
+		errs[1] = p.pass(PassSecurity).Run(ctx, env)
 	}()
 	go func() {
 		defer wg.Done()
 		if start > 3 {
 			return
 		}
-		if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st); err != nil {
-			errs[2] = err
-		}
+		errs[2] = p.pass(PassReview).Run(ctx, env)
 	}()
 	wg.Wait()
 	// Findings publish even when a sibling pass failed: the merge runs
@@ -729,26 +705,13 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 	}
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
-	var runErr error
-	switch name {
-	case PassLayers:
-		p.opts.progress("running layering pass (AI agent)")
-		_, runErr = p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st)
-	case PassDescribe:
-		p.opts.progress("running describe pass (AI agent)")
-		_, runErr = p.doDescribe(ctx, p.execFor(PassDescribe, runners[PassDescribe]), st)
-	case PassSecurity:
-		p.opts.progress("running security pass (AI agent)")
-		_, runErr = p.doSecurity(ctx, p.execFor(PassSecurity, runners[PassSecurity]), st)
-	case PassReview:
-		p.opts.progress("running review pass (AI agent)")
-		_, runErr = p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st)
-	case PassDiagrams:
-		p.opts.progress("running diagrams pass (AI agent)")
-		p.doDiagrams(ctx, p.execFor(PassDiagrams, runners[PassDiagrams]), st)
-	default:
+	pass := p.pass(name)
+	if pass == nil {
 		return p.outcome(), fmt.Errorf("unknown pass %q", name)
 	}
+	env := passEnv{p: p, st: st, runners: runners}
+	p.opts.progress(launchMsg(pass))
+	runErr := pass.Run(ctx, env)
 	if runErr != nil {
 		return p.outcome(), runErr
 	}
@@ -789,320 +752,6 @@ func fileIndexJSON(files []ManifestFile) []byte {
 	}
 	b.WriteString("]")
 	return b.Bytes()
-}
-
-// doLayers runs the lean grouping pass over the whole diff in a single
-// model call, validates the grouping against the manifest (one membership
-// per file, no invented IDs, nothing omitted), and hydrates the public
-// layers artifact with every deterministic field — counts, statuses,
-// totals, and layer IDs come from Go, never the model. The response is
-// ids-only by design (see layering.txt): prose — hunk summaries,
-// one-liners, the overview summary, diagrams — is the describe pass's job,
-// so this call stays small and fast on branch-wide diffs. Invalid grouping
-// fails the pass; there is no repair call. It writes layers-output.json,
-// stages a copy into the run's private inputs, and returns the staged
-// layers path.
-func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
-	p.startPass(PassLayers)
-	p.opts.progress(fmt.Sprintf("layering %d files (single pass)", len(p.manifest.Files)))
-	// Bulky payloads ride staged @-references on agy (see bootstrap.go):
-	// the agent may read only its index file under the injected policy.
-	// Commands, other tools, and repository searches remain prohibited.
-	indexVal, err := p.promptPayload(PassLayers, runner, st, "layering-index.json", fileIndexJSON(p.manifest.Files))
-	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("stage layering index: %w", err))
-	}
-	prompt := renderRunPrompt(runner, st, layeringPrompt, map[string]string{
-		"__FILE_INDEX__": indexVal,
-	}, promptReadFiles(runner, indexVal)...)
-	prompt = withFileRefNotice(runner, prompt)
-	out, err := runner.Run(ctx, prompt)
-	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
-	}
-	grouping, err := DecodeGrouping(raw)
-	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid grouping output: %w", err))
-	}
-	// The model drops a file now and then (one omission in 359). Backfill
-	// omissions into Additional changes instead of failing the pass —
-	// then reattach any test files by affinity before validation.
-	if placed := backfillMissingFiles(p.manifest, &grouping); len(placed) > 0 {
-		p.opts.progress(fmt.Sprintf("layering: placed %d unassigned files into Additional changes", len(placed)))
-	}
-	// The model still buckets lookalike paths (e2e specs, unit tests) into
-	// test-only layers instead of sitting them beside the behavior they
-	// verify. Reattach them deterministically before validation.
-	if n := attachTestsToBehavior(p.manifest, &grouping); n > 0 {
-		p.opts.progress(fmt.Sprintf("layering: attached %d test files to the behavior they verify", n))
-	}
-	// Wrong ids must not fail the pass: validation drops unknown ids,
-	// duplicate memberships, and emptied layers with warnings. Omissions
-	// were already swept into Additional changes above.
-	ValidateGrouping(p.manifest, &grouping, func(msg string) {
-		p.opts.progress("layering: " + msg)
-	})
-	hydrated, err := HydrateLayersJSON(p.manifest, grouping)
-	if err != nil {
-		return "", p.failPass(PassLayers, err)
-	}
-	layersBytes, err := json.Marshal(hydrated)
-	if err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("render layers output: %w", err))
-	}
-	layersPath := filepath.Join(p.runArtifactDir(), "layers-output.json")
-	if err := writeJSONFile(layersPath, layersBytes); err != nil {
-		return "", p.failPass(PassLayers, err)
-	}
-	if _, err := stageLayersFile(st, layersBytes); err != nil {
-		return "", p.failPass(PassLayers, err)
-	}
-	if err := p.stageLayerContext(st, layersBytes); err != nil {
-		return "", p.failPass(PassLayers, err)
-	}
-	p.mu.Lock()
-	layerByFile := map[string]int{}
-	for _, l := range hydrated.Layers {
-		for _, f := range l.Files {
-			layerByFile[f.Path] = l.ID
-		}
-	}
-	p.layerByFile = layerByFile
-	p.mu.Unlock()
-	p.republishFindingsWithLayers()
-	p.finishPass(PassLayers)
-	p.setResult(Result{LayersPath: layersPath})
-	p.opts.progress("layers written")
-	return layersPath, nil
-}
-
-// sketchEntry mirrors one hunkSketchJSON element for splicing.
-type sketchEntry struct {
-	ID        string            `json:"id"`
-	Hunks     []json.RawMessage `json:"hunks"`
-	MoreHunks int               `json:"moreHunks,omitempty"`
-}
-
-// describeContextJSON renders what the describe pass summarizes from: per
-// file its manifest id, layer, and hunk sketch (new-file ranges plus
-// changed lines, truncated). Derived from the bounded model-facing diff,
-// so prompt size stays within the diff budget. Sketch hunks splice
-// verbatim — one serialization, no re-modeling. It also returns the input
-// coverage the rendered context implies: manifest files whose sketches
-// carry hunks versus manifest files the context elided (no entry or an
-// empty hunks list — logs, generated dumps, budget drops), so the pass can
-// report what the model actually saw (QALAMIO-62).
-func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.LayersJSON) (jsonBytes []byte, withContent, elided int) {
-	titleOf := make(map[int]string, len(hydrated.Layers))
-	descOf := make(map[int]string, len(hydrated.Layers))
-	layerOf := make(map[string]int)
-	for _, l := range hydrated.Layers {
-		titleOf[l.ID] = l.Title
-		descOf[l.ID] = l.Description
-		for _, f := range l.Files {
-			layerOf[f.Path] = l.ID
-		}
-	}
-	byPath := make(map[string]ManifestFile, len(m.Files))
-	for _, mf := range m.Files {
-		byPath[mf.Path] = mf
-	}
-	var sketches []sketchEntry
-	if err := json.Unmarshal(hunkSketchJSON(bounded, m), &sketches); err != nil {
-		sketches = nil
-	}
-	sketchByID := make(map[string]*sketchEntry, len(sketches))
-	for i := range sketches {
-		sketchByID[sketches[i].ID] = &sketches[i]
-	}
-	var b strings.Builder
-	b.WriteString("[")
-	first := true
-	for _, f := range gitdiff.ParseUnified(bounded) {
-		if f.Path == "" {
-			continue
-		}
-		mf, ok := byPath[f.Path]
-		if !ok {
-			continue
-		}
-		if !first {
-			b.WriteString(",")
-		}
-		first = false
-		lid := layerOf[f.Path]
-		fmt.Fprintf(&b, `{"id":%s,"layer":%d,"layerTitle":%s,"layerDescription":%s,"hunks":`,
-			quoteJSON(mf.ID), lid, quoteJSON(titleOf[lid]), quoteJSON(descOf[lid]))
-		hunks := 0
-		if sk, ok := sketchByID[mf.ID]; ok && sk.Hunks != nil {
-			hunks = len(sk.Hunks)
-			b.WriteString("[")
-			for i, h := range sk.Hunks {
-				if i > 0 {
-					b.WriteString(",")
-				}
-				b.Write(h)
-			}
-			b.WriteString("]")
-		} else {
-			b.WriteString("[]")
-		}
-		if hunks > 0 {
-			withContent++
-		}
-		b.WriteString("}")
-	}
-	b.WriteString("]")
-	return []byte(b.String()), withContent, len(m.Files) - withContent
-}
-
-// doDescribe runs the prose pass over the validated grouping: per-hunk
-// change summaries with attention severities, per-file one-liners, and the
-// run's two-sentence overview summary. It merges
-// everything into layers-output.json (grouping untouched) and restages it.
-// Unknown file ids fail the pass; unusable summaries drop with a note.
-func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
-	p.startPass(PassDescribe)
-	p.opts.progress(fmt.Sprintf("describing %d files (AI agent)", len(p.manifest.Files)))
-	bounded, err := os.ReadFile(st.DiffPath)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("read staged diff: %w", err))
-	}
-	stagedLayers, err := stagedLayersPath(st)
-	if err != nil {
-		return "", p.failPass(PassDescribe, err)
-	}
-	layersRaw, err := os.ReadFile(stagedLayers)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("read staged layers: %w", err))
-	}
-	hydrated, err := changestack.LoadLayersJSONReader(string(layersRaw))
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("staged layers invalid: %w", err))
-	}
-	descJSON, describeWith, describeElided := describeContextJSON(string(bounded), p.manifest, hydrated)
-	payload, err := p.promptPayload(PassDescribe, runner, st, "describe-context.json", descJSON)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
-	}
-	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, describePrompt, map[string]string{
-		"__DESCRIBE_CONTEXT__": payload,
-	}, promptReadFiles(runner, payload)...))
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassDescribe, describeWith, describeElided)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
-	}
-	described, err := DecodeDescribe(raw)
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("describe pass produced invalid output: %w", err))
-	}
-	// Supplementary summaries are sanitized, not strictly validated:
-	// unusable entries drop with a note while unknown ids fail the pass.
-	files := make([]GroupingFile, 0, len(described.Files))
-	for _, f := range described.Files {
-		files = append(files, GroupingFile{ID: f.ID, Summary: f.Summary, Summaries: f.Summaries})
-	}
-	if err := sanitizeFileSummaries(p.manifest, files, string(PassDescribe), p.opts.progress); err != nil {
-		return "", p.failPass(PassDescribe, err)
-	}
-	merged, err := ApplyDescribeOutput(layersRaw, p.manifest, DescribeOutput{Files: describeFiles(files), Summary: described.Summary}, p.opts.progress)
-	if err != nil {
-		return "", p.failPass(PassDescribe, err)
-	}
-	layersPath := filepath.Join(p.runArtifactDir(), "layers-output.json")
-	if err := writeJSONFile(layersPath, merged); err != nil {
-		return "", p.failPass(PassDescribe, err)
-	}
-	if _, err := stageLayersFile(st, merged); err != nil {
-		return "", p.failPass(PassDescribe, err)
-	}
-	p.setResult(Result{LayersPath: layersPath})
-	p.finishPass(PassDescribe)
-	p.opts.progress("summaries written")
-	return layersPath, nil
-}
-
-// describeFiles converts sanitized grouping files back to describe shape.
-func describeFiles(files []GroupingFile) []DescribeFile {
-	out := make([]DescribeFile, 0, len(files))
-	for _, f := range files {
-		out = append(out, DescribeFile{ID: f.ID, Summary: f.Summary, Summaries: f.Summaries})
-	}
-	return out
-}
-
-// stagedLayersPath locates the staged layers copy for passes that run
-// after grouping (describe reads it; restoreLayers re-adopts it).
-func stagedLayersPath(st stagedRun) (string, error) {
-	path := filepath.Join(st.InputsDir, "layers.json")
-	if !fileExists(path) {
-		return "", fmt.Errorf("staged layers not found (layering must land first)")
-	}
-	return path, nil
-}
-
-// doDiagrams runs the diagrams pass over the validated grouping: one
-// model call with per-layer diff slices (QALAMIO-55 — its own pass, so a
-// slow describe no longer blocks diagrams and retry/log granularity is
-// independent). Diagrams enhance: any failure soft-fails the pass row
-// (kept visible with its retry affordance) and leaves the run healthy;
-// the merge proceeds with whatever diagrams exist.
-func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st stagedRun) {
-	p.startPass(PassDiagrams)
-	p.opts.progress("drawing sequence diagrams (AI agent)")
-	doc, err := loadStagedLayerContext(st)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, err)
-		return
-	}
-	validIDs := make(map[int]bool, len(doc.Layers))
-	for _, l := range doc.Layers {
-		validIDs[l.ID] = true
-	}
-	diagramsWith, diagramsElided := layerContextCoverage(doc)
-	docRaw, err := json.Marshal(doc)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("render layer context: %w", err))
-		return
-	}
-	layersVal, err := p.promptPayload(PassDiagrams, runner, st, "diagrams-layers.json", docRaw)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage layer context: %w", err))
-		return
-	}
-	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, diagramsPrompt, map[string]string{
-		"__LAYERS_JSON__": layersVal,
-	}, promptReadFiles(runner, layersVal)...))
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassDiagrams, diagramsWith, diagramsElided)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
-		return
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
-		return
-	}
-	diags, err := DecodeDiagrams(raw, validIDs)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass produced invalid output: %w", PassDiagrams, err))
-		return
-	}
-	p.mu.Lock()
-	p.layerDiagrams = diags
-	p.mu.Unlock()
-	p.finishPass(PassDiagrams)
-	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(diags)))
 }
 
 // getLayerDiagrams returns the stashed layer diagrams for the merge.
@@ -1268,115 +917,6 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 		return nil
 	}
 	return keep
-}
-
-// doSecurity runs the diff security pass in one invocation over the whole
-// bounded diff: candidates are validated against the global evidence
-// registry, then policy-filtered, optionally corroborated, and mapped into
-// the public concern shape by Go.
-func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
-	p.opts.progress("security pass (AI agent)")
-	p.startPass(PassSecurity)
-	prompt, err := p.analysisPrompt(runner, st, PassSecurity, securityPrompt)
-	if err != nil {
-		return "", p.failPass(PassSecurity, err)
-	}
-	securityWith, securityElided := reviewContextCoverage(p.reviewCtx)
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassSecurity, securityWith, securityElided)
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-	}
-	cands, err := DecodeCandidates(raw)
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
-	}
-	p.mu.Lock()
-	reg := p.reg
-	p.mu.Unlock()
-	kept, err := ValidateCandidatesForPass("security", cands, reg)
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
-	}
-	diag := func(msg string) { p.opts.progress(msg) }
-	kept = applyPolicyFilters(kept, diag)
-	second := p.runCorroboration(ctx, PassSecuritySecond, p.opts.SecuritySecond, st, kept, NeedsSecuritySecondOpinion(p.reviewCtx, kept))
-	kept = reconcile(kept, second, reg, diag)
-	p.mu.Lock()
-	p.securityCands = kept
-	layerByFile := p.layerByFile
-	p.mu.Unlock()
-	art, err := json.Marshal(securityArtifact(mapSecurityCandidates(kept, reg, layerByFile, diag)))
-	if err != nil {
-		return "", p.failPass(PassSecurity, err)
-	}
-	securityPath := filepath.Join(p.runArtifactDir(), "security-output.json")
-	if err := writeJSONFile(securityPath, art); err != nil {
-		return "", p.failPass(PassSecurity, err)
-	}
-	p.finishPass(PassSecurity)
-	p.setResult(Result{SecurityPath: securityPath})
-	p.opts.progress("security written")
-	return securityPath, nil
-}
-
-// doReview runs the strict bug-hunting pass: v2 candidates are validated,
-// policy-filtered, optionally corroborated, and mapped into the public
-// finding shape by Go (evidence resolved to files and lines; deletion
-// findings anchored to their insertion points). It reads only the staged
-// diff and manifest — never the security pass's output.
-func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
-	p.opts.progress("review pass (AI agent)")
-	p.startPass(PassReview)
-	prompt, err := p.analysisPrompt(runner, st, PassReview, reviewPrompt)
-	if err != nil {
-		return "", p.failPass(PassReview, err)
-	}
-	reviewWith, reviewElided := reviewContextCoverage(p.reviewCtx)
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassReview, reviewWith, reviewElided)
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-	}
-	cands, err := DecodeCandidates(raw)
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
-	}
-	p.mu.Lock()
-	reg := p.reg
-	p.mu.Unlock()
-	kept, err := ValidateCandidatesForPass("review", cands, reg)
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
-	}
-	diag := func(msg string) { p.opts.progress(msg) }
-	kept = applyPolicyFilters(kept, diag)
-	second := p.runCorroboration(ctx, PassReviewSecond, p.opts.ReviewSecond, st, kept, NeedsReviewSecondOpinion(p.reviewCtx, kept))
-	kept = reconcile(kept, second, reg, diag)
-	p.mu.Lock()
-	p.reviewCands = kept
-	layerByFile := p.layerByFile
-	p.mu.Unlock()
-	art, err := json.Marshal(reviewArtifact(mapReviewCandidates(kept, reg, layerByFile, diag)))
-	if err != nil {
-		return "", p.failPass(PassReview, err)
-	}
-	reviewPath := filepath.Join(p.runArtifactDir(), "review-output.json")
-	if err := writeJSONFile(reviewPath, art); err != nil {
-		return "", p.failPass(PassReview, err)
-	}
-	p.finishPass(PassReview)
-	p.setResult(Result{ReviewPath: reviewPath})
-	p.opts.progress("review written")
-	return reviewPath, nil
 }
 
 // doMerge combines the validated pass outputs into the merged

@@ -45,22 +45,13 @@ const (
 	PassIdle PassStatus = "idle"
 )
 
-// Pass titles for human-readable progress and the UI.
-var passTitles = map[PassName]string{
-	PassLayers:   "Layering",
-	PassDescribe: "Summaries",
-	PassSecurity: "Security analysis",
-	PassReview:   "Code review",
-	PassDiagrams: "Diagrams",
-}
-
-// Title returns the pass's human-readable display name. The registry is
-// the single source of truth — display names are data on the pass, never
-// duplicated at call sites. Unknown names (second-opinion runners) fall
-// back to their raw name.
+// Title returns the pass's human-readable display name. The pass registry
+// (the five pass objects, see pass.go) is the single source of truth —
+// display names are data on the pass, never duplicated at call sites.
+// Unknown names (second-opinion runners) fall back to their raw name.
 func (n PassName) Title() string {
-	if t, ok := passTitles[n]; ok {
-		return t
+	if pass, ok := passByName[n]; ok {
+		return pass.Title()
 	}
 	return string(n)
 }
@@ -115,7 +106,11 @@ type Pipeline struct {
 	// merge cannot overwrite a newer complete artifact during a retry.
 	mergeMu sync.Mutex
 	opts    Options
-	passes  []PassState
+	// impls are the five pass objects in pipeline order (pass.go). All
+	// mutable state stays on the Pipeline — the passes are stateless
+	// strategies orchestrated through the Pass interface.
+	impls  []Pass
+	passes []PassState
 	// result accumulates artifact paths as passes complete so a retry keeps
 	// upstream outputs.
 	result Result
@@ -158,20 +153,21 @@ type Pipeline struct {
 // NewPipeline builds the state machine for one run. All passes start pending.
 func NewPipeline(opts Options) *Pipeline {
 	runners := opts.runners("", "")
-	passes := make([]PassState, 0, 5)
-	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity, PassReview, PassDiagrams} {
+	p := &Pipeline{opts: opts, impls: fivePasses(),
+		stagedInputs:  map[PassName][]PassInputFile{},
+		invocationSeq: map[PassName]int{},
+	}
+	p.passes = make([]PassState, 0, len(p.impls))
+	for _, pass := range p.impls {
+		name := pass.Name()
 		r := runners[name]
-		passes = append(passes, PassState{
+		p.passes = append(p.passes, PassState{
 			Name:    name,
-			Title:   name.Title(),
+			Title:   pass.Title(),
 			Status:  PassPending,
 			Harness: harnessDisplayName(r.Bin),
 			Model:   r.Model,
 		})
-	}
-	p := &Pipeline{opts: opts, passes: passes,
-		stagedInputs:  map[PassName][]PassInputFile{},
-		invocationSeq: map[PassName]int{},
 	}
 	if opts.RepoPath != "" {
 		p.statePath = DefaultStatePath(opts.RepoPath)
