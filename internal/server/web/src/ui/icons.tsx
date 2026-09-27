@@ -102,6 +102,12 @@ export const IconX = (p: P) => (
   </svg>
 );
 
+export const IconStop = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 export const IconCopy = (p: P) => (
   <svg {...base(p)}>
     <rect x="9" y="9" width="12" height="12" rx="2" />

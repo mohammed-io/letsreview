@@ -16,3 +16,9 @@ func setProcessGroup(_ *syscall.SysProcAttr) {}
 func killProcessGroup(pid int) error {
 	return errors.New("process-group cleanup unsupported on windows")
 }
+
+// terminateProcessGroup mirrors killProcessGroup on windows: unsupported.
+// exec's WaitDelay escalation falls back to the direct-child kill.
+func terminateProcessGroup(pid int) error {
+	return errors.New("process-group cleanup unsupported on windows")
+}

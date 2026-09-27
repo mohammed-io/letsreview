@@ -29,6 +29,8 @@ func TestIsAgyRunner(t *testing.T) {
 		{"codex", RunnerConfig{Bin: "codex"}, false},
 		{"unknown bin", RunnerConfig{Bin: "bogus-harness"}, false},
 		{"test fake", cannedRunner{out: "{}"}, false},
+		{"logged agy", loggedRunner{name: PassLayers, inner: RunnerConfig{Bin: "agy"}}, true},
+		{"logged fake", loggedRunner{name: PassLayers, inner: cannedRunner{out: "{}"}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

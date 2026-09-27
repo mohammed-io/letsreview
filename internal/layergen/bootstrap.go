@@ -36,12 +36,21 @@ const maxAgyInlinePromptBytes = 32 << 10
 // empty).
 const fileRefNotice = "\n\nNote: any @-referenced payload in this prompt was already expanded inline by the runner before you received it. Do not attempt to read any files; there is nothing else to read."
 
-// isAgyRunner reports whether r is a live agy harness invocation. Test
-// fakes (any AgentRunner that is not a RunnerConfig) never take the
-// file-ref path, so existing prompt-content assertions keep passing.
+// isAgyRunner reports whether r is a live agy harness invocation, seeing
+// through wrappers such as loggedRunner. Test fakes (any AgentRunner
+// that is not a RunnerConfig underneath) never take the file-ref path,
+// so existing prompt-content assertions keep passing.
 func isAgyRunner(r AgentRunner) bool {
-	cfg, ok := r.(RunnerConfig)
-	if !ok {
+	var cfg RunnerConfig
+	switch c := innerRunner(r).(type) {
+	case RunnerConfig:
+		cfg = c
+	case *RunnerConfig:
+		if c == nil {
+			return false
+		}
+		cfg = *c
+	default:
 		return false
 	}
 	caps, err := harnessCaps(cfg.Bin)
@@ -49,6 +58,19 @@ func isAgyRunner(r AgentRunner) bool {
 		return false
 	}
 	return caps.Name == "agy"
+}
+
+// innerRunner unwraps runners that decorate another runner (loggedRunner
+// records pass logs around the resolved adapter) so harness detection
+// always sees the concrete adapter that will execute.
+func innerRunner(r AgentRunner) AgentRunner {
+	for {
+		u, ok := r.(interface{ unwrap() AgentRunner })
+		if !ok {
+			return r
+		}
+		r = u.unwrap()
+	}
 }
 
 // stagePromptPayload writes content as a staged input and returns the

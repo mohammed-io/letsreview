@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,14 @@ type AgentRunner interface {
 	Run(ctx context.Context, prompt string) (string, error)
 }
 
+// StreamedRunner is implemented by runners that can surface raw harness
+// stdout while the subprocess runs — the live CI-style pass log. The sink
+// is per-invocation state: set it immediately before Run, clear after.
+type StreamedRunner interface {
+	AgentRunner
+	SetOutputSink(w io.Writer)
+}
+
 // RunnerConfig describes the AI agent CLI invocation.
 type RunnerConfig struct {
 	// Bin selects the agent harness CLI. Only harnesses whose installed
@@ -80,7 +89,15 @@ type RunnerConfig struct {
 	ScratchDir string
 	// Timeout bounds the agent run. Default 30m.
 	Timeout time.Duration
+
+	// sink receives raw stdout while the subprocess runs (live pass
+	// logs). Set via SetOutputSink; value semantics keep it out of
+	// comparisons and copies never share it across invocations.
+	sink io.Writer
 }
+
+// SetOutputSink wires the live stdout sink (StreamedRunner). Nil disables.
+func (c *RunnerConfig) SetOutputSink(w io.Writer) { c.sink = w }
 
 func (c RunnerConfig) withDefaults() RunnerConfig {
 	if c.Bin == "" {
@@ -205,7 +222,7 @@ func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout+10*time.Second)
 	defer cancel()
 
-	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir))
+	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir), c.sink)
 	if err != nil {
 		return "", err
 	}
@@ -216,10 +233,12 @@ func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 }
 
 // execBounded runs bin with args in dir: the child starts in its own
-// process group, stdout/stderr are bounded, the group is killed on context
-// completion (so harness descendants die with the pass), and error tails
-// are secret-redacted.
-func execBounded(ctx context.Context, bin string, args []string, dir string) (string, error) {
+// process group, stdout/stderr are bounded, the group is signalled on
+// context completion (SIGTERM first via cmd.Cancel, SIGKILL after
+// cmd.WaitDelay — a cancelled pass lets the harness flush before it dies),
+// and error tails are secret-redacted. stream, when non-nil, receives raw
+// stdout chunks while the subprocess runs (live pass logs).
+func execBounded(ctx context.Context, bin string, args []string, dir string, stream io.Writer) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	sys := &syscall.SysProcAttr{}
 	setProcessGroup(sys)
@@ -231,8 +250,16 @@ func execBounded(ctx context.Context, bin string, args []string, dir string) (st
 	var stdout, stderr limitedBuffer
 	stdout.limit = maxStdoutBytes
 	stderr.limit = maxStderrBytes
-	cmd.Stdout = &stdout
+	if stream != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, stream)
+	} else {
+		cmd.Stdout = &stdout
+	}
 	cmd.Stderr = &stderr
+	// Cancel gracefully: the whole group gets SIGTERM (cmd.Cancel fires on
+	// ctx completion), and the stdlib escalates to SIGKILL after WaitDelay.
+	cmd.Cancel = func() error { return terminateProcessGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = 3 * time.Second
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("%s: %w", bin, err)
 	}
@@ -254,13 +281,24 @@ func execBounded(ctx context.Context, bin string, args []string, dir string) (st
 			return "", fmt.Errorf("%s exited with error: %s", bin, redactSecrets(tail))
 		}
 	case <-ctx.Done():
-		// Kill the whole process group: the harness and any tool
-		// subprocesses it spawned.
-		if pgid := cmd.Process.Pid; pgid > 0 {
-			_ = killProcessGroup(pgid)
+		// cmd.Cancel already SIGTERMed the group; the stdlib escalates the
+		// direct child to SIGKILL after WaitDelay. Descendants ignoring
+		// SIGTERM are swept with a group-wide SIGKILL after the grace
+		// window.
+		select {
+		case <-done:
+		case <-time.After(4 * time.Second):
+			if pgid := cmd.Process.Pid; pgid > 0 {
+				_ = killProcessGroup(pgid)
+			}
+			<-done
 		}
-		<-done
 		tail := lastLines(stderr.String(), 4)
+		if tail == "" {
+			// Provider errors (quota, no-route) ride stdout (opencode and
+			// friends); the trap/exit output of a stopped harness does too.
+			tail = lastLines(stdout.String(), 4)
+		}
 		msg := "canceled or timed out"
 		if ctx.Err() == context.DeadlineExceeded {
 			msg = "timed out"

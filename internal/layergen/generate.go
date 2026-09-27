@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
@@ -1371,7 +1372,8 @@ func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
 		}
 	}
 	if inner == nil {
-		inner = cfg
+		// Addressable so the StreamedRunner sink reaches the adapter.
+		inner = &cfg
 	}
 	if p.opts.OnPassLog == nil {
 		return inner
@@ -1382,7 +1384,9 @@ func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
 // loggedRunner records every harness invocation's stdout (and failure)
 // through Options.OnPassLog — the capture point for CI-style pass logs.
 // It wraps the resolved runner, whatever tier produced it, so attempts and
-// second opinions land in the same pass log.
+// second opinions land in the same pass log. StreamedRunner adapters emit
+// their stdout live: the pass log grows while the harness runs instead of
+// landing in one batch at exit.
 type loggedRunner struct {
 	name  PassName
 	inner AgentRunner
@@ -1390,28 +1394,98 @@ type loggedRunner struct {
 }
 
 func (l loggedRunner) Run(ctx context.Context, prompt string) (string, error) {
+	hook := l.p.opts.OnPassLog
+	if hook == nil {
+		return l.inner.Run(ctx, prompt)
+	}
+	// Header first, exactly where it sat when invocations logged in one
+	// batch — the concatenated log is byte-identical, just earlier.
+	hook(l.name, invocationHeader(l.inner))
+	var streamed atomic.Bool
+	if sr, ok := l.inner.(StreamedRunner); ok {
+		ps := newPassLogStreamer(func(chunk string) {
+			streamed.Store(true)
+			hook(l.name, chunk)
+		})
+		sr.SetOutputSink(ps)
+		defer func() {
+			ps.flush()
+			sr.SetOutputSink(nil)
+		}()
+	}
 	out, err := l.inner.Run(ctx, prompt)
-	if hook := l.p.opts.OnPassLog; hook != nil {
-		hook(l.name, formatPassLog(l.inner, out, err))
+	if err != nil {
+		hook(l.name, fmt.Sprintf("\n[harness error] %v\n", err))
+	} else if !streamed.Load() {
+		// Non-streaming runners (test fakes) log their output in one batch.
+		hook(l.name, out)
 	}
 	return out, err
 }
 
-// formatPassLog renders one invocation as an appendable chunk: a header
-// naming the harness (fakes identify themselves), the raw stdout, and the
-// runner error when the invocation failed.
-func formatPassLog(inner AgentRunner, out string, err error) string {
-	var b strings.Builder
-	if rc, ok := inner.(RunnerConfig); ok {
-		fmt.Fprintf(&b, "[harness %s · model %s]\n", rc.Bin, rc.Model)
-	} else {
-		b.WriteString("[fake runner]\n")
+// unwrap exposes the decorated runner so harness detection (see
+// bootstrap.go innerRunner) reaches the concrete adapter.
+func (l loggedRunner) unwrap() AgentRunner { return l.inner }
+
+// invocationHeader names the runner behind one invocation: the harness
+// bin/model for subprocess adapters, a marker for test fakes.
+func invocationHeader(inner AgentRunner) string {
+	var bin, model string
+	ok := false
+	switch c := inner.(type) {
+	case RunnerConfig:
+		bin, model, ok = c.Bin, c.Model, true
+	case *RunnerConfig:
+		if c != nil {
+			bin, model, ok = c.Bin, c.Model, true
+		}
 	}
-	b.WriteString(out)
-	if err != nil {
-		fmt.Fprintf(&b, "\n[harness error] %v\n", err)
+	if !ok {
+		return "[fake runner]\n"
 	}
-	return b.String()
+	return fmt.Sprintf("[harness %s · model %s]\n", bin, model)
+}
+
+// passLogStreamer coalesces raw harness stdout into OnPassLog chunks: at
+// most one flush per 200ms (plus the caller's final flush), so a verbose
+// harness cannot turn every spinner tick into a database append plus a
+// full-log SSE frame. Safe for concurrent writes — exec's stdout copy
+// goroutine is the only writer, but the final flush races the timer.
+type passLogStreamer struct {
+	hook  func(chunk string)
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	timer *time.Timer
+}
+
+func newPassLogStreamer(hook func(chunk string)) *passLogStreamer {
+	return &passLogStreamer{hook: hook}
+}
+
+// Write implements io.Writer (the exec stdout sink).
+func (s *passLogStreamer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf.Write(p)
+	if s.timer == nil {
+		s.timer = time.AfterFunc(200*time.Millisecond, s.flush)
+	}
+	return len(p), nil
+}
+
+// flush publishes everything buffered so far. Safe to call twice.
+func (s *passLogStreamer) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.buf.Len() == 0 {
+		return
+	}
+	s.hook(s.buf.String())
+	s.buf.Reset()
 }
 
 // stagedRun is the private per-run workspace handed to agent subprocesses:

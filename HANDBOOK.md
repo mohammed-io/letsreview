@@ -884,6 +884,7 @@ GET  /api/projects/{projectID}/change-stack/pipeline
 GET  /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>
 GET  /api/projects/{projectID}/change-stack/pipeline/stream   (Server-Sent Events)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
+POST /api/projects/{projectID}/change-stack/pipeline/stop
 ```
 
 ### Pass logs (CI-style)
@@ -898,6 +899,23 @@ this on the **Pipeline page** (sidebar → Pipeline): pass list on the left,
 the selected pass's agent output on the right, tail-following while the
 pass runs. Pass titles in the sidebar generation card link to the same
 page.
+
+Harness stdout streams live: the subprocess adapter feeds raw stdout
+through a coalescing sink (at most one captured chunk per 200ms), so the
+log — and each SSE `log` frame — grows while the harness runs instead of
+landing in one batch at exit. Each invocation opens with a
+`[harness <bin> · model <model>]` header line, and a failed invocation
+appends a `[harness error] …` tail (stderr first, stdout fallback,
+secret-redacted — also on the cancel path, so a stopped pass carries its
+last output).
+
+**Stop**: `POST .../change-stack/pipeline/stop` gracefully stops the
+project's live run or lone-pass retry (`202 {"status":"stopping"}`;
+`409` when nothing is in flight). The run's contexts cancel and every
+harness process group receives SIGTERM, escalating to SIGKILL after a 3s
+grace; the affected passes fail with the cancellation reason and the run
+lands errored — retryable like any other failure. The Pipeline page shows
+a Stop button above the output box while a pass runs.
 
 ### Pipeline status stream (SSE)
 
@@ -1674,6 +1692,7 @@ GET /api/projects/{projectID}/change-stack/pipeline
 GET /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>  (captured agent stdout per pass)
 GET /api/projects/{projectID}/change-stack/pipeline/stream   (SSE: pipeline status until terminal)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
+POST /api/projects/{projectID}/change-stack/pipeline/stop  (graceful: SIGTERM to harness process groups, 3s grace)
 POST /api/projects/{projectID}/apply-suggestion    (write a suggested change into the working tree)
 GET /api/projects/{projectID}/reviews              (submitted review history, newest first)
 GET /demo.json                                     (bundled demo stack for static preview)

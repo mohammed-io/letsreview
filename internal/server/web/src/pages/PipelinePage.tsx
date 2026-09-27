@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   formatDuration,
   passElapsed,
   retryPipeline,
+  stopPipeline,
   usePassLog,
   usePipeline,
 } from "../lib/pipeline";
@@ -11,6 +12,7 @@ import { routeToHash, type PipelinePass } from "../types";
 import {
   IconCheckCircle,
   IconRefresh,
+  IconStop,
   IconSpinner,
   IconX,
 } from "../ui/icons";
@@ -160,12 +162,25 @@ function PassLogPane({
   const running = pass.status === "running";
   const log = usePassLog(projectID, pass.name, running);
   const preRef = useRef<HTMLPreElement | null>(null);
+  const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
     if (running && preRef.current) {
       preRef.current.scrollTop = preRef.current.scrollHeight;
     }
   }, [log, running]);
+
+  const stop = async () => {
+    setStopping(true);
+    try {
+      await stopPipeline(projectID);
+    } catch {
+      // The SSE pass events carry the real outcome; a failed stop request
+      // (e.g. the run finished first) needs no extra UI state here.
+    } finally {
+      setStopping(false);
+    }
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -179,6 +194,22 @@ function PassLogPane({
           <span className="ml-auto truncate font-mono text-2xs text-crit" title={pass.error}>
             {pass.error}
           </span>
+        ) : null}
+        {running ? (
+          <button
+            type="button"
+            className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-2xs font-semibold transition-colors ${
+              stopping
+                ? "cursor-wait border-ink-500 text-txt-faint"
+                : "border-crit/50 text-crit hover:bg-crit/10"
+            }`}
+            disabled={stopping}
+            title="Gracefully stop this pass (SIGTERM to the harness process group, SIGKILL after 3s)"
+            onClick={() => void stop()}
+          >
+            {stopping ? <IconSpinner size={12} /> : <IconStop size={12} />}
+            {stopping ? "Stopping…" : "Stop"}
+          </button>
         ) : null}
       </div>
       <pre

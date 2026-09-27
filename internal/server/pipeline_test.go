@@ -766,3 +766,46 @@ func TestPipelineLogEndpoint(t *testing.T) {
 		t.Fatalf("log payload missing fields, got %s", body)
 	}
 }
+
+// TestPipelineStopCancelsLiveRun drives POST .../pipeline/stop against a
+// gated run: the tracked context cancels, the blocked pass fails with the
+// cancellation reason, and the run row lands errored. An idle project
+// answers 409.
+func TestPipelineStopCancelsLiveRun(t *testing.T) {
+	repo := makeRepo(t)
+	gate := newGated(sseLayersBody)
+	app := newTestServer(t, repo, WithPipelineOptions(layergen.Options{
+		OutDir:  filepath.Join(t.TempDir(), "pipe"),
+		Timeout: 30 * time.Second,
+		Exec:    execPasses(gate, nil, nil, nil),
+	}))
+	projectID := onlyProjectID(t, app)
+
+	// Nothing in flight: conflict.
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/stop"), nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("idle stop: expected 409, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Start a run and let it block on the gated layers pass.
+	rec = httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/retry"), strings.NewReader(`{}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start: expected 202, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	waitForRunState(t, app, store.RunRunning)
+
+	rec = httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, scopedPath(projectID, "/change-stack/pipeline/stop"), nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stop: expected 202, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	run := waitForRunState(t, app, store.RunErrored)
+	if !strings.Contains(strings.ToLower(run.ErrorMessage), "cancel") {
+		t.Fatalf("expected a cancellation reason in the run error, got %q", run.ErrorMessage)
+	}
+	if _, ok := app.pipelines[projectID]; ok && app.pipelines[projectID].Running() {
+		t.Fatal("pipeline still running after stop")
+	}
+}

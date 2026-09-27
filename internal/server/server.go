@@ -862,6 +862,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline", s.projectPipeline)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/log", s.projectPipelineLog)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/retry", s.projectPipelineRetry)
+	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/stop", s.projectPipelineStop)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/stream", s.projectPipelineStream)
 
 	// The offline demo stack ships in the binary so the UI can preview

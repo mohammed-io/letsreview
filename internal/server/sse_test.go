@@ -111,9 +111,9 @@ func disconnect(_ *testing.T, resp *http.Response) { _ = resp.Body.Close() }
 // Canned pass payloads (same shapes the shell-script fakes emit; the
 // response parser accepts bare JSON too).
 const (
-	sseLayersBody   = `{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}`
-	sseDescribeBody = `{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}`
-	sseEmptyPass    = `{"schemaVersion":2,"candidates":[],"empty":true}`
+	sseLayersBody    = `{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}`
+	sseDescribeBody  = `{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}`
+	sseEmptyPass     = `{"schemaVersion":2,"candidates":[],"empty":true}`
 	sseEmptyDiagrams = `{"diagrams":[],"empty":true}`
 )
 

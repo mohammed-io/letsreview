@@ -879,6 +879,33 @@ func (s *Server) projectPipelineLog(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// projectPipelineStop serves POST /api/projects/{projectID}/change-stack/
+// pipeline/stop — gracefully stops the project's live pipeline run or
+// lone-pass retry. Every tracked run context cancels; layergen SIGTERMs
+// each harness process group (SIGKILL after a 3s grace), the affected
+// passes fail with the cancellation reason, and the run lands in the
+// store as errored — retryable like any other failure. Answers 409 when
+// nothing is running.
+func (s *Server) projectPipelineStop(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if _, ok := s.project(projectID); !ok {
+		writeError(w, http.StatusNotFound, errors.New("project not found"))
+		return
+	}
+	s.pipelineMu.Lock()
+	set := s.pipelineCancels[projectID]
+	if len(set) == 0 {
+		s.pipelineMu.Unlock()
+		writeError(w, http.StatusConflict, errors.New("no pipeline run in progress"))
+		return
+	}
+	for entry := range set {
+		entry.fn()
+	}
+	s.pipelineMu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "stopping"})
+}
+
 func (s *Server) projectPipelineRetry(w http.ResponseWriter, r *http.Request) {
 	s.pipelineRetryFor(w, r, r.PathValue("projectID"))
 }

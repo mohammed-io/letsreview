@@ -282,6 +282,29 @@ export async function retryPipeline(
   );
 }
 
+/**
+ * Gracefully stop the project's live pipeline run (or lone-pass retry):
+ * the server cancels the run contexts, the harness process groups get
+ * SIGTERM (SIGKILL after a 3s grace), and the affected passes fail with
+ * the cancellation reason. 409 when nothing is running.
+ */
+export async function stopPipeline(projectID: string): Promise<void> {
+  const res = await fetch(
+    `/api/projects/${projectID}/change-stack/pipeline/stop`,
+    { method: "POST" },
+  );
+  if (!res.ok) {
+    let detail = `stop: ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) detail = body.error;
+    } catch {
+      // Non-JSON body: keep the status-code fallback.
+    }
+    throw new Error(detail);
+  }
+}
+
 /** Short human duration matching the CLI ("12s", "3m41s"). */
 export function formatDuration(ms: number): string {
   const s = Math.round(ms / 1000);
