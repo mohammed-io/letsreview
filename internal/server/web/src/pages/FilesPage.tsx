@@ -16,6 +16,7 @@ import {
   step,
 } from "../components/canvas/selection";
 import { FileCard } from "./layer/DiffViewer";
+import { DiffViewToggle } from "../components/DiffViewToggle";
 import SummariesRail from "./layer/SummariesRail";
 
 /**
@@ -182,6 +183,9 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
     <div className="flex h-full min-w-0 flex-1 flex-row bg-[#0d0d0f]">
       <div className="h-full min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1500px] flex-col gap-3 p-4">
+        <div className="flex justify-end">
+          <DiffViewToggle />
+        </div>
         {files.map((f, i) => (
           <div
             key={f.path}

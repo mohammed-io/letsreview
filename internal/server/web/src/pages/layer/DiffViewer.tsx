@@ -509,7 +509,12 @@ export function FileCard({
 
   // Flat row model for the canvas renderer — one slot per changed/context
   // line or collapsed bar; numbering comes straight from parseUnifiedDiff.
-  const canvasRows = useMemo(() => buildCanvasRows(sections), [sections]);
+  // Split mode (QALAMIO-51) pairs dels with adds for side-by-side columns.
+  const ui = useUi();
+  const canvasRows = useMemo(
+    () => buildCanvasRows(sections, ui.diffView),
+    [sections, ui.diffView],
+  );
 
   // Line comments anchor to new-file line numbers when possible (the server's
   // line convention); deleted lines only claim a number when no added line

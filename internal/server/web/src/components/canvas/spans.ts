@@ -106,20 +106,23 @@ function gpuRuns(spans: GpuSpan[], start: number, end: number, raw: string): Cod
 export function planRowRuns(
   row: CanvasRow,
   hi: FileHighlightState | null,
+  cell?: { kind: string; oldNo: number; newNo: number; text: string },
 ): CodeRun[] | null {
-  const side = row.kind === "add" ? hi?.new : hi?.old;
-  const no = row.kind === "add" ? row.newNo : row.oldNo;
-  if (!side || no <= 0) return regexRuns(row.text);
+  const kind = cell ? cell.kind : row.kind;
+  const text = cell ? cell.text : row.text;
+  const side = kind === "add" ? hi?.new : hi?.old;
+  const no = kind === "add" ? cell ? cell.newNo : row.newNo : cell ? cell.oldNo : row.oldNo;
+  if (!side || no <= 0) return regexRuns(text);
   const range = side.offsets.get(no);
-  if (!range) return regexRuns(row.text);
+  if (!range) return regexRuns(text);
   const raw = side.text.slice(range[0], range[1]);
   if (side.spans) {
     // Verified slice: raw text must expand to exactly the row text.
-    if (expandTabs(raw) !== row.text) return regexRuns(row.text);
+    if (expandTabs(raw) !== text) return regexRuns(text);
     return gpuRuns(side.spans, range[0], range[1], raw);
   }
   // Parse still in flight → paint plain mono and swap in when it resolves;
   // lexer dead (or nothing parsed) → regex tokenizer fallback.
-  if (side.failed || raw.length === 0) return regexRuns(row.text);
+  if (side.failed || raw.length === 0) return regexRuns(text);
   return null;
 }

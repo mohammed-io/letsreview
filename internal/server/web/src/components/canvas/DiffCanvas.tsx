@@ -166,18 +166,61 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   // highlight state — a new state (spans resolved, model refreshed) starts a
   // fresh cache, so pending rows re-plan exactly once per resolution.
   const runsRef = useRef<WeakMap<CanvasRow, CodeRun[] | null> | null>(null);
+  const rightRunsRef = useRef<WeakMap<CanvasRow, CodeRun[] | null> | null>(null);
   const runsCache = useMemo(() => new WeakMap<CanvasRow, CodeRun[] | null>(), [hi]);
+  const rightRunsCache = useMemo(() => new WeakMap<CanvasRow, CodeRun[] | null>(), [hi]);
 
-  /** Plan (or fetch cached) runs for one row. */
-  const runsFor = (row: CanvasRow): CodeRun[] | null => {
-    const cache = runsRef.current;
+  /** Plan (or fetch cached) runs for one row — or its right split cell. */
+  const runsFor = (
+    row: CanvasRow,
+    cell?: { kind: string; oldNo: number; newNo: number; text: string },
+  ): CodeRun[] | null => {
+    const cache = cell ? rightRunsRef.current : runsRef.current;
     if (!cache) return null;
     let runs = cache.get(row);
     if (runs === undefined) {
-      runs = planRowRuns(row, hiRef.current);
+      runs = planRowRuns(row, hiRef.current, cell);
       cache.set(row, runs);
     }
     return runs;
+  };
+
+  /** Paint one code column: token runs when planned, plain mono otherwise,
+   * truncated to the column width (split mode halves). */
+  const paintCode = (
+    ctx: CanvasRenderingContext2D,
+    row: CanvasRow,
+    text: string,
+    x: number,
+    width: number,
+    cw: number,
+    y: number,
+    cell?: { kind: string; oldNo: number; newNo: number; text: string },
+  ) => {
+    if (!text) return;
+    const maxChars = Math.max(0, Math.floor(width / cw) - 1);
+    const clipped = text.length > maxChars ? text.slice(0, maxChars) : text;
+    const runs = runsFor(row, cell);
+    ctx.font = CODE_FONT;
+    ctx.textAlign = "left";
+    if (runs && runs.length > 0) {
+      let font = CODE_FONT;
+      for (const run of runs) {
+        if (!run.text) continue;
+        if (run.col >= clipped.length) continue;
+        const runText = run.text.length > clipped.length - run.col ? run.text.slice(0, clipped.length - run.col) : run.text;
+        const want = run.style?.italic ? ITALIC_CODE_FONT : CODE_FONT;
+        if (want !== font) {
+          ctx.font = want;
+          font = want;
+        }
+        ctx.fillStyle = run.style?.color || COLORS.code;
+        ctx.fillText(runText, x + run.col * cw, y + LINE_HEIGHT / 2 + 0.5);
+      }
+    } else {
+      ctx.fillStyle = COLORS.code;
+      ctx.fillText(clipped, x, y + LINE_HEIGHT / 2 + 0.5);
+    }
   };
 
   const metrics = useMemo(() => measureRows(rows), [rows, fontTick]);
@@ -190,17 +233,31 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       if (r.kind === "collapsed") continue;
-      const line = r.kind === "add" ? r.newNo : r.kind === "del" && !addNewNos.has(r.oldNo) ? r.oldNo : -1;
+      // Anchor line: new side where one exists; deletions anchor their old
+      // number unless an added line claims it (split rows resolve the same
+      // way — the right cell is the new side).
+      const right = r.right;
+      const line =
+        right && right.kind === "add"
+          ? right.newNo
+          : right && right.kind === "ctx"
+            ? right.newNo
+            : r.kind === "del" && !addNewNos.has(r.oldNo)
+              ? r.oldNo
+              : -1;
       const comments = line >= 0 ? commentsByLine.get(line) : undefined;
       const findings = line >= 0 ? findingsByLine.get(line) : undefined;
       if (comments?.length || findings?.length) {
         byRow.set(i, { comments: comments ?? [], findings: findings ?? [] });
       }
-      if (
-        composer &&
-        ((composer.kind === "add" && r.kind === "add" && r.newNo === composer.line) ||
-          (composer.kind === "del" && r.kind === "del" && r.oldNo === composer.line))
-      ) {
+      const composerMatches =
+        (composer &&
+          ((composer.kind === "add" &&
+            ((right && right.kind === "add" && right.newNo === composer.line) ||
+              (!right && r.kind === "add" && r.newNo === composer.line))) ||
+            (composer.kind === "del" && r.kind === "del" && r.oldNo === composer.line))) ||
+        false;
+      if (composerMatches) {
         composerRow = i;
       }
     }
@@ -274,6 +331,67 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
         ctx.fillText("›", 12, y + LINE_HEIGHT / 2 + 0.5);
         ctx.fillStyle = COLORS.collapsedText;
         ctx.fillText(`${row.count} unmodified lines`, 32, y + LINE_HEIGHT / 2 + 0.5);
+        continue;
+      }
+      if (m.splitMid > 0 && row.right) {
+        // Side-by-side: old column left of the divider, new column right
+        // of it. The unified gutter (old numbers) serves the left column;
+        // the same offsets repeat shifted right for the new column.
+        const rightGutterX = m.splitMid;
+        const rightCodeX = rightGutterX + m.gutterWidth;
+        // column backgrounds + bars
+        if (row.kind !== "ctx") {
+          ctx.fillStyle = COLORS.delBg;
+          ctx.fillRect(0, y, m.splitMid, LINE_HEIGHT);
+          ctx.fillStyle = COLORS.delBar;
+          ctx.fillRect(0, y, 2, LINE_HEIGHT);
+        }
+        if (row.right.kind !== "ctx" && row.right.kind !== "empty") {
+          ctx.fillStyle = COLORS.addBg;
+          ctx.fillRect(m.splitMid, y, w - m.splitMid, LINE_HEIGHT);
+          ctx.fillStyle = COLORS.addBar;
+          ctx.fillRect(m.splitMid, y, 2, LINE_HEIGHT);
+        }
+        // selection tints (full row, both columns)
+        if (i === selRange.cursor) {
+          ctx.fillStyle = COLORS.cursorTint;
+          ctx.fillRect(0, y, w, LINE_HEIGHT);
+        } else if (i >= selRange.lo && i <= selRange.hi) {
+          ctx.fillStyle = COLORS.rangeTint;
+          ctx.fillRect(0, y, w, LINE_HEIGHT);
+        }
+        // divider
+        ctx.fillStyle = COLORS.collapsedBorder;
+        ctx.fillRect(m.splitMid, y, 1, LINE_HEIGHT);
+        // left gutter (old no) + marker
+        ctx.font = NUM_FONT;
+        ctx.textAlign = "right";
+        ctx.fillStyle = COLORS.gutter;
+        if (row.oldNo > 0) ctx.fillText(String(row.oldNo), m.oldNumRight, y + LINE_HEIGHT / 2 + 0.5);
+        if (row.kind === "del") {
+          ctx.textAlign = "left";
+          ctx.fillStyle = COLORS.delMarker;
+          ctx.fillText("−", m.markerX, y + LINE_HEIGHT / 2 + 0.5);
+        }
+        // right gutter (new no) + marker
+        ctx.font = NUM_FONT;
+        ctx.textAlign = "right";
+        ctx.fillStyle = COLORS.gutter;
+        if (row.right.newNo > 0) {
+          ctx.fillText(String(row.right.newNo), rightGutterX + m.newNumRight, y + LINE_HEIGHT / 2 + 0.5);
+        }
+        if (row.right.kind === "add") {
+          ctx.textAlign = "left";
+          ctx.fillStyle = COLORS.addMarker;
+          ctx.fillText("+", rightGutterX + m.markerX, y + LINE_HEIGHT / 2 + 0.5);
+        }
+        // left code
+        paintCode(ctx, row, row.text, m.gutterWidth, m.splitMid - m.gutterWidth, cw, y);
+        // right code (empty filler cells paint nothing)
+        if (row.right.kind !== "empty" && row.right.text) {
+          const cell = { kind: row.right.kind, oldNo: row.oldNo, newNo: row.right.newNo, text: row.right.text };
+          paintCode(ctx, row, row.right.text, rightCodeX, m.contentWidth - rightCodeX, cw, y, cell);
+        }
         continue;
       }
       if (row.kind !== "ctx") {
@@ -385,8 +503,9 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   // Fresh token runs (spans resolved or failed) → repaint with the new plan.
   useEffect(() => {
     runsRef.current = runsCache;
+    rightRunsRef.current = rightRunsCache;
     schedulePaint();
-  }, [runsCache, schedulePaint]);
+  }, [runsCache, rightRunsCache, schedulePaint]);
 
   // Selection changed elsewhere (keyboard nav, Esc) → repaint the tints.
   useEffect(() => {
@@ -398,12 +517,20 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
       const m = metricsRef.current;
       const spacer = spacerRef.current;
       if (!m || !spacer) return;
-      // First row whose anchor line matches (added → new no, deleted → old).
+      // First row whose anchor line matches (added → new no, deleted → old;
+      // split rows match either column).
       let row = -1;
       for (let i = 0; i < m.rows.length; i++) {
         const r = m.rows[i];
-        if ((r.kind === "add" && r.newNo === line) || (r.kind === "del" && r.oldNo === line) ||
-            (r.kind === "ctx" && (r.newNo === line || r.oldNo === line))) {
+        if (
+          (r.kind === "add" && r.newNo === line) ||
+          (r.kind === "del" && r.oldNo === line) ||
+          (r.kind === "ctx" && (r.newNo === line || r.oldNo === line)) ||
+          (r.right != null &&
+            ((r.right.kind === "add" && r.right.newNo === line) ||
+              (r.right.kind === "ctx" && r.right.newNo === line) ||
+              (r.kind === "del" && r.oldNo === line)))
+        ) {
           row = i;
           break;
         }
@@ -499,9 +626,45 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
 
   // Hit rows for the visible window (+ data-kbd-* for keyboard flows).
   const hitRows: ReactNode[] = [];
+  const split = metrics.splitMid > 0;
   for (let i = first; i <= last && i < rows.length; i++) {
     const row = rows[i];
     if (row.kind === "collapsed") continue;
+    if (split && row.right) {
+      // Split mode: two click zones — old side comments on the deleted
+      // line, new side on the added line (anchors stay new-side overall).
+      const leftClickable = canComment && onCommentLine && row.kind === "del";
+      const rightClickable =
+        canComment && onCommentLine && (row.right.kind === "add" || row.right.kind === "ctx");
+      hitRows.push(
+        <div key={i} className="absolute left-0 right-0" style={{ top: (i - first) * LINE_HEIGHT, height: LINE_HEIGHT }}>
+          <div
+            data-kbd-file={filePath}
+            data-kbd-kind={row.kind}
+            data-kbd-line={row.oldNo}
+            title={leftClickable ? "Click to comment on this line" : undefined}
+            className="absolute top-0 bottom-0 left-0"
+            style={{ width: metrics.splitMid, cursor: leftClickable ? "pointer" : undefined }}
+            onClick={leftClickable ? () => onCommentLine!("del", row.oldNo) : undefined}
+          />
+          <div
+            title={rightClickable ? "Click to comment on this line" : undefined}
+            className="absolute top-0 bottom-0 right-0"
+            style={{
+              left: metrics.splitMid,
+              width: metrics.contentWidth - metrics.splitMid,
+              cursor: rightClickable ? "pointer" : undefined,
+            }}
+            onClick={
+              rightClickable && row.right.kind !== "empty" && row.right.newNo > 0
+                ? () => onCommentLine!("add", row.right!.newNo)
+                : undefined
+            }
+          />
+        </div>,
+      );
+      continue;
+    }
     const clickable = canComment && onCommentLine && row.kind !== "ctx";
     hitRows.push(
       <div

@@ -13,6 +13,7 @@ import {
   IconX,
 } from "../ui/icons";
 import { IconBtn } from "../ui/kit";
+import { DiffViewToggle } from "../components/DiffViewToggle";
 import { EmptyPassHint, PipelineBanner, PreviousRunNotice } from "../components/PipelineStatus";
 import { DiagramsView } from "./layer/DiagramsView";
 import { FilesView } from "./layer/DiffViewer";
@@ -161,6 +162,7 @@ export default function LayerPage({ layerId }: { layerId: number }) {
         {/* sticky toolbar */}
         <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-ink-700 bg-[#131316]/95 px-6 py-2 backdrop-blur">
           <Segmented view={view} onChange={setView} diagramCount={layer.diagrams.length} />
+          {view === "files" && <DiffViewToggle />}
           {view === "files" && count > 0 && (
             <FilePager files={layer.files} index={cur} onPick={gotoFile} />
           )}

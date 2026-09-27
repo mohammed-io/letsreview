@@ -3,7 +3,7 @@
 // line, or collapsed bar — occupies exactly one fixed-height slot, so the
 // canvas can paint any window with pure arithmetic and the spacer div can
 // size the native scrollbar as rows.length × lineHeight.
-import type { DiffSection } from "../../types";
+import type { DiffRow, DiffSection } from "../../types";
 
 export type CanvasRowKind = "ctx" | "add" | "del" | "collapsed";
 
@@ -19,6 +19,12 @@ export interface CanvasRow {
   count: number;
   /** Index into the source DiffSection[] this row came from. */
   sectionIndex: number;
+  /**
+   * Split mode (QALAMIO-51): the RIGHT (new-side) cell. The row's own
+   * kind/oldNo/text describe the LEFT (old-side) cell. Absent in unified
+   * mode; ctx pairs carry both texts, empty half-sides use kind "empty".
+   */
+  right?: { kind: CanvasRowKind | "empty"; newNo: number; oldNo: number; text: string };
 }
 
 /** Fixed line height: matches the DOM renderer's leading-[22px]. */
@@ -107,6 +113,8 @@ export interface RowMetrics {
   markerX: number;
   /** Canvas CSS width: gutter + widest line + padding (≥ content). */
   contentWidth: number;
+  /** Split mode (QALAMIO-51): x of the old/new divider; 0 in unified. */
+  splitMid: number;
 }
 
 const GUTTER_PAD_L = 8;
@@ -120,10 +128,12 @@ export function measureRows(rows: CanvasRow[]): RowMetrics {
   const cw = charWidth();
   let digits = MIN_DIGITS;
   let maxCols = 0;
+  const split = rows.length > 0 && rows[0].right !== undefined;
   for (const r of rows) {
-    const d = String(Math.max(r.oldNo, r.newNo)).length;
+    const d = String(Math.max(r.oldNo, r.newNo, r.right?.newNo ?? 0)).length;
     if (d > digits) digits = d;
     if (r.text.length > maxCols) maxCols = r.text.length;
+    if (r.right && r.right.text.length > maxCols) maxCols = r.right.text.length;
   }
   const oldNumRight = GUTTER_PAD_L + digits * cw;
   const newNumRight = oldNumRight + (digits + 1) * cw;
@@ -133,6 +143,10 @@ export function measureRows(rows: CanvasRow[]): RowMetrics {
     MAX_CONTENT_WIDTH,
     Math.max(gutterWidth + maxCols * cw + CODE_PAD_R, gutterWidth + 40),
   );
+  // Split mode (QALAMIO-51): two equal code columns; the same offsets as
+  // the unified gutter repeat shifted right of the divider. Long lines
+  // truncate at the column edge.
+  const splitMid = split ? gutterWidth + Math.floor((contentWidth - gutterWidth) / 2) : 0;
   return {
     rows,
     lineHeight: LINE_HEIGHT,
@@ -142,11 +156,12 @@ export function measureRows(rows: CanvasRow[]): RowMetrics {
     newNumRight,
     markerX,
     contentWidth,
+    splitMid,
   };
 }
 
 /** Flatten parseUnifiedDiff sections into the paint-ready row model. */
-export function buildCanvasRows(sections: DiffSection[]): CanvasRow[] {
+export function buildCanvasRows(sections: DiffSection[], mode: "unified" | "split" = "unified"): CanvasRow[] {
   const rows: CanvasRow[] = [];
   for (let si = 0; si < sections.length; si++) {
     const section = sections[si];
@@ -162,19 +177,74 @@ export function buildCanvasRows(sections: DiffSection[]): CanvasRow[] {
       });
       continue;
     }
-    for (const row of section.rows) {
-      rows.push({
-        y: rows.length * LINE_HEIGHT,
-        kind: row.type,
-        oldNo: row.type === "ctx" || row.type === "del" ? row.oldNo : 0,
-        newNo: row.type === "ctx" || row.type === "add" ? row.newNo : 0,
-        text: expandTabs(
-          row.type === "add" ? row.newCode : row.type === "del" ? row.oldCode : row.oldCode,
-        ),
-        count: 0,
-        sectionIndex: si,
-      });
+    if (mode === "unified") {
+      for (const row of section.rows) {
+        rows.push({
+          y: rows.length * LINE_HEIGHT,
+          kind: row.type,
+          oldNo: row.type === "ctx" || row.type === "del" ? row.oldNo : 0,
+          newNo: row.type === "ctx" || row.type === "add" ? row.newNo : 0,
+          text: expandTabs(
+            row.type === "add" ? row.newCode : row.type === "del" ? row.oldCode : row.oldCode,
+          ),
+          count: 0,
+          sectionIndex: si,
+        });
+      }
+      continue;
     }
+    // Split pairing (QALAMIO-51): consecutive dels align index-wise with
+    // consecutive adds; the shorter run gets empty filler cells; context
+    // rows pair 1:1.
+    let dels: DiffRow[] = [];
+    let adds: DiffRow[] = [];
+    const flush = () => {
+      const len = Math.max(dels.length, adds.length);
+      for (let i = 0; i < len; i++) {
+        const d: DiffRow | undefined = dels[i];
+        const a: DiffRow | undefined = adds[i];
+        const del = d?.type === "del" ? d : undefined;
+        const add = a?.type === "add" ? a : undefined;
+        rows.push({
+          y: rows.length * LINE_HEIGHT,
+          kind: del ? "del" : "add",
+          oldNo: del ? del.oldNo : 0,
+          newNo: add ? add.newNo : 0,
+          text: del ? expandTabs(del.oldCode) : "",
+          count: 0,
+          sectionIndex: si,
+          right: {
+            kind: add ? "add" : "empty",
+            newNo: add ? add.newNo : 0,
+            oldNo: 0,
+            text: add ? expandTabs(add.newCode) : "",
+          },
+        });
+      }
+      dels = [];
+      adds = [];
+    };
+    for (const row of section.rows) {
+      if (row.type === "del") {
+        if (adds.length > 0) flush();
+        dels.push(row);
+      } else if (row.type === "add") {
+        adds.push(row);
+      } else {
+        flush();
+        rows.push({
+          y: rows.length * LINE_HEIGHT,
+          kind: "ctx",
+          oldNo: row.oldNo,
+          newNo: row.newNo,
+          text: expandTabs(row.oldCode),
+          count: 0,
+          sectionIndex: si,
+          right: { kind: "ctx", newNo: row.newNo, oldNo: 0, text: expandTabs(row.newCode) },
+        });
+      }
+    }
+    flush();
   }
   return rows;
 }

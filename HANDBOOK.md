@@ -1072,6 +1072,15 @@ files view and layer files view. There is no DOM row renderer anymore.
 - each row shows old + new line numbers and a `+` / `−` / space marker;
   added/deleted rows carry the green/red tints; no soft wrap — long lines
   scroll horizontally within the canvas
+- **side-by-side (split) layout** (QALAMIO-51): the Unified/Split toggle in
+  the layer files toolbar (and above the Files page list) switches the
+  canvas to two equal code columns — old left, new right, divider between,
+  each side with its own line-number gutter. Deleted lines pair with their
+  added counterparts (empty filler where one side has no line); context
+  pairs 1:1; collapsed bars span the full width; long lines truncate at
+  the column edge. Comments anchor identically in both modes: the right
+  column comments on the new-side line, the left column on the deleted
+  line. The choice persists across reloads (sessionStorage)
 - unchanged runs longer than 8 lines collapse behind an "N unmodified
   lines" bar; there is no per-file row cap
 - syntax highlighting paints gpu-lexer token colors onto the canvas. The
