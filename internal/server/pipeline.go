@@ -161,6 +161,28 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 				s.pipelineEvents().publish(projectID, "log", sseLogPayload{Pass: string(pass), Log: rec.Log})
 			}
 		}
+		// Per-invocation input inspector (QALAMIO-65): every invocation's
+		// prompt, command line, and staged payloads persist at invocation
+		// start, queryable while the pass still runs. No SSE event — the
+		// capture is immutable once written, so the UI fetches on demand
+		// (and re-polls while the pass runs). Retries reuse this pipeline's
+		// callbacks, so retried attempts land under the same run row.
+		opts.OnPassInputs = func(pass layergen.PassName, inv layergen.PassInvocation) {
+			capture := store.PassInputs{
+				Invocation: inv.Invocation,
+				Bin:        inv.Bin,
+				Args:       inv.Args,
+				Dir:        inv.Dir,
+				Prompt:     inv.Prompt,
+				Files:      make([]store.PassInputFile, len(inv.Files)),
+			}
+			for i, f := range inv.Files {
+				capture.Files[i] = store.PassInputFile{Name: f.Name, Size: f.Size, Truncated: f.Truncated, Content: f.Content}
+			}
+			if err := s.store.db.AppendPassInputs(rowID, string(pass), capture); err != nil {
+				Log.Error("append pass inputs", "run", rowID, "pass", string(pass), "err", err)
+			}
+		}
 	}
 	pipe = layergen.NewPipeline(opts)
 	s.pipelineMu.Lock()
@@ -410,10 +432,11 @@ func (s *Server) pipelineFinished(projectID string, rowID int64, pipe *layergen.
 	if isCurrent && cur != pipe {
 		return
 	}
-	if err == nil && res.OutDir != "" && res.RunID != "" {
+	if res.OutDir != "" && res.RunID != "" {
 		// QALAMIO-54: the merged findings artifact persists with its run
 		// row; the layers content landed mid-run via OnPass. Re-persist
-		// both — SetRunArtifact is an idempotent upsert.
+		// both even on a sibling failure: validated partial outputs are
+		// useful and must survive restarts. Missing files are a no-op.
 		s.persistRunArtifact(rowID, res.OutDir, res.RunID, store.ArtifactLayers)
 		s.persistRunArtifact(rowID, res.OutDir, res.RunID, store.ArtifactFindings)
 	}
@@ -429,6 +452,8 @@ func (s *Server) persistRunArtifact(rowID int64, outDir, runID, kind string) {
 	if rowID == 0 || outDir == "" || runID == "" {
 		return
 	}
+	s.artifactMu.Lock()
+	defer s.artifactMu.Unlock()
 	content, err := os.ReadFile(filepath.Join(layergen.RunArtifactDir(outDir, runID), artifactFileName(kind)))
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -876,6 +901,54 @@ func (s *Server) projectPipelineLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pass": pass, "runId": run.RunID, "state": run.State,
 		"log": logRec.Log, "truncated": logRec.Truncated, "updatedAt": logRec.UpdatedAt,
+	})
+}
+
+// projectPipelineInputs serves GET /api/projects/{projectID}/change-stack/
+// pipeline/inputs?pass=<name> — the per-invocation input inspector
+// (QALAMIO-65): every harness invocation's full inputs for one pass of the
+// project's newest run — the rendered prompt, the resolved command line
+// (bin + argv + working dir), and the staged payload files with their
+// content. Captured at invocation start, immutable once written, so a
+// running pass already answers with its live invocation. Pass is required;
+// a pass with no captured invocation yet answers 200 with an empty list
+// so the UI can render the collapsed section from the first paint.
+func (s *Server) projectPipelineInputs(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("projectID")
+	if _, ok := s.project(projectID); !ok {
+		writeError(w, http.StatusNotFound, errors.New("project not found"))
+		return
+	}
+	pass := r.URL.Query().Get("pass")
+	switch pass {
+	case "layers", "describe", "security", "review", "diagrams":
+	default:
+		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, review, or diagrams"))
+		return
+	}
+	runs, err := s.store.db.ListRuns(projectID, 1)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(runs) == 0 {
+		writeError(w, http.StatusNotFound, errors.New("no pipeline run for project"))
+		return
+	}
+	run := runs[0]
+	invocations, err := s.store.db.GetPassInputs(run.ID, pass)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"pass": pass, "runId": run.RunID, "state": run.State, "invocations": []any{},
+		})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pass": pass, "runId": run.RunID, "state": run.State, "invocations": invocations,
 	})
 }
 

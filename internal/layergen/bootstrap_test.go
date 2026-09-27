@@ -72,7 +72,7 @@ func TestStagePromptPayload(t *testing.T) {
 func TestPromptPayloadDelivery(t *testing.T) {
 	t.Run("agy stages a file ref", func(t *testing.T) {
 		st := testStagedRun(t)
-		val, err := promptPayload(RunnerConfig{Bin: "agy"}, st, "x.json", []byte("PAYLOAD"))
+		val, err := NewPipeline(Options{}).promptPayload(PassDescribe, RunnerConfig{Bin: "agy"}, st, "x.json", []byte("PAYLOAD"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +86,7 @@ func TestPromptPayloadDelivery(t *testing.T) {
 	for _, bin := range []string{"opencode", "codex"} {
 		t.Run(bin+" stays inline", func(t *testing.T) {
 			st := testStagedRun(t)
-			val, err := promptPayload(RunnerConfig{Bin: bin}, st, "x.json", []byte("PAYLOAD"))
+			val, err := NewPipeline(Options{}).promptPayload(PassDescribe, RunnerConfig{Bin: bin}, st, "x.json", []byte("PAYLOAD"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,21 +120,21 @@ func TestDescribePromptRidesFileRefOnAgy(t *testing.T) {
 	st := testStagedRun(t)
 	runner := RunnerConfig{Bin: "agy"}
 	ctx := `[{"id":"file-1","hunks":[[1,2,"+x"]]}]`
-	val, err := promptPayload(runner, st, "describe-context.json", []byte(ctx))
+	val, err := NewPipeline(Options{}).promptPayload(PassDescribe, runner, st, "describe-context.json", []byte(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	prompt := withFileRefNotice(runner, renderPrompt(describePrompt, map[string]string{
 		"__DESCRIBE_CONTEXT__": val,
-	}))
+	}, promptReadFiles(runner, val)...))
 	if !strings.Contains(prompt, "@inputs/describe-context.json") {
 		t.Fatal("rendered prompt must carry the @ref")
 	}
 	if strings.Contains(prompt, `"hunks"`) {
 		t.Fatal("raw context must not ride inline on agy")
 	}
-	if !strings.Contains(prompt, "already expanded inline") {
-		t.Fatal("prompt must carry the already-inlined notice")
+	if !strings.Contains(prompt, "Read the @-referenced payload files") {
+		t.Fatal("prompt must allow scoped payload file reads")
 	}
 	if len(prompt) > maxAgyInlinePromptBytes {
 		t.Fatalf("inline prompt is %d bytes, over the %d cap", len(prompt), maxAgyInlinePromptBytes)

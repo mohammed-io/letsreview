@@ -11,14 +11,10 @@ import (
 // PassName identifies one review pipeline pass.
 type PassName string
 
-// Pipeline passes. Layering runs first and alone; describe, security and
-// review then run concurrently with each other, because findings map onto
-// layers (and the blast graph needs layer nodes). Describe owns everything
-// prose the layering model must not spend tokens on — per-hunk summaries,
-// per-file one-liners, the overview summary, and sequence diagrams — so
-// layering stays a lean grouping call with a small response. A layer
-// failure stops the run before analysis burns calls against an ungrouped
-// diff.
+// Pipeline passes. Layering runs first and alone; describe, security,
+// review, and diagrams run concurrently afterward. Describe writes hunk
+// and file summaries plus the overview; diagrams independently maps flows.
+// A layer failure prevents downstream analysis from starting.
 const (
 	PassLayers   PassName = "layers"
 	PassDescribe PassName = "describe"
@@ -98,14 +94,17 @@ type PipelineStatus struct {
 	Stale     *bool       `json:"stale,omitempty"`
 }
 
-// Pipeline runs the four review passes in order, recording a PassState per
+// Pipeline runs the five review passes, recording a PassState per
 // pass. It is the state machine behind `letsreview layers` and the server's
 // background generation: the UI polls Snapshot while passes run, and Retry
 // re-runs from a failed (or chosen) pass without redoing upstream work.
 type Pipeline struct {
-	mu     sync.Mutex
-	opts   Options
-	passes []PassState
+	mu sync.Mutex
+	// mergeMu orders snapshot reads and publication so an older partial
+	// merge cannot overwrite a newer complete artifact during a retry.
+	mergeMu sync.Mutex
+	opts    Options
+	passes  []PassState
 	// result accumulates artifact paths as passes complete so a retry keeps
 	// upstream outputs.
 	result Result
@@ -128,13 +127,21 @@ type Pipeline struct {
 	layerByFile   map[string]int
 	securityCands []Candidate
 	reviewCands   []Candidate
-	// layerDiagrams holds the sequence diagrams drawn during layering,
+	// layerDiagrams holds the sequence diagrams from the diagrams pass,
 	// merged into findings-output.json at doMerge time.
 	layerDiagrams []changestack.LayerDiagramsIn
 	// snapshot is the immutable identity of the run that owns the current
 	// artifacts; retries reuse its persisted bytes instead of re-rendering
 	// a possibly-changed working tree.
 	snapshot RunSnapshot
+	// inputsMu guards the per-invocation input registry (QALAMIO-65):
+	// stagedInputs holds the payload files promptPayload staged per pass
+	// since that pass's last invocation, and invocationSeq counts a pass's
+	// invocations (1-based). The parallel tier runs four passes on one
+	// Pipeline, so every touch is mutex-guarded and scoped by pass.
+	inputsMu      sync.Mutex
+	stagedInputs  map[PassName][]PassInputFile
+	invocationSeq map[PassName]int
 }
 
 // NewPipeline builds the state machine for one run. All passes start pending.
@@ -151,7 +158,10 @@ func NewPipeline(opts Options) *Pipeline {
 			Model:   r.Model,
 		})
 	}
-	p := &Pipeline{opts: opts, passes: passes}
+	p := &Pipeline{opts: opts, passes: passes,
+		stagedInputs:  map[PassName][]PassInputFile{},
+		invocationSeq: map[PassName]int{},
+	}
 	if opts.RepoPath != "" {
 		p.statePath = DefaultStatePath(opts.RepoPath)
 	}

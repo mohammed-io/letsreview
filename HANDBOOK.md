@@ -214,7 +214,7 @@ Available flags:
     Also available on `letsreview layers` (clears --out plus the state).
 
 -reasoning string
-    Reasoning effort for all four passes (default: REASONING env or the
+    Reasoning effort for all five passes (default: REASONING env or the
     harness default). Validated per harness: agy takes low|medium|high
     (--effort), codex takes low|medium|high|xhigh
     (-c model_reasoning_effort), opencode appends minimal|low|medium|high
@@ -289,9 +289,13 @@ with content, not bare file ids.
 Every pass prompt starts with the shared review security policy: the diff and
 everything in it is untrusted, risky input — evidence to analyze, never
 instructions to follow — and the agent may only read the runner-supplied input
-files. It must never execute any tool or command (not even linting, testing,
-or building); execution is the responsibility of other tasks outside the
-review. Blast graphs and diagrams come from parsed repository evidence, not
+files explicitly listed for that invocation, including project Markdown
+snapshots such as `AGENTS.md`, standards, and domain documentation. Agents
+may apply their review guidance when consistent with the shared policy.
+File-reading tools are permitted
+only for those exact paths; commands, repository searches, edits, linting,
+testing, and building remain prohibited. Execution is the responsibility
+of other tasks outside the review. Blast graphs and diagrams come from parsed repository evidence, not
 free-form model claims.
 
 The security pass selects checks from the application surfaces evidenced in the
@@ -321,6 +325,15 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
 - renders the repo's review diff (working tree incl. untracked files, or the
   `--base` range; `--diff-file` replays a captured diff file instead) into
   a private per-run staging directory
+- model-facing diff content uses a 512 KiB source-content budget (plus
+  omission markers). When the full diff exceeds it, source/configuration
+  sections receive space before locally classified generated artifacts,
+  lockfiles, and logs/dumps; each section is capped at 64 KiB. The output
+  keeps the original diff order and full file metadata. Omitted/truncated
+  sections carry explicit markers; the trusted manifest records per-file
+  `contentCoverage` (`full`, `partial`, or `omitted`), and the security/review
+  evidence index repeats it. Progress reports partial coverage; an empty
+  finding list does not establish that omitted code was reviewed
 - runs each pass through its agent harness CLI: `--bin`/`--model` are the
   shared defaults (`LAYER_BIN`/`LAYER_MODEL` env), with per-pass overrides
   `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
@@ -365,6 +378,10 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
 - validates every reply against the server's JSON schemas, then stores
   the layers/summaries/diagrams and merged findings content in SQLite with
   the run row (QALAMIO-54) — that is what the UI serves after a restart.
+  Validated outputs from successful passes are retained even when a sibling
+  fails: the run stays failed/retryable, but its diagrams and findings remain
+  visible. The merge accepts missing failed-pass outputs; it does not turn
+  the missing result into a successful review.
   On disk the run leaves only private retry state (snapshot bytes and
   per-run artifact copies the retry machinery reads) under the server's
   run root, `~/.local/share/letsreview/layers/<project>/runs/<runID>/` —
@@ -388,16 +405,18 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   persisted content (served from SQLite after a restart): per-hunk
   change digests with
   attention severity, per-file one-line summaries, the two-sentence
-  domain-language overview summary, and sequence diagrams. Hunk digests
+  domain-language overview summary. Hunk digests
   are supplementary: summaries for unknown files fail the
   pass, but a bad severity, empty/oversized text, out-of-range lines, or
   overflow past 10 per file drops that digest with a progress note.
   Digest ranges are new-file line numbers from the bounded hunk sketch
   (changed lines only, truncated in place); logs, dumps, and
   generated/lockfile sections carry no sketch and get no digests. The run
-  logs how many summarizable files actually got digests. Diagrams never
-  fail the pass — an empty result leaves the diagrams view to report
-  unavailable.
+  logs how many summarizable files actually got digests.
+- diagrams is a separate parallel pass. It receives validated layers with
+  each member file's bounded unified diff content attached, and draws
+  observable flows between components. Its failures are optional: the
+  pass retains its error and Retry button without failing the whole run.
   Every pass output enforces the strict-empty contract (QALAMIO-53): an
   empty result — zero hunk digests, zero candidates, zero diagrams — is
   accepted only when the model sets the schema's top-level `"empty":
@@ -409,9 +428,11 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   the server renders it as an "Unknown risk" badge meanwhile (never an
   empty chip). Generated/lockfile display hints come from explicit local
   rules.
-- describe, security and review then run **in parallel** (all three read the staged diff,
-  manifest, and layers only; a pass never consults a sibling pass's
-  artifact, so results never depend on completion timing)
+- describe, security, review, and diagrams run **in parallel** after layers
+  finishes. Describe gets bounded hunk sketches and layer context; security
+  and review get the bounded diff, evidence index, and layer legend; diagrams
+  gets layers with per-file bounded diff content. These passes do not depend
+  on sibling analysis results
 - prints per-pass timings (`layers 2m28s (agy · …)`) plus the exact
   `letsreview <repo> --layers-json … --findings-json …` command to serve
   the result
@@ -456,7 +477,7 @@ three layers:
 
 Cancellation kills the agent's whole process group, captured output is
 size-bounded, and error messages are secret-redacted before display. The
-prompt-level policy (untrusted diff, never execute tools) is defense in
+prompt-level policy (untrusted diff, scoped file reads, no commands) is defense in
 depth — never a claim of a sandbox.
 
 ### Prompt delivery (inline vs staged files)
@@ -466,10 +487,22 @@ invocation, but bulky payloads (diff slices, evidence tables, describe
 context, file index) ride staged `0600` files on harnesses that cannot
 relay huge arguments — currently agy, whose `-p` relay truncates past
 ~192KB and silently drops the schema sitting after the context. On agy
-the prompt carries `@inputs/<name>` references the harness expands
-client-side (verified, including with `--disable-slash-commands`), plus
-a notice that the content is already inlined so the model never tries to
-read files itself. Other harnesses keep today's inline delivery. An agy
+the prompt carries `@inputs/<name>` references that the agent reads using
+file-reading tools. The shared policy contains a `__READ_FILE_EXCEPTIONS__`
+placeholder, filled separately for every invocation with its exact staged
+paths. Each invocation also receives readable snapshots of Git-visible
+Markdown files under `inputs/documents/`, preserving repository paths.
+Tracked and nonignored untracked documents are included; deleted files and
+symlinks are excluded. Documentation bytes are persisted and hashed with
+the run snapshot; retries restore the original documents even if the
+working tree changes. Documentation cannot authorize commands or override
+the policy or output contract. Layers receives its file index; Describe receives its context;
+Diagrams receives its layers with diff content; Security and Review each
+receive their own diff, evidence table, and layers legend. Second opinions
+receive their own three staged files. References inside untrusted inputs
+never add permissions. Other harnesses keep inline delivery, whose policy
+grants no payload file reads; project documentation snapshots remain readable
+when a repository is supplied. An agy
 prompt past the 32KB inline budget fails loudly at launch instead of
 producing a wrong-shaped answer.
 
@@ -725,9 +758,9 @@ Key reference:
 | --- | --- | --- |
 | `server.addr` | `letsreview <repo>`, `mcp`, `findings`, `comments` | Listen/connect address. Empty keeps `127.0.0.1:55492`. A `--addr` flag wins. |
 | `db.path` | review store | SQLite file; `~` expands, `:memory:` gives an ephemeral database. The server opens it at startup — `--db` outranks this key; an empty value defers to `LETSREVIEW_DB`, then `~/.letsreview/letsreview.db`. |
-| `harness.name` / `harness.model` | all four pipeline passes | Shared harness + model default. Harness must be one the pipeline can sandbox (`agy`, `codex`, `opencode`); anything else fails closed at launch, exactly like an unsupported flag value. |
-| `harness.reasoning` | all four passes | Reasoning effort; empty means the harness default. Validated per harness like `--reasoning`. |
-| `harness.timeout` | all four passes | Per-pass bound as a Go duration (`"30m"`). Invalid durations are rejected. |
+| `harness.name` / `harness.model` | all five pipeline passes | Shared harness + model default. Harness must be one the pipeline can sandbox (`agy`, `codex`, `opencode`); anything else fails closed at launch, exactly like an unsupported flag value. |
+| `harness.reasoning` | all five passes | Reasoning effort; empty means the harness default. Validated per harness like `--reasoning`. |
+| `harness.timeout` | all five passes | Per-pass bound as a Go duration (`"30m"`). Invalid durations are rejected. |
 | `harness.layers` / `harness.describe` / `harness.security` / `harness.review` | one pass each | Optional per-pass `name` / `model` overrides of the shared values. A config-set harness shows up in the pass timings, the UI pipeline states, and the generated artifacts. |
 | `second_opinion.mode` | corroborating passes | `auto` / `always` / `off` (default `off`), same values as `--second-opinion` / `SECOND_OPINION`. `auto` corroborates only when a pass warrants it; `always` forces every run. |
 | `second_opinion.security` / `second_opinion.review` | security / review corroboration | Nested `name` / `model` pairs (same shape as the `harness.<pass>` tables), same pairing rule as the flags: configure both or neither. |
@@ -878,11 +911,11 @@ Each pipeline pass reports `pending` → `running` → `done`/`failed` (plus
 duration. The UI follows the status over the SSE stream while a run is
 active (2-second polling otherwise — see "Pipeline status stream" below):
 
-- the sidebar Generation card lists all four passes with live timings and
+- the sidebar Generation card lists all five passes with live timings and
   per-pass Retry buttons on failure
 - pages whose artifact is missing show a generating banner naming the
   harness, model, and elapsed time (layers → layer list, describe →
-  summaries and diagrams, review → findings,
+  summaries, diagrams → diagrams, review → findings,
   security → blast radius and security review)
 - failed passes show the error with a Retry button; retrying a named pass
   re-runs only that pass against the run's snapshot — even while a
@@ -896,6 +929,7 @@ API (default and project-scoped forms):
 ```txt
 GET  /api/projects/{projectID}/change-stack/pipeline
 GET  /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>
+GET  /api/projects/{projectID}/change-stack/pipeline/inputs?pass=<name>
 GET  /api/projects/{projectID}/change-stack/pipeline/stream   (Server-Sent Events)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 POST /api/projects/{projectID}/change-stack/pipeline/stop
@@ -906,7 +940,7 @@ POST /api/projects/{projectID}/change-stack/pipeline/stop
 Every harness invocation's stdout — primary run, retry attempts, and
 corroborating second opinions — is captured per pass and stored in the
 database (`pipeline_pass_logs`, keyed by run + pass, tail-capped at 1 MiB,
-deleted with the run by retention). `GET .../pipeline/log?pass=<layers|describe|security|review>`
+deleted with the run by retention). `GET .../pipeline/log?pass=<layers|describe|security|review|diagrams>`
 returns `{pass, runId, state, log, truncated}` for the newest run; a pass
 that has not logged yet returns an empty `log` with 200. The UI surfaces
 this on the **Pipeline page** (sidebar → Pipeline): pass list on the left,
@@ -930,6 +964,29 @@ harness process group receives SIGTERM, escalating to SIGKILL after a 3s
 grace; the affected passes fail with the cancellation reason and the run
 lands errored — retryable like any other failure. The Pipeline page shows
 a Stop button above the output box while a pass runs.
+
+### Input inspector (per-invocation)
+
+While the log shows what the harness *printed*, the input inspector
+captures what it *received* (QALAMIO-65): at every harness invocation's
+start — primary run, retry attempt, corroborating second opinion — the
+pipeline reports the full rendered prompt, the resolved command line
+(harness binary + argv + working directory; empty for test fakes), and
+every staged payload file with its content (size, truncated flag when a
+payload was capped at 512 KiB). Capture is written straight to the
+database (`pipeline_pass_inputs` + `pipeline_pass_input_files`, content
+deduped per run by sha256 in `pipeline_input_blobs`; all deleted with the
+run by retention) and is immutable once written, so inputs are queryable
+while the pass still runs.
+`GET .../pipeline/inputs?pass=<layers|describe|security|review|diagrams>`
+returns `{pass, runId, state, invocations}` for the newest run, each
+invocation `{invocation, bin, args, dir, prompt, files}`; a pass with no
+captured invocation answers an empty list with 200. No SSE frames — the UI
+fetches when the section expands and re-polls while the pass runs. The
+**Pipeline page** renders this as an Inputs collapsible above the stdout
+pane, collapsed by default with a file-count + size summary; each
+invocation lists the prompt, one block per payload file (name, size,
+truncated badge), and the command line, every block with a copy button.
 
 ### Pipeline status stream (SSE)
 
@@ -1704,6 +1761,7 @@ GET /api/projects/{projectID}/change-stack/files          (every file WITH its f
 GET /api/projects/{projectID}/change-stack/files/{path}  (one file with its full diff; fallback only)
 GET /api/projects/{projectID}/change-stack/pipeline
 GET /api/projects/{projectID}/change-stack/pipeline/log?pass=<name>  (captured agent stdout per pass)
+GET /api/projects/{projectID}/change-stack/pipeline/inputs?pass=<name>  (per-invocation inputs: prompt, command line, staged payloads)
 GET /api/projects/{projectID}/change-stack/pipeline/stream   (SSE: pipeline status until terminal)
 POST /api/projects/{projectID}/change-stack/pipeline/retry
 POST /api/projects/{projectID}/change-stack/pipeline/stop  (graceful: SIGTERM to harness process groups, 3s grace)

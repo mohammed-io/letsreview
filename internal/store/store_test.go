@@ -116,11 +116,11 @@ func TestOpenFreshFile(t *testing.T) {
 	if !tableExists(t, db, "migrations") {
 		t.Fatal("migrations table missing after Open")
 	}
-	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 5 {
-		t.Fatalf("migrations rows = %d, want 5 (0001 + v2 ensure + v3 pass logs + v4 run content + v5 identity)", got)
+	if got := mustCount(t, db, `SELECT COUNT(*) FROM migrations`); got != 6 {
+		t.Fatalf("migrations rows = %d, want 6 (0001 + v2 ensure + v3 pass logs + v4 run content + v5 identity + v6 pass inputs)", got)
 	}
-	if got := mustVersion(t, db); got != 5 {
-		t.Fatalf("Version() = %d, want 4", got)
+	if got := mustVersion(t, db); got != 6 {
+		t.Fatalf("Version() = %d, want 6", got)
 	}
 	for _, table := range []string{"projects", "branches", "pipeline_runs"} {
 		if !tableExists(t, db, table) {

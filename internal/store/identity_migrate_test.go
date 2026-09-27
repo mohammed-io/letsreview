@@ -52,8 +52,8 @@ func TestIdentityMigrationRemapsToPathPlusBranch(t *testing.T) {
 	}
 	defer db.Close()
 
-	if got := mustVersion(t, db); got != 5 {
-		t.Fatalf("Version() = %d, want 5 after the identity migration", got)
+	if got := mustVersion(t, db); got != 6 {
+		t.Fatalf("Version() = %d, want 6 after the pending migrations (identity + pass inputs)", got)
 	}
 
 	// The live project remapped: md5(path + NUL + branch), branch recorded.
@@ -121,6 +121,11 @@ func seedV4IdentityDB(t *testing.T, dbPath, repoPath, branch string) {
 		`DROP TABLE projects`,
 		`ALTER TABLE projects_v4 RENAME TO projects`,
 		`DELETE FROM migrations WHERE version >= 5`,
+		// A v4-era binary never shipped the input inspector (0006) either:
+		// drop its tables so the reopen re-applies every pending step.
+		`DROP TABLE IF EXISTS pipeline_pass_input_files`,
+		`DROP TABLE IF EXISTS pipeline_input_blobs`,
+		`DROP TABLE IF EXISTS pipeline_pass_inputs`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("rebuild v4 projects (%s): %v", stmt, err)

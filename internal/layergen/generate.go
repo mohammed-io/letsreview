@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,12 +42,19 @@ var reviewPolicy string
 // renders through this function so the policy can never drift out of a
 // prompt, and placeholders left over from an editing mistake fail loudly
 // in the rendered text instead of silently reaching the model.
-func renderPrompt(tmpl string, vals map[string]string) string {
+func renderPrompt(tmpl string, vals map[string]string, readFiles ...string) string {
 	body := tmpl
 	for k, v := range vals {
 		body = strings.ReplaceAll(body, k, v)
 	}
-	return reviewPolicy + "\n" + body
+	exceptions := "- None. All inputs are inline; no file reads are permitted."
+	if len(readFiles) > 0 {
+		files := append([]string(nil), readFiles...)
+		sort.Strings(files)
+		exceptions = "- " + strings.Join(files, "\n- ")
+	}
+	policy := strings.ReplaceAll(reviewPolicy, "__READ_FILE_EXCEPTIONS__", exceptions)
+	return policy + "\n" + body
 }
 
 // Result carries the written artifact paths. FindingsPath is the merged
@@ -93,7 +101,7 @@ type Options struct {
 	// (else LAYERS_BIN / LAYERS_MODEL env).
 	LayersBin   string
 	LayersModel string
-	// DescribeBin / DescribeModel override the summaries-and-diagrams pass
+	// DescribeBin / DescribeModel override the summaries pass
 	// (else DESCRIBE_BIN / DESCRIBE_MODEL env). It reads code content like
 	// the analysis passes, so it defaults to the shared harness, not the
 	// fast grouping tier.
@@ -134,6 +142,11 @@ type Options struct {
 	// be appended by the caller (CI-style pass logs). The prompt is not
 	// included; output and harness errors are.
 	OnPassLog func(pass PassName, chunk string)
+	// OnPassInputs observes every harness invocation's full inputs — the
+	// rendered prompt, the resolved command line, and the staged payload
+	// files — fired at invocation START (QALAMIO-65), so inputs are
+	// queryable while the pass still runs. It must not block.
+	OnPassInputs func(pass PassName, inv PassInvocation)
 	// Exec overrides the subprocess adapter per pass. Tests use it to
 	// inject fake runners; when nil the RunnerConfig subprocess runs.
 	Exec map[PassName]AgentRunner
@@ -276,7 +289,7 @@ func (o Options) EmptyScope(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// Generate runs the four review passes — lean layering, then summaries &
+// Generate runs five review passes — lean layering, then summaries,
 // diagrams, security analysis, and strict code review concurrently — and
 // writes layers-output.json, security-output.json, review-output.json plus
 // the merged findings-output.json the server consumes via --findings-json.
@@ -311,11 +324,12 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	// persisted so a retry reviews the same diff even if the working tree
 	// moved on. Refresh (a new Run) deliberately starts a new snapshot.
 	snap := RunSnapshot{
-		RunID:      newRunID(),
-		DiffHash:   HashDiff(raw),
-		PolicyHash: policyHash(),
-		BaseRef:    p.opts.BaseRef,
-		CreatedAt:  time.Now().UTC(),
+		RunID:         newRunID(),
+		DiffHash:      HashDiff(raw),
+		PolicyHash:    policyHash(),
+		BaseRef:       p.opts.BaseRef,
+		CreatedAt:     time.Now().UTC(),
+		DocumentsHash: HashDiff(string(st.DocumentsJSON)),
 	}
 	_ = persistSnapshot(p.opts.OutDir, snap, st.InputsDir, []byte(raw))
 	p.mu.Lock()
@@ -462,7 +476,7 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	if err := verifySnapshotBytes(snap, rawBytes); err != nil {
 		return p.retryBlocked(err)
 	}
-	st, reviewCtx, manifest, err := p.stageInputsFromRaw(string(rawBytes))
+	st, reviewCtx, manifest, err := p.stageInputsFromRaw(string(rawBytes), snap)
 	if err != nil {
 		return p.retryBlocked(err)
 	}
@@ -619,7 +633,7 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 	if err := verifySnapshotBytes(snap, rawBytes); err != nil {
 		return p.retryBlocked(err)
 	}
-	st, _, _, err := p.stageInputsFromRaw(string(rawBytes))
+	st, _, _, err := p.stageInputsFromRaw(string(rawBytes), snap)
 	if err != nil {
 		return p.retryBlocked(err)
 	}
@@ -684,13 +698,12 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 	if runErr != nil {
 		return p.outcome(), runErr
 	}
-	// Re-merge when both analysis outputs exist so findings-output.json
+	// Re-merge available successful outputs so findings-output.json
 	// reflects the new artifact. A concurrent sibling finishing at the
-	// same moment merges too — atomic artifact writes make last-writer
-	// converge instead of tearing.
+	// same moment merges too — doMerge serializes snapshot reads through
+	// publication, and the file replacement is atomic.
 	res = p.getResult()
-	if res.SecurityPath != "" && res.ReviewPath != "" &&
-		fileExists(res.SecurityPath) && fileExists(res.ReviewPath) {
+	if res.SecurityPath != "" || res.ReviewPath != "" || len(p.getLayerDiagrams()) > 0 {
 		if merr := p.doMerge(); merr != nil {
 			return p.outcome(), merr
 		}
@@ -739,17 +752,15 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	p.startPass(PassLayers)
 	p.opts.progress(fmt.Sprintf("layering %d files (single pass)", len(p.manifest.Files)))
 	// Bulky payloads ride staged @-references on agy (see bootstrap.go):
-	// the harness sandbox denies every tool use (including file reads),
-	// and agy relays only a fraction of a huge -p argument, so the pass
-	// must need no reads beyond the expanded inputs — same shape as the
-	// security/review passes.
-	indexVal, err := promptPayload(runner, st, "layering-index.json", fileIndexJSON(p.manifest.Files))
+	// the agent may read only its index file under the injected policy.
+	// Commands, other tools, and repository searches remain prohibited.
+	indexVal, err := p.promptPayload(PassLayers, runner, st, "layering-index.json", fileIndexJSON(p.manifest.Files))
 	if err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("stage layering index: %w", err))
 	}
-	prompt := renderPrompt(layeringPrompt, map[string]string{
+	prompt := renderRunPrompt(st, layeringPrompt, map[string]string{
 		"__FILE_INDEX__": indexVal,
-	})
+	}, promptReadFiles(runner, indexVal)...)
 	prompt = withFileRefNotice(runner, prompt)
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
@@ -888,11 +899,9 @@ func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.L
 
 // doDescribe runs the prose pass over the validated grouping: per-hunk
 // change summaries with attention severities, per-file one-liners, and the
-// run's two-sentence overview summary — then sequence diagrams. It merges
+// run's two-sentence overview summary. It merges
 // everything into layers-output.json (grouping untouched) and restages it.
 // Unknown file ids fail the pass; unusable summaries drop with a note.
-// Diagrams enhance — they never fail describe; an empty result just leaves
-// the diagrams view to report unavailable.
 func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.startPass(PassDescribe)
 	p.opts.progress(fmt.Sprintf("describing %d files (AI agent)", len(p.manifest.Files)))
@@ -912,13 +921,13 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("staged layers invalid: %w", err))
 	}
-	payload, err := promptPayload(runner, st, "describe-context.json", describeContextJSON(string(bounded), p.manifest, hydrated))
+	payload, err := p.promptPayload(PassDescribe, runner, st, "describe-context.json", describeContextJSON(string(bounded), p.manifest, hydrated))
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
 	}
-	prompt := withFileRefNotice(runner, renderPrompt(describePrompt, map[string]string{
+	prompt := withFileRefNotice(runner, renderRunPrompt(st, describePrompt, map[string]string{
 		"__DESCRIBE_CONTEXT__": payload,
-	}))
+	}, promptReadFiles(runner, payload)...))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
@@ -999,14 +1008,14 @@ func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st staged
 		p.failPassSoft(PassDiagrams, fmt.Errorf("render layer context: %w", err))
 		return
 	}
-	layersVal, err := promptPayload(runner, st, "diagrams-layers.json", docRaw)
+	layersVal, err := p.promptPayload(PassDiagrams, runner, st, "diagrams-layers.json", docRaw)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage layer context: %w", err))
 		return
 	}
-	prompt := withFileRefNotice(runner, renderPrompt(diagramsPrompt, map[string]string{
+	prompt := withFileRefNotice(runner, renderRunPrompt(st, diagramsPrompt, map[string]string{
 		"__LAYERS_JSON__": layersVal,
-	}))
+	}, promptReadFiles(runner, layersVal)...))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
@@ -1111,6 +1120,27 @@ func reviewArtifact(findings []changestack.Finding) map[string]any {
 	return map[string]any{"findings": findings}
 }
 
+// analysisPrompt stages only this invocation's diff, evidence, and layer
+// legend, then grants file reads for those host-generated references.
+func (p *Pipeline) analysisPrompt(runner AgentRunner, st stagedRun, pass PassName, tmpl string) (string, error) {
+	legend, err := p.stageLayersLegend(runner, st, pass)
+	if err != nil {
+		return "", err
+	}
+	diff, err := p.promptPayload(pass, runner, st, string(pass)+".diff", []byte(st.DiffText))
+	if err != nil {
+		return "", fmt.Errorf("stage %s diff: %w", pass, err)
+	}
+	evidence, err := p.promptPayload(pass, runner, st, string(pass)+".evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
+	if err != nil {
+		return "", fmt.Errorf("stage %s evidence: %w", pass, err)
+	}
+	prompt := renderRunPrompt(st, tmpl, map[string]string{
+		"__DIFF_CONTENT__": diff, "__EVIDENCE_TABLE__": evidence, "__LAYERS_CONTEXT__": legend,
+	}, promptReadFiles(runner, diff, evidence, legend)...)
+	return withFileRefNotice(runner, prompt), nil
+}
+
 // runCorroboration executes a second-opinion pass when the configured mode
 // asks for it. It shares the snapshot identity and prompt policy, never
 // sees the primary candidates, and can never break the primary result: a
@@ -1141,15 +1171,14 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 		Timeout: p.opts.Timeout,
 	}
 	runner := p.execFor(pass, runnerCfg)
-	prompt := renderPrompt(reviewPrompt, map[string]string{
-		"__DIFF_PATH__":     st.DiffPath,
-		"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
-	})
+	tmpl := reviewPrompt
 	if pass == PassSecuritySecond {
-		prompt = renderPrompt(securityPrompt, map[string]string{
-			"__DIFF_PATH__":     st.DiffPath,
-			"__MANIFEST_PATH__": filepath.Join(st.InputsDir, "manifest.json"),
-		})
+		tmpl = securityPrompt
+	}
+	prompt, err := p.analysisPrompt(runner, st, pass, tmpl)
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("%s second opinion input staging failed (primary findings stand): %v", pass, err))
+		return nil
 	}
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
@@ -1181,23 +1210,10 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("security pass (AI agent)")
 	p.startPass(PassSecurity)
-	legendVal, err := p.stageLayersLegend(runner, st, PassSecurity)
+	prompt, err := p.analysisPrompt(runner, st, PassSecurity, securityPrompt)
 	if err != nil {
 		return "", p.failPass(PassSecurity, err)
 	}
-	diffVal, err := promptPayload(runner, st, "security.diff", []byte(st.DiffText))
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("stage security diff: %w", err))
-	}
-	evVal, err := promptPayload(runner, st, "security.evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
-	if err != nil {
-		return "", p.failPass(PassSecurity, fmt.Errorf("stage security evidence: %w", err))
-	}
-	prompt := withFileRefNotice(runner, renderPrompt(securityPrompt, map[string]string{
-		"__DIFF_CONTENT__":   diffVal,
-		"__EVIDENCE_TABLE__": evVal,
-		"__LAYERS_CONTEXT__": legendVal,
-	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
@@ -1247,23 +1263,10 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("review pass (AI agent)")
 	p.startPass(PassReview)
-	legendVal, err := p.stageLayersLegend(runner, st, PassReview)
+	prompt, err := p.analysisPrompt(runner, st, PassReview, reviewPrompt)
 	if err != nil {
 		return "", p.failPass(PassReview, err)
 	}
-	diffVal, err := promptPayload(runner, st, "review.diff", []byte(st.DiffText))
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("stage review diff: %w", err))
-	}
-	evVal, err := promptPayload(runner, st, "review.evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
-	if err != nil {
-		return "", p.failPass(PassReview, fmt.Errorf("stage review evidence: %w", err))
-	}
-	prompt := withFileRefNotice(runner, renderPrompt(reviewPrompt, map[string]string{
-		"__DIFF_CONTENT__":   diffVal,
-		"__EVIDENCE_TABLE__": evVal,
-		"__LAYERS_CONTEXT__": legendVal,
-	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
@@ -1308,22 +1311,32 @@ func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRu
 // doMerge combines the validated pass outputs into the merged
 // findings-output.json the server consumes.
 func (p *Pipeline) doMerge() error {
+	p.mergeMu.Lock()
+	defer p.mergeMu.Unlock()
 	res := p.getResult()
-	securityRaw, err := os.ReadFile(res.SecurityPath)
-	if err != nil {
-		return fmt.Errorf("read security output: %w", err)
+	var security *changestack.SecurityOutput
+	var review *changestack.ReviewOutput
+	// A failed pass may have no artifact. Publish successful siblings;
+	// Run still returns the pass error and keeps its failed state visible.
+	if res.SecurityPath != "" {
+		raw, err := os.ReadFile(res.SecurityPath)
+		if err != nil {
+			return fmt.Errorf("read security output: %w", err)
+		}
+		security, err = changestack.LoadSecurityJSONReader(string(raw))
+		if err != nil {
+			return err
+		}
 	}
-	reviewRaw, err := os.ReadFile(res.ReviewPath)
-	if err != nil {
-		return fmt.Errorf("read review output: %w", err)
-	}
-	security, err := changestack.LoadSecurityJSONReader(string(securityRaw))
-	if err != nil {
-		return err
-	}
-	review, err := changestack.LoadReviewJSONReader(string(reviewRaw))
-	if err != nil {
-		return err
+	if res.ReviewPath != "" {
+		raw, err := os.ReadFile(res.ReviewPath)
+		if err != nil {
+			return fmt.Errorf("read review output: %w", err)
+		}
+		review, err = changestack.LoadReviewJSONReader(string(raw))
+		if err != nil {
+			return err
+		}
 	}
 	merged, err := marshalMerged(security, review, p.getLayerDiagrams())
 	if err != nil {
@@ -1351,7 +1364,7 @@ func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
 		// Addressable so the StreamedRunner sink reaches the adapter.
 		inner = &cfg
 	}
-	if p.opts.OnPassLog == nil {
+	if p.opts.OnPassLog == nil && p.opts.OnPassInputs == nil {
 		return inner
 	}
 	return loggedRunner{name: name, inner: inner, p: p}
@@ -1370,6 +1383,9 @@ type loggedRunner struct {
 }
 
 func (l loggedRunner) Run(ctx context.Context, prompt string) (string, error) {
+	// Input inspector (QALAMIO-65): fire before the harness starts, so the
+	// prompt, command line, and staged payloads are queryable mid-run.
+	l.p.firePassInputs(l.name, l.p.captureInvocation(l.name, l.inner, prompt))
 	hook := l.p.opts.OnPassLog
 	if hook == nil {
 		return l.inner.Run(ctx, prompt)
@@ -1477,7 +1493,9 @@ type stagedRun struct {
 	// The full bounded diff rides the security/review prompts as one
 	// staged file (@-reference, QALAMIO-60 delivery): each pass is a
 	// single harness invocation over the whole change — no slicing.
-	DiffText string
+	DiffText      string
+	DocumentPaths []string
+	DocumentsJSON []byte
 }
 
 func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
@@ -1485,7 +1503,7 @@ func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
 // stageInputsFromRaw stages already-rendered diff bytes into a private
 // 0700 run directory: the diff, the derived trusted manifest, and nothing
 // else. Deterministic — the same bytes always produce the same manifest.
-func (p *Pipeline) stageInputsFromRaw(raw string) (stagedRun, *ReviewContext, DiffManifest, error) {
+func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (stagedRun, *ReviewContext, DiffManifest, error) {
 	runDir, inputs, scratch, err := stageRunDir()
 	if err != nil {
 		return stagedRun{}, nil, DiffManifest{}, err
@@ -1501,6 +1519,10 @@ func (p *Pipeline) stageInputsFromRaw(raw string) (stagedRun, *ReviewContext, Di
 		return stagedRun{}, nil, DiffManifest{}, err
 	}
 	reviewCtx := BuildReviewContext(raw, DefaultContextBudget)
+	reviewCtx.recordContentCoverage([]byte(raw), bounded)
+	if len(reviewCtx.Omitted) > 0 {
+		p.opts.progress(fmt.Sprintf("partial review coverage: %d files have truncated or omitted diff content; the evidence index retains every file", len(reviewCtx.Omitted)))
+	}
 	if _, err := stageFile(inputs, "manifest.json", reviewCtx.JSON()); err != nil {
 		os.RemoveAll(runDir)
 		return stagedRun{}, nil, DiffManifest{}, err
@@ -1516,7 +1538,37 @@ func (p *Pipeline) stageInputsFromRaw(raw string) (stagedRun, *ReviewContext, Di
 		os.RemoveAll(runDir)
 		return stagedRun{}, nil, DiffManifest{}, err
 	}
-	return stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded)}, reviewCtx, manifest, nil
+
+	var documents []string
+	if len(snapshots) > 0 {
+		snap := snapshots[0]
+		data := []byte("[]")
+		if snap.DocumentsHash != "" {
+			data, err = os.ReadFile(filepath.Join(RunArtifactDir(p.opts.OutDir, snap.RunID), "documents.json"))
+			if err == nil && HashDiff(string(data)) != snap.DocumentsHash {
+				err = fmt.Errorf("persisted documentation no longer matches snapshot; start a fresh run")
+			}
+		}
+		if err == nil {
+			documents, err = restoreDocumentation(inputs, data)
+		}
+	} else {
+		documents, err = stageDocumentation(p.opts.RepoPath, inputs)
+	}
+	if err != nil {
+		os.RemoveAll(runDir)
+		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("stage documentation: %w", err)
+	}
+	st := stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded), DocumentPaths: documents}
+	st.DocumentsJSON, err = encodeDocumentation(st)
+	if err == nil {
+		_, err = stageFile(inputs, "project-documents.json", st.DocumentsJSON)
+	}
+	if err != nil {
+		st.remove()
+		return stagedRun{}, nil, DiffManifest{}, err
+	}
+	return st, reviewCtx, manifest, nil
 }
 
 // evidenceTable renders the compact trusted evidence index embedded in the
@@ -1526,6 +1578,9 @@ func evidenceTable(files []ContextFile) string {
 	var b bytes.Buffer
 	for _, cf := range files {
 		fmt.Fprintf(&b, "%s\t%s\t%s +%d/-%d", cf.ID, cf.Path, cf.Status, cf.Added, cf.Deleted)
+		if cf.ContentCoverage != "" {
+			fmt.Fprintf(&b, "\tcontent=%s", cf.ContentCoverage)
+		}
 		for _, ev := range cf.Evidence {
 			if ev.InsertionPoint > 0 {
 				fmt.Fprintf(&b, "\t%s %s %d-%d (insert at %d)", ev.ID, ev.Side, ev.Start, ev.End, ev.InsertionPoint)
@@ -1617,7 +1672,7 @@ func (p *Pipeline) stageLayersLegend(runner AgentRunner, st stagedRun, pass Pass
 	if err != nil {
 		return "", fmt.Errorf("%s pass needs the layer handoff: %w", pass, err)
 	}
-	return promptPayload(runner, st, fmt.Sprintf("%s-layers.md", pass), []byte(layersLegendText(doc)))
+	return p.promptPayload(pass, runner, st, fmt.Sprintf("%s-layers.md", pass), []byte(layersLegendText(doc)))
 }
 
 // startPass marks one pass running (new attempt) and persists the state.

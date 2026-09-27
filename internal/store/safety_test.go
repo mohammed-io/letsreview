@@ -342,8 +342,8 @@ func TestSingleOwnerLock(t *testing.T) {
 		}
 
 		// The owner keeps working; the refused open changed nothing.
-		if got := mustVersion(t, owner); got != 5 {
-			t.Fatalf("owner Version() = %d, want 5 (shipped migrations apply)", got)
+		if got := mustVersion(t, owner); got != 6 {
+			t.Fatalf("owner Version() = %d, want 6 (shipped migrations apply)", got)
 		}
 		if err := owner.Close(); err != nil {
 			t.Fatalf("owner close: %v", err)
@@ -354,8 +354,8 @@ func TestSingleOwnerLock(t *testing.T) {
 			t.Fatalf("open after owner released: %v", err)
 		}
 		defer after.Close()
-		if got := mustVersion(t, after); got != 5 {
-			t.Fatalf("Version() after release = %d, want 5", got)
+		if got := mustVersion(t, after); got != 6 {
+			t.Fatalf("Version() after release = %d, want 6", got)
 		}
 	})
 
@@ -365,8 +365,8 @@ func TestSingleOwnerLock(t *testing.T) {
 		defer first.Close()
 		second := openAt(t, filepath.Join(dir, "two.db"), nil)
 		defer second.Close()
-		if got := mustVersion(t, second); got != 5 {
-			t.Fatalf("second store Version() = %d, want 5", got)
+		if got := mustVersion(t, second); got != 6 {
+			t.Fatalf("second store Version() = %d, want 6", got)
 		}
 	})
 

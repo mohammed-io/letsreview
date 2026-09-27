@@ -45,6 +45,63 @@ export function usePassLog(
   return query.data;
 }
 
+/** One captured invocation of a pass: prompt, command line, staged files. */
+export interface PipelinePassInputFile {
+  name: string;
+  size: number;
+  truncated: boolean;
+  content: string;
+}
+
+export interface PipelinePassInvocation {
+  invocation: number;
+  bin: string;
+  args: string[];
+  dir: string;
+  prompt: string;
+  files: PipelinePassInputFile[];
+}
+
+/** One pass's captured inputs (per-invocation inspector, QALAMIO-65). */
+export interface PipelinePassInputs {
+  pass: string;
+  runId: string;
+  state: string;
+  invocations: PipelinePassInvocation[];
+}
+
+async function fetchPassInputs(
+  projectID: string,
+  pass: string,
+): Promise<PipelinePassInputs> {
+  const res = await fetch(
+    `/api/projects/${projectID}/change-stack/pipeline/inputs?pass=${encodeURIComponent(pass)}`,
+  );
+  if (!res.ok) throw new Error(`pass inputs: ${res.status}`);
+  return (await res.json()) as PipelinePassInputs;
+}
+
+/**
+ * Captured inputs for one pass of the current run (QALAMIO-65). Each
+ * invocation's capture is immutable once written, but a running pass can
+ * start further invocations (second opinions), so while the pass runs the
+ * query re-polls every 2s (stream-open pauses it, like the log); when idle
+ * it fetches once per open.
+ */
+export function usePassInputs(
+  projectID: string,
+  pass: string,
+  running: boolean,
+): PipelinePassInputs | undefined {
+  const live = usePipelineStreamLive(projectID);
+  const query = useQuery({
+    queryKey: keys.passInputs(projectID, pass),
+    queryFn: () => fetchPassInputs(projectID, pass),
+    refetchInterval: running && !live ? 2_000 : false,
+  });
+  return query.data;
+}
+
 /**
  * Live pipeline snapshot for the current project.
  *

@@ -4,13 +4,17 @@ import {
   passElapsed,
   retryPipeline,
   stopPipeline,
+  usePassInputs,
   usePassLog,
   usePipeline,
+  type PipelinePassInvocation,
 } from "../lib/pipeline";
 import { navigate } from "../router";
 import { routeToHash, type PipelinePass } from "../types";
 import {
   IconCheckCircle,
+  IconChevronDown,
+  IconChevronRight,
   IconRefresh,
   IconStop,
   IconSpinner,
@@ -212,6 +216,7 @@ function PassLogPane({
           </button>
         ) : null}
       </div>
+      <PassInputsSection projectID={projectID} pass={pass.name} running={running} />
       <pre
         ref={preRef}
         className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words px-5 py-4 font-mono text-xs leading-5 text-txt-mid"
@@ -227,6 +232,193 @@ function PassLogPane({
           Log truncated — only the tail was kept.
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** Short human byte size ("812 B", "4.2 KB", "1.3 MB"). */
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Copy-to-clipboard affordance: shows a check for a moment after copying. */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="shrink-0 rounded border border-ink-500 px-1.5 py-0.5 text-2xs font-semibold text-txt-faint transition-colors hover:bg-ink-700 hover:text-txt-mid"
+      title={`Copy ${label} to clipboard`}
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(
+          () => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1200);
+          },
+          () => {},
+        );
+      }}
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+/**
+ * One labelled block of the input inspector: a header (label, metadata,
+ * copy button) above a monospaced, scrollable body. Used for the prompt,
+ * each staged payload file, and the command line.
+ */
+function InputBlock({
+  label,
+  meta,
+  text,
+  defaultOpen,
+}: {
+  label: string;
+  meta?: string;
+  text: string;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen ?? true);
+  return (
+    <div className="rounded-md border border-ink-700 bg-ink-800/40">
+      <div className="flex items-center gap-2 px-2.5 py-1.5">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? (
+            <IconChevronDown size={12} className="shrink-0 text-txt-faint" />
+          ) : (
+            <IconChevronRight size={12} className="shrink-0 text-txt-faint" />
+          )}
+          <span className="text-2xs font-semibold text-txt-mid">{label}</span>
+          {meta ? (
+            <span className="truncate font-mono text-2xs text-txt-faint">{meta}</span>
+          ) : null}
+        </button>
+        <CopyButton text={text} label={label} />
+      </div>
+      {open ? (
+        <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words border-t border-ink-700 px-2.5 py-2 font-mono text-2xs leading-4 text-txt-mid">
+          {text}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Per-invocation input inspector (QALAMIO-65): everything a harness
+ * invocation received — the rendered prompt, the staged payload files, and
+ * the resolved command line — in a collapsible section above the stdout
+ * pane. Collapsed by default; the capture lands at invocation start, so
+ * the inputs are already queryable while the pass runs.
+ */
+function PassInputsSection({
+  projectID,
+  pass,
+  running,
+}: {
+  projectID: string;
+  pass: string;
+  running: boolean;
+}) {
+  const inputs = usePassInputs(projectID, pass, running);
+  const [open, setOpen] = useState(false);
+  const invocations = inputs?.invocations ?? [];
+  const fileCount = invocations.reduce((n, inv) => n + inv.files.length, 0);
+  const totalBytes = invocations.reduce(
+    (n, inv) => n + inv.files.reduce((m, f) => m + f.size, 0),
+    0,
+  );
+  const summary =
+    fileCount > 0
+      ? `${fileCount} ${fileCount === 1 ? "file" : "files"} · ${formatBytes(totalBytes)}`
+      : invocations.length > 0
+        ? "prompt only"
+        : running
+          ? "waiting for the first invocation…"
+          : "no payloads staged";
+  return (
+    <div className="border-b border-ink-700">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 px-5 py-2 text-left"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {open ? (
+          <IconChevronDown size={14} className="shrink-0 text-txt-faint" />
+        ) : (
+          <IconChevronRight size={14} className="shrink-0 text-txt-faint" />
+        )}
+        <span className="text-sm font-semibold text-txt-hi">Inputs</span>
+        <span className="font-mono text-2xs text-txt-faint">{summary}</span>
+        <span className="ml-auto text-2xs text-txt-faint">
+          {open ? "hide what the harness received" : "prompt · payloads · command line"}
+        </span>
+      </button>
+      {open ? (
+        <div className="flex max-h-72 flex-col gap-2.5 overflow-auto px-5 pb-3">
+          {invocations.length === 0 ? (
+            <div className="text-2xs text-txt-faint">
+              {running
+                ? "No invocation captured yet — inputs appear the moment the harness starts."
+                : "No harness invocation was captured for this pass."}
+            </div>
+          ) : (
+            invocations.map((inv) => (
+              <InvocationInputs key={inv.invocation} inv={inv} />
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** One invocation's inputs: prompt, staged payloads, command line. */
+function InvocationInputs({ inv }: { inv: PipelinePassInvocation }) {
+  const args = inv.args.length > 0 ? inv.args : null;
+  return (
+    <div className="flex flex-col gap-2">
+      {invocationsLabel(inv.invocation)}
+      {inv.prompt ? (
+        <InputBlock label="Prompt" meta={`${formatBytes(inv.prompt.length)}`} text={inv.prompt} />
+      ) : null}
+      {inv.files.map((f) => (
+        <InputBlock
+          key={f.name}
+          label={f.name}
+          meta={`${formatBytes(f.size)}${f.truncated ? " · truncated" : ""}`}
+          text={f.content}
+        />
+      ))}
+      <InputBlock
+        label="Command line"
+        meta={inv.bin ? undefined : "test fake"}
+        text={
+          args
+            ? `${inv.bin ? inv.bin + " " : ""}${
+                inv.args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")
+              }${inv.dir ? `\n# cwd: ${inv.dir}` : ""}`
+            : inv.dir
+              ? `# cwd: ${inv.dir}`
+              : "(not captured)"
+        }
+      />
+    </div>
+  );
+}
+
+function invocationsLabel(n: number) {
+  return (
+    <div className="font-mono text-2xs text-txt-faint">
+      invocation {n}
     </div>
   );
 }

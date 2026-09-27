@@ -74,6 +74,9 @@ type Server struct {
 	stackMu          sync.Mutex
 	stackBuildMu     sync.Mutex
 	stackCache       map[string]*stackCacheEntry
+	// artifactMu orders file reads with DB writes across concurrent run
+	// and retry callbacks, preventing stale partial content from winning.
+	artifactMu sync.Mutex
 	// pipelineGenOpts templates on-demand pipeline runs (per-pass
 	// harness/model); pipelines tracks one live pipeline per project.
 	// pipelineCancels holds the context cancel func of EVERY live
@@ -861,6 +864,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/projects/{projectID}/reviews", s.projectListReviews)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline", s.projectPipeline)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/log", s.projectPipelineLog)
+	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/inputs", s.projectPipelineInputs)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/retry", s.projectPipelineRetry)
 	s.mux.HandleFunc("POST /api/projects/{projectID}/change-stack/pipeline/stop", s.projectPipelineStop)
 	s.mux.HandleFunc("GET /api/projects/{projectID}/change-stack/pipeline/stream", s.projectPipelineStream)
