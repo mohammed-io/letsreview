@@ -24,7 +24,7 @@ export function FilePager({
       ref={(el) => {
         if (el) registerOutsideClick(el, () => setOpen(false));
       }}
-      className="relative"
+      className="relative shrink-0"
     >
       <div className="flex h-8 items-center rounded-lg border border-ink-600">
         <button
@@ -39,7 +39,7 @@ export function FilePager({
         <button
           type="button"
           title="Jump to file"
-          className="flex h-full items-center gap-1 px-3 text-sm text-txt-mid transition-colors hover:text-txt-hi"
+          className="flex h-full items-center gap-1 whitespace-nowrap px-3 text-sm text-txt-mid transition-colors hover:text-txt-hi"
           onClick={() => setOpen((o) => !o)}
         >
           File {index + 1} of {count}

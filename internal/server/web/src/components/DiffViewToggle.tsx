@@ -9,7 +9,7 @@ export function DiffViewToggle() {
       active ? "bg-ink-600 text-txt-hi" : "text-txt-lo hover:text-txt-mid"
     }`;
   return (
-    <div className="flex rounded-lg border border-ink-600 p-0.5" role="group" aria-label="Diff layout">
+    <div className="flex shrink-0 rounded-lg border border-ink-600 p-0.5" role="group" aria-label="Diff layout">
       <button
         type="button"
         className={btn(diffView === "unified")}

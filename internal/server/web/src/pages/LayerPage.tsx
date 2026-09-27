@@ -36,7 +36,7 @@ function Segmented({
       active ? "bg-ink-600 text-txt-hi" : "text-txt-lo hover:text-txt-mid"
     }`;
   return (
-    <div className="flex rounded-lg border border-ink-600 p-0.5">
+    <div className="flex shrink-0 rounded-lg border border-ink-600 p-0.5">
       <button type="button" className={btn(view === "files")} onClick={() => onChange("files")}>
         <IconFile size={13} />
         Files
@@ -160,13 +160,13 @@ export default function LayerPage({ layerId }: { layerId: number }) {
         </div>
 
         {/* sticky toolbar */}
-        <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-ink-700 bg-[#131316]/95 px-6 py-2 backdrop-blur">
+        <div className="sticky top-0 z-30 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-ink-700 bg-[#131316]/95 px-6 py-2 backdrop-blur">
           <Segmented view={view} onChange={setView} diagramCount={layer.diagrams.length} />
           {view === "files" && <DiffViewToggle />}
           {view === "files" && count > 0 && (
             <FilePager files={layer.files} index={cur} onPick={gotoFile} />
           )}
-          <div className="ml-auto flex gap-1">
+          <div className="ml-auto flex shrink-0 gap-1">
             <IconBtn label="Settings">
               <IconList size={15} />
             </IconBtn>
