@@ -51,6 +51,7 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
 			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+			PassDiagrams: runner,
 		},
 	}
 	ctx := context.Background()
@@ -133,6 +134,7 @@ func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
 			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+			PassDiagrams: runner,
 		},
 	}
 	ctx := context.Background()
@@ -217,6 +219,7 @@ func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
 			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+			PassDiagrams: runner,
 		},
 	}
 	ctx := context.Background()
@@ -273,6 +276,7 @@ func TestRetryBlockedKeepsFailedStateVisible(t *testing.T) {
 		OutDir:   outDir,
 		Exec: map[PassName]AgentRunner{
 			PassLayers: runner, PassDescribe: runner, PassSecurity: runner, PassReview: runner,
+			PassDiagrams: runner,
 		},
 	}
 	ctx := context.Background()

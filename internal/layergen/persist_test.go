@@ -26,6 +26,7 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 	if _, err := pipe.Run(context.Background()); err != nil {
@@ -90,6 +91,7 @@ func TestPipelinePersistSkipsWithoutGitDir(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 	if _, err := pipe.Run(context.Background()); err != nil {

@@ -281,6 +281,7 @@ func TestPipelineStopsAnalysisWhenLayersFail(t *testing.T) {
 			PassLayers:   layersFail,
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 	_, err := pipe.Run(context.Background())

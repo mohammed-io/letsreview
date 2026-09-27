@@ -893,6 +893,7 @@ func TestSecurityAndReviewRunInParallel(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: blockRunner{release: secRelease},
 			PassReview:   blockRunner{release: revRelease},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 

@@ -25,6 +25,7 @@ func TestOnPassLogCapturesHarnessOutput(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 		OnPassLog: func(pass PassName, chunk string) {
 			mu.Lock()
