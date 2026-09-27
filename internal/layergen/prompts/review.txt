@@ -85,3 +85,6 @@ invent ids, paths, or line numbers — the host resolves evidence to exact
 locations itself, including deletion-side findings via the manifest's
 insertion points. Low-confidence suspicions: confidence "medium" — the host
 keeps them out of actionable output.
+If — and only if — nothing qualifies, return schemaVersion 2 with an empty
+candidates array and top-level "empty": true. An unmarked empty result is
+treated as a failure, never as a clean diff.

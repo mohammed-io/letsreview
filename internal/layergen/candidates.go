@@ -33,10 +33,17 @@ type Candidate struct {
 type candidatesEnvelope struct {
 	SchemaVersion int         `json:"schemaVersion"`
 	Candidates    []Candidate `json:"candidates"`
+	// Empty is the model's explicit "nothing qualifies" marker. An
+	// unmarked empty array means the model did not actually answer —
+	// decode fails loudly instead of producing a silent-empty pass.
+	Empty bool `json:"empty,omitempty"`
 }
 
 // DecodeCandidates strictly decodes a v2 response: schema version 2 only,
-// unknown fields rejected, full input consumed.
+// unknown fields rejected, full input consumed. An empty candidates array
+// must carry the explicit "empty": true marker — QALAMIO-53 traced a run
+// where every pass reported done with empty artifacts to models returning
+// bare empty arrays.
 func DecodeCandidates(raw []byte) ([]Candidate, error) {
 	var env candidatesEnvelope
 	if err := decodeStrict(raw, &env); err != nil {
@@ -44,6 +51,10 @@ func DecodeCandidates(raw []byte) ([]Candidate, error) {
 	}
 	if env.SchemaVersion != 2 {
 		return nil, fmt.Errorf("unsupported schemaVersion %d (want 2)", env.SchemaVersion)
+	}
+	if len(env.Candidates) == 0 && !env.Empty {
+		return nil, fmt.Errorf(
+			`candidates array is empty without the "empty": true marker — set top-level "empty": true when the diff genuinely has no findings`)
 	}
 	if len(env.Candidates) > maxFindings {
 		return nil, fmt.Errorf("%d candidates exceeds bound %d", len(env.Candidates), maxFindings)

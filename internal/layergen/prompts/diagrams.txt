@@ -43,4 +43,6 @@ text after the fence. Conform EXACTLY to this schema:
 ```
 
 Layers with no drawable flow are simply absent from the output — never emit
-an empty diagrams array for a layerId.
+an empty diagrams array for a layerId. If — and only if — NO layer has a
+drawable flow, return an empty diagrams array with top-level "empty": true;
+an unmarked empty result is treated as a failure.

@@ -106,11 +106,11 @@ func cannedAgent(t *testing.T) string {
 		"\n```\nDESCRIBE\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  cat <<'SEC'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[]}` +
+		`{"schemaVersion":2,"candidates":[],"empty":true}` +
 		"\n```\nSEC\n" +
 		"else\n" +
 		"  cat <<'REV'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[]}` +
+		`{"schemaVersion":2,"candidates":[],"empty":true}` +
 		"\n```\nREV\n" +
 		"fi\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -250,13 +250,13 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 		"\n```\nLAYERS\n" +
 		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
 		"  cat <<'DESCRIBE'\n```json\n" +
-		`{"files":[{"id":"file-1","summary":"s"}],"summary":"Pipe changes. Nothing risky."}` +
+		`{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}` +
 		"\n```\nDESCRIBE\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  sleep 12\n" +
 		"else\n" +
 		"  cat <<'REV'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[]}` +
+		`{"schemaVersion":2,"candidates":[],"empty":true}` +
 		"\n```\nREV\n" +
 		"fi\n"
 	if err := os.WriteFile(hangSecurity, []byte(hangScript), 0o755); err != nil {

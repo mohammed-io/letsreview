@@ -223,10 +223,20 @@ func TestDecodeDescribe(t *testing.T) {
 		`{"files":[{"id":"file-1"}],"summary":"s","bogus":1}`,
 		`{"files":[{"id":"file-1"}]}`,
 		`not json`,
+		// QALAMIO-53: zero hunk summaries without the marker fails;
+		// key drift ("summaries" instead of "summaries" content) is the
+		// silent-empty shape this contract exists to catch.
+		`{"files":[{"id":"file-1","summary":"one line"}],"summary":"s"}`,
+		`{"files":[{"id":"file-1","summary":"one line","summaries":[]}],"summary":"s"}`,
 	} {
 		if _, err := DecodeDescribe([]byte(bad)); err == nil {
 			t.Fatalf("expected rejection of %q", bad)
 		}
+	}
+	// Explicit empty marker is the only zero-summaries shape that decodes.
+	marked, err := DecodeDescribe([]byte(`{"files":[{"id":"file-1","summary":"one line"}],"summary":"s","empty":true}`))
+	if err != nil || !marked.Empty {
+		t.Fatalf("explicit empty marker must decode: %v", err)
 	}
 }
 

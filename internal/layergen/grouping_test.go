@@ -233,6 +233,8 @@ func TestDecodeDiagrams(t *testing.T) {
 		{"index out of range", `{"diagrams": [{"layerId": 3, "diagrams": [{"title": "T", "participants": ["A", "B"], "messages": [{"from": 0, "to": 5, "label": "L"}]}]}]}`},
 		{"duplicate layer", `{"diagrams": [{"layerId": 3, "diagrams": [{"title": "A", "participants": ["A", "B"], "messages": [{"from": 0, "to": 1, "label": "L"}]}]}, {"layerId": 3, "diagrams": [{"title": "B", "participants": ["A", "B"], "messages": [{"from": 0, "to": 1, "label": "L"}]}]}]}`},
 		{"not json", `no json here`},
+		// QALAMIO-53: an unmarked empty top-level array fails.
+		{"unmarked empty", `{"diagrams": []}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -240,6 +242,11 @@ func TestDecodeDiagrams(t *testing.T) {
 				t.Fatalf("expected rejection for %s", tc.name)
 			}
 		})
+	}
+	// Explicit empty marker is the only empty shape that decodes.
+	marked, err := DecodeDiagrams([]byte(`{"diagrams": [], "empty": true}`), ids)
+	if err != nil || len(marked) != 0 {
+		t.Fatalf("explicit empty marker must decode: %v", err)
 	}
 }
 func TestLayerDiffSectionsBucketByLayer(t *testing.T) {

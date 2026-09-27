@@ -113,7 +113,7 @@ func disconnect(_ *testing.T, resp *http.Response) { _ = resp.Body.Close() }
 const (
 	sseLayersBody   = `{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}`
 	sseDescribeBody = `{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}`
-	sseEmptyPass    = `{"schemaVersion":2,"candidates":[]}`
+	sseEmptyPass    = `{"schemaVersion":2,"candidates":[],"empty":true}`
 )
 
 type fakeRunner struct{ body string }

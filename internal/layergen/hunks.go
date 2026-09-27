@@ -190,6 +190,7 @@ func sanitizeFileSummaries(m DiffManifest, files []GroupingFile, pass string, no
 	for _, mf := range m.Files {
 		spans[mf.ID] = manifestNewSpan(mf)
 	}
+	keptTotal, droppedTotal := 0, 0
 	for i := range files {
 		f := &files[i]
 		if len(f.Summaries) == 0 {
@@ -203,15 +204,22 @@ func sanitizeFileSummaries(m DiffManifest, files []GroupingFile, pass string, no
 		for _, s := range f.Summaries {
 			if reason := dropReason(s, span); reason != "" {
 				note(fmt.Sprintf("%s: dropping hunk summary for %s (%s)", pass, f.ID, reason))
+				droppedTotal++
 				continue
 			}
 			kept = append(kept, s)
+			keptTotal++
 		}
 		if len(kept) > maxHunkSummariesPerFile {
-			note(fmt.Sprintf("%s: keeping %d of %d hunk summaries for %s", pass, maxHunkSummariesPerFile, len(kept), f.ID))
+			before := len(kept)
+			note(fmt.Sprintf("%s: keeping %d of %d hunk summaries for %s", pass, maxHunkSummariesPerFile, before, f.ID))
 			kept = kept[:maxHunkSummariesPerFile]
+			keptTotal -= before - maxHunkSummariesPerFile
 		}
 		f.Summaries = kept
+	}
+	if keptTotal == 0 && droppedTotal > 0 {
+		return fmt.Errorf("%s: all %d hunk summaries were unusable (line ranges outside the diff manifest) — model output does not match the staged diff", pass, droppedTotal)
 	}
 	// Coverage visibility: how many summarizable files actually got
 	// digests. Not a failure — the model budgets a huge diff — but the

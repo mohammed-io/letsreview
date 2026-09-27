@@ -99,6 +99,20 @@ func TestValidateCandidatesForPass(t *testing.T) {
 	if _, err := DecodeCandidates([]byte(`{"schemaVersion":2,"candidates":[],"extra":1}`)); err == nil {
 		t.Fatal("unknown fields must be rejected")
 	}
+
+	// QALAMIO-53: an unmarked empty candidates array is a loud failure —
+	// the silent-empty contract that produced done passes with nothing
+	// in them. Key drift (wrong envelope key) fails strict decode.
+	if _, err := DecodeCandidates([]byte(`{"schemaVersion":2,"candidates":[]}`)); err == nil {
+		t.Fatal("unmarked empty candidates must fail")
+	}
+	if _, err := DecodeCandidates([]byte(`{"schemaVersion":2,"findings":[]}`)); err == nil {
+		t.Fatal("key drift must fail strict decode")
+	}
+	marked, err := DecodeCandidates([]byte(`{"schemaVersion":2,"candidates":[],"empty":true}`))
+	if err != nil || len(marked) != 0 {
+		t.Fatalf("explicit empty marker must decode: %v", err)
+	}
 }
 
 func TestApplyPolicyFilters(t *testing.T) {

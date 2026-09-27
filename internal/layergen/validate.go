@@ -53,6 +53,9 @@ type DescribeFile struct {
 type DescribeOutput struct {
 	Files   []DescribeFile `json:"files"`
 	Summary string         `json:"summary"`
+	// Empty is the model's explicit "no hunks need summarizing" marker;
+	// zero summaries without it fails the pass (QALAMIO-53).
+	Empty bool `json:"empty,omitempty"`
 }
 
 // DecodeDescribe strictly decodes the describe response. Structure,
@@ -80,6 +83,14 @@ func DecodeDescribe(raw []byte) (DescribeOutput, error) {
 	}
 	if err := checkText("summary", d.Summary, maxSummaryLen); err != nil {
 		return DescribeOutput{}, err
+	}
+	total := 0
+	for _, f := range d.Files {
+		total += len(f.Summaries)
+	}
+	if total == 0 && !d.Empty {
+		return DescribeOutput{}, fmt.Errorf(
+			`describe output has no hunk summaries for any file — if none of the hunks need summarizing, set top-level "empty": true`)
 	}
 	return d, nil
 }
@@ -256,6 +267,9 @@ const (
 // DiagramOutput is the diagrams pass's complete response shape.
 type DiagramOutput struct {
 	Diagrams []DiagramLayer `json:"diagrams"`
+	// Empty marks "no layer has a drawable flow"; an unmarked empty
+	// top-level array fails the decode (QALAMIO-53).
+	Empty bool `json:"empty,omitempty"`
 }
 
 // DiagramLayer groups one layer's sequence diagrams by layer id.
@@ -285,6 +299,10 @@ func DecodeDiagrams(raw []byte, validLayerIDs map[int]bool) ([]changestack.Layer
 	var out DiagramOutput
 	if err := decodeStrict(raw, &out); err != nil {
 		return nil, err
+	}
+	if len(out.Diagrams) == 0 && !out.Empty {
+		return nil, fmt.Errorf(
+			`diagrams array is empty without the "empty": true marker — set top-level "empty": true when no layer has a drawable flow`)
 	}
 	seen := map[int]bool{}
 	res := make([]changestack.LayerDiagramsIn, 0, len(out.Diagrams))

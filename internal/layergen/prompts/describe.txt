@@ -47,6 +47,10 @@ to this schema:
       "summaries": [ { "lines": [12, 27], "severity": "medium", "text": "string, 1-2 sentences of domain language" } ]
     }
   ],
-  "summary": "Two sentences: what changed in domain language, then the top reviewer takeaway."
+  "summary": "Two sentences: what changed in domain language, then the top reviewer takeaway.",
+  "empty": false
 }
 ```
+
+Set top-level "empty": true only when genuinely none of the hunks need a
+digest — an unmarked output with zero hunk summaries fails the pass.

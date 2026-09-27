@@ -78,5 +78,6 @@ do not inflate to fit any threshold. Use only evidence ids from the
 manifest; never invent ids, paths, or line numbers — the host resolves
 evidence to exact locations itself. Low-confidence suspicions: use
 confidence "medium"; the host keeps them out of actionable output.
-Emit an empty candidates array when nothing qualifies — an empty result is
-a valid, complete answer and never means the change is secure.
+If — and only if — nothing qualifies, return schemaVersion 2 with an empty
+candidates array and top-level "empty": true. An unmarked empty result is
+treated as a failure, never as a secure diff.

@@ -30,11 +30,17 @@ const cannedDescribe = "```json\n" + `{
 }` + "\n```\n"
 
 const cannedSecurity = "```json\n" + `{
- "schemaVersion":2,"candidates":[]
+ "schemaVersion":2,"candidates":[{"kind":"security","severity":"major","confidence":"high","title":"Unvalidated path join","detail":"e.g. when the caller supplies a relative path, the join escapes the base directory, so a traversal writes outside the intended folder. Fix: reject paths containing .. before joining.","primaryEvidence":"e-1","preconditions":["attacker controls the path argument"],"remediation":"Validate the joined path stays within the base directory.","verification":"Request a traversal path; the write must be rejected."}]
 }` + "\n```\n"
 
 const cannedReview = "```json\n" + `{
  "schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Dropped write loses the update","detail":"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.","primaryEvidence":"e-1","verification":"Write twice and read back; the second value must win."}]
+}` + "\n```\n"
+
+// cannedDiagrams answers the diagrams call: one flow for the single
+// canned layer (hydration assigns layer id 1 to the first grouping layer).
+const cannedDiagrams = "```json\n" + `{
+ "diagrams":[{"layerId":1,"diagrams":[{"title":"Write flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Write the file"}]}]}]
 }` + "\n```\n"
 
 // fakeAgent writes a shell script that prints canned JSON per pass — the
@@ -58,6 +64,8 @@ func fakeAgent(t *testing.T, captureDir string) string {
 		"  cat <<'DESCRIBE'\n" + cannedDescribe + "\nDESCRIBE\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  cat <<'SEC'\n" + cannedSecurity + "\nSEC\n" +
+		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
+		"  cat <<'DIAGRAMS'\n" + cannedDiagrams + "\nDIAGRAMS\n" +
 		"else\n" +
 		"  cat <<'REV'\n" + cannedReview + "\nREV\n" +
 		"fi\n"
@@ -595,8 +603,8 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(securityRaw), "\"blast\"") {
-		t.Fatalf("security artifact malformed: %s", securityRaw)
+	if !strings.Contains(string(securityRaw), "\"SEC-1\"") {
+		t.Fatalf("security artifact lacks the mapped concern: %s", securityRaw)
 	}
 	reviewRaw, err := os.ReadFile(res.ReviewPath)
 	if err != nil {
@@ -609,9 +617,13 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The merged findings carry both the review findings and the security graph.
-	if !strings.Contains(string(findingsRaw), "\"REV-1\"") || !strings.Contains(string(findingsRaw), "\"blast\"") {
-		t.Fatalf("merged findings artifact malformed: %s", findingsRaw)
+	// The merged findings carry the review findings, the security graph
+	// AND the diagrams — the QALAMIO-53 end-to-end join: content produced
+	// by every pass must land in the artifact the server serves.
+	for _, want := range []string{"\"REV-1\"", "\"blast\"", "\"SEC-1\"", "\"Write flow\""} {
+		if !strings.Contains(string(findingsRaw), want) {
+			t.Fatalf("merged findings artifact lacks %s: %s", want, findingsRaw)
+		}
 	}
 	for _, name := range []string{"layers-output.json", "security-output.json", "review-output.json", "findings-output.json"} {
 		if _, err := os.Stat(filepath.Join(out, name)); err != nil {

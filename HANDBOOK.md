@@ -364,6 +364,13 @@ shape the server consumes via `--findings-json`.
   logs how many summarizable files actually got digests. Diagrams never
   fail the pass — an empty result leaves the diagrams view to report
   unavailable.
+  Every pass output enforces the strict-empty contract (QALAMIO-53): an
+  empty result — zero hunk digests, zero candidates, zero diagrams — is
+  accepted only when the model sets the schema's top-level `"empty":
+  true` marker; unmarked empties (and key drift) fail the pass with the
+  marker named in the error, so a lazy model answer can never masquerade
+  as a clean review. If every produced digest falls outside the diff
+  manifest the pass also fails loudly.
   The overview risk is empty (preliminary) until the security pass lands;
   the server renders it as an "Unknown risk" badge meanwhile (never an
   empty chip). Generated/lockfile display hints come from explicit local
