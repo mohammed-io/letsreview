@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +42,11 @@ import { BIGDIFF_MODE } from "./bigdiff";
 // it pins to the scrolling container with zero main-thread work per scroll
 // frame — only the canvas repaint (rAF-aligned) and, when the window slides
 // past the overscan, a small overlay re-render.
+//
+// The canvas fills its card: the element and its DPR-aware backing store
+// track the card body's clientWidth (ResizeObserver-driven, QALAMIO-63), so
+// the page only ever scrolls vertically. Long lines truncate at the column
+// edge — in split mode at the divider, in unified mode at the right edge.
 //
 // Rows paint with gpu-lexer token colors: whole-file old/new text is rebuilt
 // from the diff sections and parsed while the rows are already on screen in
@@ -145,6 +151,10 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     first: 0,
     last: 0,
   });
+  // Card body width (QALAMIO-63): the canvas is container-fit, so metrics
+  // derive from the spacer's clientWidth and re-derive on resize.
+  const [containerW, setContainerW] = useState(0);
+  const containerWRef = useRef(0);
 
   // Latest-model refs: scroll listeners stay bound while props move.
   const metricsRef = useRef<RowMetrics | null>(null);
@@ -223,8 +233,23 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     }
   };
 
-  const metrics = useMemo(() => measureRows(rows), [rows, fontTick]);
+  const metrics = useMemo(() => measureRows(rows, containerW), [rows, fontTick, containerW]);
   metricsRef.current = metrics;
+
+  /** Re-read the spacer's width; a change re-derives metrics and repaints. */
+  const remeasure = useCallback(() => {
+    const spacer = spacerRef.current;
+    if (!spacer) return;
+    const w = spacer.clientWidth;
+    if (w > 0 && w !== containerWRef.current) {
+      containerWRef.current = w;
+      setContainerW(w);
+    }
+  }, []);
+
+  // Measure before the first browser paint so the first committed frame
+  // already carries the real card width.
+  useLayoutEffect(remeasure, [remeasure]);
 
   /** Row index → anchored overlay blocks (comments, findings). */
   const anchors = useMemo(() => {
@@ -284,9 +309,9 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    // The canvas is contentWidth CSS px wide (wider than the pane when code
-    // overflows) — size the backing from the canvas's own box, not the
-    // pane's, or the bitmap stretches and blurs.
+    // The canvas fills the card body (container width, QALAMIO-63) — size
+    // the backing from the canvas's own CSS box × dpr, or the bitmap
+    // stretches and blurs.
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     const bw = Math.round(w * dpr);
@@ -425,29 +450,11 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
         ctx.fillText(row.kind === "add" ? "+" : "−", m.markerX, y + LINE_HEIGHT / 2 + 0.5);
       }
       // code: token runs when highlighting is available, plain mono while
-      // the gpu parse is in flight
+      // the gpu parse is in flight. paintCode truncates at the container
+      // edge (QALAMIO-63) and drops token runs past it — no horizontal
+      // scroll, no partial glyphs at the cut.
       if (row.text) {
-        const runs = runsFor(row);
-        if (runs && runs.length > 0) {
-          ctx.textAlign = "left";
-          let font = CODE_FONT;
-          ctx.font = font;
-          for (const run of runs) {
-            if (!run.text) continue;
-            const want = run.style?.italic ? ITALIC_CODE_FONT : CODE_FONT;
-            if (want !== font) {
-              ctx.font = want;
-              font = want;
-            }
-            ctx.fillStyle = run.style?.color || COLORS.code;
-            ctx.fillText(run.text, codeX + run.col * cw, y + LINE_HEIGHT / 2 + 0.5);
-          }
-        } else {
-          ctx.font = CODE_FONT;
-          ctx.textAlign = "left";
-          ctx.fillStyle = COLORS.code;
-          ctx.fillText(row.text, codeX, y + LINE_HEIGHT / 2 + 0.5);
-        }
+        paintCode(ctx, row, row.text, codeX, m.contentWidth - codeX, cw, y);
       }
     }
 
@@ -576,17 +583,25 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   // Wire listeners once; refs keep the handlers current.
   useEffect(() => {
     const pane = paneRef.current;
-    if (!pane) return;
+    const spacer = spacerRef.current;
+    if (!pane || !spacer) return;
     const h = host();
     hostRef.current = h;
     h.addEventListener("scroll", schedulePaint, { passive: true });
     const ro = new ResizeObserver(() => {
       setHostH(h.clientHeight);
+      remeasure();
       schedulePaint();
     });
+    // The spacer carries the card body width (QALAMIO-63); the pane and the
+    // scroll host track card mount/height changes.
+    ro.observe(spacer);
     ro.observe(pane);
     ro.observe(h);
-    const onResize = () => schedulePaint();
+    const onResize = () => {
+      remeasure();
+      schedulePaint();
+    };
     window.addEventListener("resize", onResize);
     // Remeasure when web fonts finish loading (metrics may predate the font).
     let cancelled = false;
@@ -605,7 +620,7 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     };
-  }, [schedulePaint]);
+  }, [schedulePaint, remeasure]);
 
   // Cross-card jump registry.
   useEffect(() => {
@@ -715,13 +730,13 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     <div ref={spacerRef} className="relative" style={{ height: metrics.totalHeight }}>
       <div
         ref={paneRef}
-        className="sticky top-0 overflow-x-auto overflow-y-hidden"
-        style={{ height: paneH, overscrollBehaviorX: "contain" }}
+        className="sticky top-0 overflow-hidden"
+        style={{ height: paneH }}
       >
         <canvas
           ref={canvasRef}
           className="block"
-          style={{ width: metrics.contentWidth, height: "100%" }}
+          style={{ width: "100%", height: "100%" }}
         />
         {/* Hit layer: transparent rows over the painted window. paint() owns
             the wrapper transform imperatively — React must not — so clicks

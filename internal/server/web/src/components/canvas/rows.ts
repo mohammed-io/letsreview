@@ -111,7 +111,8 @@ export interface RowMetrics {
   newNumRight: number;
   /** x of the +/-/space marker column. */
   markerX: number;
-  /** Canvas CSS width: gutter + widest line + padding (≥ content). */
+  /** Painted width: the container's clientWidth (QALAMIO-63) — the canvas
+   * never outgrows its card, so nothing scrolls horizontally. */
   contentWidth: number;
   /** Split mode (QALAMIO-51): x of the old/new divider; 0 in unified. */
   splitMid: number;
@@ -119,34 +120,32 @@ export interface RowMetrics {
 
 const GUTTER_PAD_L = 8;
 const MIN_DIGITS = 3;
-const CODE_PAD_R = 24;
-/** Canvas backings die above ~16k CSS px; long lines clip instead. */
-const MAX_CONTENT_WIDTH = 16000;
 
-/** Measure gutter columns and the widest line for a row model. */
-export function measureRows(rows: CanvasRow[]): RowMetrics {
+/**
+ * Measure gutter columns against the container width (QALAMIO-63). The
+ * canvas always fits its card: `availWidth` is the card body's clientWidth
+ * and lines truncate at the column edge in both modes, so the page only
+ * ever scrolls vertically.
+ */
+export function measureRows(rows: CanvasRow[], availWidth: number): RowMetrics {
   const cw = charWidth();
   let digits = MIN_DIGITS;
-  let maxCols = 0;
   const split = rows.length > 0 && rows[0].right !== undefined;
   for (const r of rows) {
     const d = String(Math.max(r.oldNo, r.newNo, r.right?.newNo ?? 0)).length;
     if (d > digits) digits = d;
-    if (r.text.length > maxCols) maxCols = r.text.length;
-    if (r.right && r.right.text.length > maxCols) maxCols = r.right.text.length;
   }
   const oldNumRight = GUTTER_PAD_L + digits * cw;
   const newNumRight = oldNumRight + (digits + 1) * cw;
   const markerX = newNumRight + cw * 0.5;
   const gutterWidth = markerX + cw * 1.5;
-  const contentWidth = Math.min(
-    MAX_CONTENT_WIDTH,
-    Math.max(gutterWidth + maxCols * cw + CODE_PAD_R, gutterWidth + 40),
-  );
-  // Split mode (QALAMIO-51): two equal code columns; the same offsets as
-  // the unified gutter repeat shifted right of the divider. Long lines
-  // truncate at the column edge.
-  const splitMid = split ? gutterWidth + Math.floor((contentWidth - gutterWidth) / 2) : 0;
+  // The floor keeps the gutter + a sliver of code paintable on absurdly
+  // narrow containers; normally this equals the container width exactly.
+  const contentWidth = Math.max(Math.ceil(availWidth), Math.ceil(gutterWidth + 40));
+  // Split mode (QALAMIO-51): the divider sits at the exact horizontal
+  // midpoint, so both code columns get the same budget (container width
+  // minus their gutter share); long lines truncate at the column edge.
+  const splitMid = split ? Math.round(contentWidth / 2) : 0;
   return {
     rows,
     lineHeight: LINE_HEIGHT,

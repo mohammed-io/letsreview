@@ -1167,17 +1167,22 @@ files view and layer files view. There is no DOM row renderer anymore.
   sized `rows × 22px` keeps the native scrollbar, so even a 50k-line file
   scrolls smoothly (first paint of a 50k-row diff lands well under 100ms)
 - each row shows old + new line numbers and a `+` / `−` / space marker;
-  added/deleted rows carry the green/red tints; no soft wrap — long lines
-  scroll horizontally within the canvas
+  added/deleted rows carry the green/red tints; no soft wrap and no
+  horizontal scrolling (QALAMIO-63): the canvas and its backing store fill
+  the card body's width and a `ResizeObserver` re-measures + repaints on
+  resize, so the page only ever scrolls vertically — long lines truncate at
+  the column edge (unified: the card's right edge)
 - **side-by-side (split) layout** (QALAMIO-51): the Unified/Split toggle in
   the layer files toolbar (and above the Files page list) switches the
-  canvas to two equal code columns — old left, new right, divider between,
-  each side with its own line-number gutter. Deleted lines pair with their
-  added counterparts (empty filler where one side has no line); context
-  pairs 1:1; collapsed bars span the full width; long lines truncate at
-  the column edge. Comments anchor identically in both modes: the right
-  column comments on the new-side line, the left column on the deleted
-  line. The choice persists across reloads (sessionStorage)
+  canvas to two code columns that split the card exactly 50/50 (divider at
+  the midpoint) — old left, new right, each side with its own line-number
+  gutter and code budget recomputed on every resize. Deleted lines pair
+  with their added counterparts (empty filler where one side has no line);
+  context pairs 1:1; collapsed bars span the full width; long lines
+  truncate at the column edge (token runs past the edge are dropped, never
+  painted as partial glyphs). Comments anchor identically in both modes:
+  the right column comments on the new-side line, the left column on the
+  deleted line. The choice persists across reloads (sessionStorage)
 - unchanged runs longer than 8 lines collapse behind an "N unmodified
   lines" bar; there is no per-file row cap
 - syntax highlighting paints gpu-lexer token colors onto the canvas. The
