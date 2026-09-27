@@ -116,10 +116,25 @@ export interface RowMetrics {
   contentWidth: number;
   /** Split mode (QALAMIO-51): x of the old/new divider; 0 in unified. */
   splitMid: number;
+  /** Code column budget in px (QALAMIO-64): min(container − gutter,
+   * 120 chars + the continuation-marker cell). Both split columns share it;
+   * a narrower column edge truncates earlier. */
+  codeBudget: number;
 }
 
 const GUTTER_PAD_L = 8;
 const MIN_DIGITS = 3;
+/**
+ * Rendered code stops after the first MAX_CODE_COLS characters (QALAMIO-64).
+ * The code column budget is `min(containerWidth − gutter, 120 × charWidth)`:
+ * 120 is the ceiling — a narrow card truncates earlier at the column edge
+ * (QALAMIO-63), a wide card caps the code area at 120ch instead of
+ * stretching. The cap feeds the same metrics pass as the split 50/50 math
+ * (one width model, no per-mode constants); paintCode drops text and token
+ * runs past it and paints a faint ⋯ continuation marker in the reserved
+ * padding cell.
+ */
+export const MAX_CODE_COLS = 120;
 
 /**
  * Measure gutter columns against the container width (QALAMIO-63). The
@@ -146,6 +161,10 @@ export function measureRows(rows: CanvasRow[], availWidth: number): RowMetrics {
   // midpoint, so both code columns get the same budget (container width
   // minus their gutter share); long lines truncate at the column edge.
   const splitMid = split ? Math.round(contentWidth / 2) : 0;
+  // Code column budget (QALAMIO-64): the 120-char ceiling in px. One extra
+  // cell of headroom keeps paintCode's edge-padding slot — where the ⋯
+  // continuation marker paints — inside the budget when the cap binds.
+  const codeBudget = Math.min(contentWidth - gutterWidth, (MAX_CODE_COLS + 1) * cw);
   return {
     rows,
     lineHeight: LINE_HEIGHT,
@@ -156,6 +175,7 @@ export function measureRows(rows: CanvasRow[], availWidth: number): RowMetrics {
     markerX,
     contentWidth,
     splitMid,
+    codeBudget,
   };
 }
 

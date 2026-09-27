@@ -1171,7 +1171,11 @@ files view and layer files view. There is no DOM row renderer anymore.
   horizontal scrolling (QALAMIO-63): the canvas and its backing store fill
   the card body's width and a `ResizeObserver` re-measures + repaints on
   resize, so the page only ever scrolls vertically — long lines truncate at
-  the column edge (unified: the card's right edge)
+  the column edge (unified: the card's right edge), and code never renders
+  past the first 120 characters (QALAMIO-64): the code column budget is
+  `min(container − gutter, 120 × char cell)`, so a narrow card truncates
+  earlier while a wide card caps at 120ch instead of stretching, and a
+  faint `⋯` continuation marker paints after the last visible char
 - **side-by-side (split) layout** (QALAMIO-51): the Unified/Split toggle in
   the layer files toolbar (and above the Files page list) switches the
   canvas to two code columns that split the card exactly 50/50 (divider at
@@ -1179,10 +1183,13 @@ files view and layer files view. There is no DOM row renderer anymore.
   gutter and code budget recomputed on every resize. Deleted lines pair
   with their added counterparts (empty filler where one side has no line);
   context pairs 1:1; collapsed bars span the full width; long lines
-  truncate at the column edge (token runs past the edge are dropped, never
-  painted as partial glyphs). Comments anchor identically in both modes:
-  the right column comments on the new-side line, the left column on the
-  deleted line. The choice persists across reloads (sessionStorage)
+  truncate at the column edge under the same 120-character cap as unified
+  (QALAMIO-64) — token runs past the cut are dropped, never painted as
+  partial glyphs, and both columns cut at the same character (on narrow
+  cards the halved budget can cut earlier). Comments anchor identically in
+  both modes: the right column comments on the new-side line, the left
+  column on the deleted line. The choice persists across reloads
+  (sessionStorage)
 - unchanged runs longer than 8 lines collapse behind an "N unmodified
   lines" bar; there is no per-file row cap
 - syntax highlighting paints gpu-lexer token colors onto the canvas. The

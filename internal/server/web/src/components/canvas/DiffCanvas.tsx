@@ -46,7 +46,9 @@ import { BIGDIFF_MODE } from "./bigdiff";
 // The canvas fills its card: the element and its DPR-aware backing store
 // track the card body's clientWidth (ResizeObserver-driven, QALAMIO-63), so
 // the page only ever scrolls vertically. Long lines truncate at the column
-// edge — in split mode at the divider, in unified mode at the right edge.
+// edge — in split mode at the divider, in unified mode at the right edge —
+// and never render past the first 120 characters (QALAMIO-64): a faint ⋯
+// continuation marker paints after the last visible char.
 //
 // Rows paint with gpu-lexer token colors: whole-file old/new text is rebuilt
 // from the diff sections and parsed while the rows are already on screen in
@@ -196,7 +198,9 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
   };
 
   /** Paint one code column: token runs when planned, plain mono otherwise,
-   * truncated to the column width (split mode halves). */
+   * truncated to the column budget — the 120-char ceiling (QALAMIO-64) or
+   * the column edge, whichever is narrower — with a faint ⋯ continuation
+   * marker after the last visible char. */
   const paintCode = (
     ctx: CanvasRenderingContext2D,
     row: CanvasRow,
@@ -208,8 +212,12 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     cell?: { kind: string; oldNo: number; newNo: number; text: string },
   ) => {
     if (!text) return;
+    // width arrives capped at MAX_CODE_COLS + 1 cells (m.codeBudget); the
+    // -1 keeps the last cell free so the continuation marker never sits on
+    // the column edge.
     const maxChars = Math.max(0, Math.floor(width / cw) - 1);
-    const clipped = text.length > maxChars ? text.slice(0, maxChars) : text;
+    const truncated = text.length > maxChars;
+    const clipped = truncated ? text.slice(0, maxChars) : text;
     const runs = runsFor(row, cell);
     ctx.font = CODE_FONT;
     ctx.textAlign = "left";
@@ -230,6 +238,12 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
     } else {
       ctx.fillStyle = COLORS.code;
       ctx.fillText(clipped, x, y + LINE_HEIGHT / 2 + 0.5);
+    }
+    if (truncated) {
+      ctx.font = CODE_FONT;
+      ctx.textAlign = "left";
+      ctx.fillStyle = COLORS.collapsedFaint;
+      ctx.fillText("⋯", x + maxChars * cw, y + LINE_HEIGHT / 2 + 0.5);
     }
   };
 
@@ -412,12 +426,12 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
           ctx.fillStyle = COLORS.addMarker;
           ctx.fillText("+", rightGutterX + m.markerX, y + LINE_HEIGHT / 2 + 0.5);
         }
-        // left code
-        paintCode(ctx, row, row.text, m.gutterWidth, m.splitMid - m.gutterWidth, cw, y);
-        // right code (empty filler cells paint nothing)
+        // left code (budget = column edge vs the 120-char cap, QALAMIO-64)
+        paintCode(ctx, row, row.text, m.gutterWidth, Math.min(m.splitMid - m.gutterWidth, m.codeBudget), cw, y);
+        // right code (empty filler cells paint nothing; same budget)
         if (row.right.kind !== "empty" && row.right.text) {
           const cell = { kind: row.right.kind, oldNo: row.oldNo, newNo: row.right.newNo, text: row.right.text };
-          paintCode(ctx, row, row.right.text, rightCodeX, m.contentWidth - rightCodeX, cw, y, cell);
+          paintCode(ctx, row, row.right.text, rightCodeX, Math.min(m.contentWidth - rightCodeX, m.codeBudget), cw, y, cell);
         }
         continue;
       }
@@ -450,11 +464,11 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
         ctx.fillText(row.kind === "add" ? "+" : "−", m.markerX, y + LINE_HEIGHT / 2 + 0.5);
       }
       // code: token runs when highlighting is available, plain mono while
-      // the gpu parse is in flight. paintCode truncates at the container
-      // edge (QALAMIO-63) and drops token runs past it — no horizontal
-      // scroll, no partial glyphs at the cut.
+      // the gpu parse is in flight. paintCode truncates at the column
+      // budget (QALAMIO-63 edge, QALAMIO-64 120-char cap) and drops token
+      // runs past it — no horizontal scroll, no partial glyphs at the cut.
       if (row.text) {
-        paintCode(ctx, row, row.text, codeX, m.contentWidth - codeX, cw, y);
+        paintCode(ctx, row, row.text, codeX, m.codeBudget, cw, y);
       }
     }
 
