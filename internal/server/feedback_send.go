@@ -54,7 +54,7 @@ func (s *Server) StalenessFor(r *http.Request, projectID string, session store.S
 	if sessions, err := s.store.db.ListSessions(projectID); err == nil && len(sessions) > 0 && sessions[0].ID != session.ID {
 		return StalenessSuperseded
 	}
-	if live, ok := s.currentDiffHash(r, projectID); ok {
+	if live, ok := s.currentDiffHash(r.Context(), projectID); ok {
 		if live != layergen.HashDiff(session.Diff) {
 			return StalenessDiffChanged
 		}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -61,7 +62,7 @@ type stackCacheEntry struct {
 
 // stackFor returns the project's stack for the current working tree, using the
 // revision-keyed cache when nothing changed.
-func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack, string, error) {
+func (s *Server) stackFor(ctx context.Context, projectID string) (*changestack.Stack, string, error) {
 	project, ok := s.project(projectID)
 	if !ok {
 		return nil, "", errors.New("project not found")
@@ -69,7 +70,7 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 
 	req := s.diffRequest()
 	req.RepoPath = project.RepoPath
-	raw, err := gitdiff.Raw(r.Context(), req)
+	raw, err := gitdiff.Raw(ctx, req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -116,11 +117,11 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 
 	meta := changestack.RepoMeta{
 		Repo:    project.Repo,
-		Branch:  gitdiff.Branch(r.Context(), project.RepoPath),
+		Branch:  gitdiff.Branch(ctx, project.RepoPath),
 		BaseRef: s.baseRef,
 	}
 	if paths := changestack.DiffPaths(raw); len(paths) > 0 {
-		meta.Ignored = gitdiff.CheckIgnore(r.Context(), project.RepoPath, paths)
+		meta.Ignored = gitdiff.CheckIgnore(ctx, project.RepoPath, paths)
 	}
 	stack := changestack.Build(raw, layers, findings, meta)
 	// Until layering lands for the current diff, ungrouped files read as
@@ -307,8 +308,8 @@ func (s *Server) projectApplySuggestion(w http.ResponseWriter, r *http.Request) 
 // the diff cannot be rendered at all (e.g. a clean working tree). A changed
 // hash also refreshes the project's branch row, so a branch switch is
 // picked up by the UI's polling without a restart.
-func (s *Server) currentDiffHash(r *http.Request, projectID string) (string, bool) {
-	if _, _, err := s.stackFor(r, projectID); err != nil {
+func (s *Server) currentDiffHash(ctx context.Context, projectID string) (string, bool) {
+	if _, _, err := s.stackFor(ctx, projectID); err != nil {
 		return "", false
 	}
 	s.stackMu.Lock()
@@ -318,7 +319,7 @@ func (s *Server) currentDiffHash(r *http.Request, projectID string) (string, boo
 		return "", false
 	}
 	if project, ok := s.project(projectID); ok {
-		s.refreshBranchOnDiffChange(r.Context(), projectID, project.RepoPath, entry.diffHash)
+		s.refreshBranchOnDiffChange(ctx, projectID, project.RepoPath, entry.diffHash)
 	}
 	return entry.diffHash, true
 }
@@ -328,7 +329,7 @@ func (s *Server) projectStackOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stackOverviewFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	stack, _, err := s.stackFor(r, projectID)
+	stack, _, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -341,7 +342,7 @@ func (s *Server) projectStackRevision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stackRevisionFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	_, revision, err := s.stackFor(r, projectID)
+	_, revision, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -367,7 +368,7 @@ func (s *Server) projectStackFiles(w http.ResponseWriter, r *http.Request) {
 // must never be fetched one by one. The single-file endpoint remains as a
 // fallback for cards that arrive without a diff.
 func (s *Server) stackFilesFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	stack, _, err := s.stackFor(r, projectID)
+	stack, _, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -383,7 +384,7 @@ func (s *Server) stackFilesFor(w http.ResponseWriter, r *http.Request, projectID
 // which layer holds it — the layer-independent files view fetches this on
 // file selection.
 func (s *Server) stackFileFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	stack, _, err := s.stackFor(r, projectID)
+	stack, _, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -397,7 +398,7 @@ func (s *Server) stackFileFor(w http.ResponseWriter, r *http.Request, projectID 
 }
 
 func (s *Server) stackLayerFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	stack, _, err := s.stackFor(r, projectID)
+	stack, _, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -420,7 +421,7 @@ func (s *Server) projectStackBlast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stackBlastFor(w http.ResponseWriter, r *http.Request, projectID string) {
-	stack, _, err := s.stackFor(r, projectID)
+	stack, _, err := s.stackFor(r.Context(), projectID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return

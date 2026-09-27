@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/server/pipeline"
 	"github.com/mohammed-io/letsreview/internal/store"
 )
 
@@ -213,7 +214,7 @@ func (s *Server) ssePublishRunDoneIfCurrent(projectID string, pipe *layergen.Pip
 	}
 	s.pipelineEvents().publish(projectID, "done", sseDonePayload{
 		Status:   status,
-		Snapshot: s.pipelineSnapshot(projectID),
+		Snapshot: s.Pipeline.Snapshot(projectID),
 	})
 }
 
@@ -231,7 +232,7 @@ func (s *Server) ssePublishRetryDoneIfCurrent(projectID string, pipe *layergen.P
 	}
 	s.pipelineEvents().publish(projectID, "done", sseDonePayload{
 		Status:   status,
-		Snapshot: s.pipelineSnapshot(projectID),
+		Snapshot: s.Pipeline.Snapshot(projectID),
 	})
 }
 
@@ -240,7 +241,7 @@ func (s *Server) ssePublishRetryDoneIfCurrent(projectID string, pipe *layergen.P
 func (s *Server) ssePublishSkippedDone(projectID string) {
 	s.pipelineEvents().publish(projectID, "done", sseDonePayload{
 		Status:   "ready",
-		Snapshot: s.pipelineSnapshot(projectID),
+		Snapshot: s.Pipeline.Snapshot(projectID),
 	})
 }
 
@@ -303,7 +304,7 @@ func (s *Server) projectPipelineStream(w http.ResponseWriter, r *http.Request) {
 	if sseAfterSnapshotIDReserve != nil {
 		sseAfterSnapshotIDReserve()
 	}
-	snapshot := s.pipelineSnapshot(projectID)
+	snapshot := s.Pipeline.Snapshot(projectID)
 	snapData, err := json.Marshal(snapshot)
 	if err != nil {
 		return
@@ -378,7 +379,7 @@ func (s *Server) sseReplayPasses(projectID string) []layergen.PassState {
 	var out []layergen.PassState
 	for _, p := range recorded {
 		if p.Status == "done" || p.Status == "failed" {
-			out = append(out, layerPassState(p))
+			out = append(out, pipeline.WirePass(p))
 		}
 	}
 	return out

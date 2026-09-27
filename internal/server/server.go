@@ -23,6 +23,7 @@ import (
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
 	"github.com/mohammed-io/letsreview/internal/runner"
+	"github.com/mohammed-io/letsreview/internal/server/pipeline"
 	"github.com/mohammed-io/letsreview/internal/store"
 )
 
@@ -84,6 +85,13 @@ type Server struct {
 	// project.
 	pipelineGenOpts layergen.Options
 	Runner          *runner.Manager
+	// Pipeline reconstructs the pipeline snapshot the UI polls — live
+	// pipe, newest run row, or persisted state machine — plus the stale
+	// flag and the layers-readiness/legacy-dir checks around it. The run
+	// lifecycle stays with Runner; the HTTP handlers in pipeline.go
+	// delegate here. Wired in initRunner (deps injected, no import of
+	// this package).
+	Pipeline *pipeline.Service
 	// branchSeen remembers the last diff hash seen per project; a change
 	// refreshes the project's branch row so branch switches are picked up
 	// by the polled UI without a restart.
@@ -737,6 +745,25 @@ func (s *Server) initRunner() {
 		},
 		OnSkipped: s.ssePublishSkippedDone,
 	})
+
+	// The snapshot service rides on the same wiring: the runner's live
+	// pipes, the store's run rows, the project rows and the live diff
+	// hash — everything else it needs is pure reconstruction.
+	s.Pipeline = &pipeline.Service{
+		Live:              s.Runner.Live,
+		ListRuns:          s.store.db.ListRuns,
+		LatestRunArtifact: s.store.db.LatestRunArtifact,
+		Template:          func() layergen.Options { return s.pipelineGenOpts },
+		RepoPath: func(projectID string) (string, bool) {
+			project, ok := s.project(projectID)
+			if !ok {
+				return "", false
+			}
+			return project.RepoPath, true
+		},
+		DefaultOutDir:   defaultPipelineDir,
+		CurrentDiffHash: s.currentDiffHash,
+	}
 }
 
 // WithDBPath points the server at a SQLite database file. The path is
@@ -1557,7 +1584,7 @@ func (s *Server) submitReviewFor(w http.ResponseWriter, r *http.Request, project
 
 	// One transaction: the agent comment rows plus the announcing event, or
 	// nothing. This replaces the reviews.json append.
-	diffHash, _ := s.currentDiffHash(r, projectID)
+	diffHash, _ := s.currentDiffHash(r.Context(), projectID)
 	branch := gitdiff.Branch(r.Context(), project.RepoPath)
 	payload, err := json.Marshal(reviewEventPayload{
 		Review:   &review,
