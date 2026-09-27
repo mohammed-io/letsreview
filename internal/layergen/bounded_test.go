@@ -2,9 +2,46 @@ package layergen
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+func TestStagedArtifactHeavyDiffKeepsSourceSketchAndReportsPartialCoverage(t *testing.T) {
+	artifact := "diff --git a/.playwright-mcp/console.log b/.playwright-mcp/console.log\nnew file mode 100644\n--- /dev/null\n+++ b/.playwright-mcp/console.log\n@@ -0,0 +1,14000 @@\n" + strings.Repeat("+"+strings.Repeat("x", 40)+"\n", 14000)
+	p := NewPipeline(Options{})
+	st, rc, manifest, err := p.stageInputsFromRaw(artifact + fixtureDiff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.remove()
+	if !rc.Truncated || len(rc.Omitted) != 1 || rc.Omitted[0].FileID != "file-1" {
+		t.Fatalf("artifact omission must be explicit: truncated=%v omitted=%+v", rc.Truncated, rc.Omitted)
+	}
+	if rc.Files[1].ContentCoverage != "full" || !strings.Contains(evidenceTable(rc.Files), "content=partial") {
+		t.Fatal("analysis prompt does not disclose partial coverage")
+	}
+	if len(manifest.Files) != 3 || manifest.Files[1].ID != "file-2" || manifest.Files[1].Path != "cmd/app.go" {
+		t.Fatalf("file identity shifted when content was bounded: %+v", manifest.Files)
+	}
+	hydrated, err := HydrateLayersJSON(manifest, GroupingOutput{Layers: []GroupingLayer{{Title: "Changes", Files: []GroupingFile{{ID: "file-1"}, {ID: "file-2"}, {ID: "file-3"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []struct {
+		ID    string            `json:"id"`
+		Hunks []json.RawMessage `json:"hunks"`
+	}
+	if err := json.Unmarshal(describeContextJSON(st.DiffText, manifest, hydrated), &entries); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.ID == "file-2" && len(e.Hunks) > 0 {
+			return
+		}
+	}
+	t.Fatal("describe still receives no source sketch behind artifacts")
+}
 
 func section(want string, bodyLines int) []byte {
 	var b bytes.Buffer
@@ -21,6 +58,32 @@ func TestBoundDiffUnderBudgetUnchanged(t *testing.T) {
 	got := boundDiff(raw, 10<<20, 64<<10)
 	if !bytes.Equal(got, raw) {
 		t.Fatal("expected input unchanged under budget")
+	}
+}
+
+func TestBoundDiffSourceSurvivesEarlierArtifacts(t *testing.T) {
+	for _, path := range []string{".playwright-mcp/page.yml", "package-lock.json", "dist/bundle.js"} {
+		t.Run(path, func(t *testing.T) {
+			artifact := section(path, 4000)
+			source := section("src/auth.ts", 5)
+			raw := append(append([]byte{}, artifact...), source...)
+			got := boundDiff(raw, 8<<10, 8<<10)
+			if !bytes.Contains(got, source) {
+				t.Fatal("source change lost behind artifact content")
+			}
+			if !bytes.Contains(got, []byte("[letsreview] context budget: "+path)) {
+				t.Fatal("artifact truncation must be explicit")
+			}
+		})
+	}
+}
+
+func TestBoundDiffCapsLargeFileEvenWhenItFitsRemainingBudget(t *testing.T) {
+	raw := append(section("large.go", 1500), section("later.go", 1500)...)
+	got := boundDiff(raw, 70<<10, 32<<10)
+	if !bytes.Contains(got, []byte("+++ b/later.go\n")) ||
+		!bytes.Contains(got, []byte("[letsreview] context budget: large.go truncated")) {
+		t.Fatal("large first file monopolized the source budget")
 	}
 }
 

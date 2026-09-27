@@ -42,7 +42,6 @@ GOCACHE=/private/tmp/letsreview-gocache go build .
 - `internal/gitdiff`: Git diff command + unified diff parser.
 - `internal/server`: HTTP API, adapters over `internal/store` (SQLite) and `internal/config`.
 - `internal/server/web`: embedded browser UI.
-- `agent-work`: task tracking, not product runtime state.
 
 ## Runtime Model
 
@@ -53,3 +52,17 @@ GOCACHE=/private/tmp/letsreview-gocache go build .
 - All state persists in SQLite at `~/.letsreview/letsreview.db` (`--db`/config/`LETSREVIEW_DB` override): projects, branches, pipeline runs, sessions, summaries, comments, explanations, events. Deleting a branch cascades its pipeline data; comment history survives (session/branch linkage NULLed, branch_name snapshot kept).
 - Submit review sends only unresolved comments to MCP agent.
 - Agent reads approved comments via `get_feedback` and closes them via `mark_feedback_applied`; feedback goes stale on diff change or a newer review.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in Linear (workspace Qalam I/O, team Qalam I/O) via Linear MCP tools. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`CONTEXT.md` + `docs/adr/` at repo root). See `docs/agents/domain.md`.

@@ -82,9 +82,25 @@ func stageDocumentation(repo, inputs string) ([]string, error) {
 	return paths, nil
 }
 
-func renderRunPrompt(st stagedRun, tmpl string, vals map[string]string, readFiles ...string) string {
+func renderRunPrompt(runner AgentRunner, st stagedRun, tmpl string, vals map[string]string, readFiles ...string) string {
 	files := append([]string(nil), readFiles...)
-	files = append(files, st.DocumentPaths...)
+	codex := false
+	switch cfg := innerRunner(runner).(type) {
+	case RunnerConfig:
+		caps, err := harnessCaps(cfg.Bin)
+		codex = err == nil && caps.Name == "codex"
+	case *RunnerConfig:
+		if cfg != nil {
+			caps, err := harnessCaps(cfg.Bin)
+			codex = err == nil && caps.Name == "codex"
+		}
+	}
+	for _, path := range st.DocumentPaths {
+		if codex {
+			path = strings.TrimPrefix(path, "inputs/")
+		}
+		files = append(files, path)
+	}
 	return renderPrompt(tmpl, vals, files...)
 }
 

@@ -179,6 +179,54 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	}
 }
 
+func TestPipelineFailedSiblingKeepsSuccessfulOutputsAfterRestart(t *testing.T) {
+	for _, failed := range []layergen.PassName{layergen.PassDescribe, layergen.PassSecurity, layergen.PassReview} {
+		t.Run(string(failed), func(t *testing.T) {
+			repo := makeRepo(t)
+			dbPath := filepath.Join(t.TempDir(), "test.db")
+			app, err := New(repo, WithDBPath(dbPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { app.Close() })
+			pid := onlyProjectID(t, app)
+			runners := map[layergen.PassName]layergen.AgentRunner{
+				layergen.PassLayers:   fakeRunner{body: sseLayersBody},
+				layergen.PassDescribe: fakeRunner{body: sseDescribeBody},
+				layergen.PassSecurity: fakeRunner{body: sseEmptyPass},
+				layergen.PassReview:   fakeRunner{body: `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Lost update","detail":"e.g. when the caller saves twice, the second update is lost.","primaryEvidence":"e-1","verification":"Save twice and read back."}]}`},
+				layergen.PassDiagrams: fakeRunner{body: `{"diagrams":[{"layerId":1,"diagrams":[{"title":"Save flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Save the update"}]}]}]}`},
+			}
+			runners[failed] = failRunner{err: errors.New("sibling failed")}
+			out := filepath.Join(t.TempDir(), "pipe")
+			if _, err := app.StartPipeline(context.Background(), pid, layergen.Options{OutDir: out, Exec: runners, SecondOpinion: layergen.SecondOpinionOff}); err != nil {
+				t.Fatal(err)
+			}
+			waitForRunState(t, app, store.RunErrored)
+			app.Close()
+			if err := os.RemoveAll(out); err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := New(repo, WithDBPath(dbPath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.Close()
+			overview := getStack[map[string]any](t, restarted.Handler(), scopedPath(pid, "/change-stack/overview"))
+			layers := overview["layers"].([]any)
+			layer := layers[0].(map[string]any)
+			if diagrams, _ := layer["diagrams"].([]any); len(diagrams) != 1 {
+				t.Fatalf("successful diagrams lost after %s failure: %v", failed, layer["diagrams"])
+			}
+			if failed != layergen.PassReview {
+				if findings, _ := overview["findings"].([]any); len(findings) != 1 {
+					t.Fatalf("successful review lost after %s failure: %v", failed, overview["findings"])
+				}
+			}
+		})
+	}
+}
+
 // TestStackServesFromStoreAfterRunAndRestart pins the QALAMIO-54 serving
 // contract: content persists with its run row, and a fresh server on the
 // same DB serves layers + findings with the run's artifact files deleted

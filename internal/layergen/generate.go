@@ -758,7 +758,7 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("stage layering index: %w", err))
 	}
-	prompt := renderRunPrompt(st, layeringPrompt, map[string]string{
+	prompt := renderRunPrompt(runner, st, layeringPrompt, map[string]string{
 		"__FILE_INDEX__": indexVal,
 	}, promptReadFiles(runner, indexVal)...)
 	prompt = withFileRefNotice(runner, prompt)
@@ -925,7 +925,7 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
 	}
-	prompt := withFileRefNotice(runner, renderRunPrompt(st, describePrompt, map[string]string{
+	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, describePrompt, map[string]string{
 		"__DESCRIBE_CONTEXT__": payload,
 	}, promptReadFiles(runner, payload)...))
 	out, err := runner.Run(ctx, prompt)
@@ -1013,7 +1013,7 @@ func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st staged
 		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage layer context: %w", err))
 		return
 	}
-	prompt := withFileRefNotice(runner, renderRunPrompt(st, diagramsPrompt, map[string]string{
+	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, diagramsPrompt, map[string]string{
 		"__LAYERS_JSON__": layersVal,
 	}, promptReadFiles(runner, layersVal)...))
 	out, err := runner.Run(ctx, prompt)
@@ -1135,7 +1135,7 @@ func (p *Pipeline) analysisPrompt(runner AgentRunner, st stagedRun, pass PassNam
 	if err != nil {
 		return "", fmt.Errorf("stage %s evidence: %w", pass, err)
 	}
-	prompt := renderRunPrompt(st, tmpl, map[string]string{
+	prompt := renderRunPrompt(runner, st, tmpl, map[string]string{
 		"__DIFF_CONTENT__": diff, "__EVIDENCE_TABLE__": evidence, "__LAYERS_CONTEXT__": legend,
 	}, promptReadFiles(runner, diff, evidence, legend)...)
 	return withFileRefNotice(runner, prompt), nil

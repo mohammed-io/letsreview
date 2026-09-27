@@ -476,7 +476,8 @@ export function FileCard({
   }, [fileFindings]);
 
   // Line numbers presentable under a rendered row. Findings whose line is
-  // context, collapsed, or truncated render once at the top of the card.
+  // collapsed or truncated render once at the top of the card. Visible
+  // context lines can anchor findings just like added lines.
   // The files-overview payload strips per-file diffs (payload size). The
   // files view bulk-loads every diff in one request; a card that still
   // arrives without one falls back to its single-file endpoint. Layer pages
@@ -496,7 +497,7 @@ export function FileCard({
     for (const sec of sections) {
       if (sec.type !== "rows") continue;
       for (const row of sec.rows) {
-        if (row.type === "add") set.add(row.newNo);
+        if (row.type === "add" || row.type === "ctx") set.add(row.newNo);
         else if (row.type === "del") set.add(row.oldNo);
       }
     }
@@ -524,7 +525,7 @@ export function FileCard({
     for (const sec of sections) {
       if (sec.type !== "rows") continue;
       for (const row of sec.rows) {
-        if (row.type === "add") set.add(row.newNo);
+        if (row.type === "add" || row.type === "ctx") set.add(row.newNo);
       }
     }
     return set;

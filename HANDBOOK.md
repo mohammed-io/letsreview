@@ -375,6 +375,12 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   fields, duplicate IDs, paths outside the diff, guessed line anchors,
   secret echo, oversized text, and trailing JSON all fail the pass
   instead of being repaired
+- review candidates specify `primaryLine` for the offending new-side operation
+  within `primaryEvidence`; the host validates it against parsed diff lines.
+  Older responses without it retain the hunk-start fallback; old-side findings
+  use insertion anchors. Visible context lines render findings inline, while
+  hidden or unavailable lines fall back to the file header. Persisted findings
+  keep their original anchors until Review is rerun
 - validates every reply against the server's JSON schemas, then stores
   the layers/summaries/diagrams and merged findings content in SQLite with
   the run row (QALAMIO-54) — that is what the UI serves after a restart.
@@ -492,6 +498,8 @@ file-reading tools. The shared policy contains a `__READ_FILE_EXCEPTIONS__`
 placeholder, filled separately for every invocation with its exact staged
 paths. Each invocation also receives readable snapshots of Git-visible
 Markdown files under `inputs/documents/`, preserving repository paths.
+Document paths are relative to the harness working directory
+(`inputs/documents/` on agy/opencode; `documents/` on codex).
 Tracked and nonignored untracked documents are included; deleted files and
 symlinks are excluded. Documentation bytes are persisted and hashed with
 the run snapshot; retries restore the original documents even if the

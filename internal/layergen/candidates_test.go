@@ -305,3 +305,28 @@ func TestPipelineStopsAnalysisWhenLayersFail(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewCandidateUsesSpecificVerifiedLine(t *testing.T) {
+	reg := fixtureRegistry(t)
+	candidate := revCandidate()
+	candidate.PrimaryLine = 6
+	got, err := ValidateCandidatesForPass("review", []Candidate{candidate}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := mapReviewCandidates(got, reg, nil, func(string) {})
+	if len(findings) != 1 || findings[0].Line != 6 {
+		t.Fatalf("finding must attach to offending line 6, not hunk start: %+v", findings)
+	}
+	for _, line := range []int{-1, 8, 999} {
+		candidate.PrimaryLine = line
+		if _, err := ValidateCandidatesForPass("review", []Candidate{candidate}, reg); err == nil {
+			t.Fatalf("unverified line %d accepted", line)
+		}
+	}
+	candidate.PrimaryEvidence = "e-3"
+	candidate.PrimaryLine = 1
+	if _, err := ValidateCandidatesForPass("review", []Candidate{candidate}, reg); err == nil {
+		t.Fatal("old-side evidence cannot authorize a new-side line")
+	}
+}

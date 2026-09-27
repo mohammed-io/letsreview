@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/mohammed-io/letsreview/internal/changestack"
 )
 
 // The primary reviewer reads the staged diff file directly. A repository-wide
@@ -28,41 +30,55 @@ const (
 var diffSectionRe = regexp.MustCompile(`(?m)^diff --git `)
 
 // boundDiff returns raw within the given budgets. Sections that fit are kept
-// verbatim in order; oversized sections are truncated at a line boundary;
-// sections that no longer fit at all are replaced by a one-line marker.
+// verbatim in order. When over budget, source gets space before generated
+// artifacts, and every section is capped so one large file cannot consume
+// the entire budget. Output keeps diff order; omissions are explicit.
 // Every elision carries the [letsreview] prefix so it is greppable in the
 // prompt context. Under budget the input is returned unchanged.
 func boundDiff(raw []byte, totalBudget, fileBudget int) []byte {
 	if totalBudget <= 0 || len(raw) <= totalBudget {
 		return raw
 	}
-	var b bytes.Buffer
+	sections := splitSections(raw)
+	kept := make([][]byte, len(sections))
 	used := 0
-	for _, sec := range splitSections(raw) {
+	for _, artifacts := range []bool{false, true} {
+		for i, sec := range sections {
+			path := sectionPath(sec)
+			hints := classifyFile(path)
+			artifact := hints.IsGenerated || hints.IsLockfile || changestack.MaybeGitIgnored(path)
+			if artifact != artifacts {
+				continue
+			}
+			allowance := totalBudget - used
+			if fileBudget > 0 && fileBudget < allowance {
+				allowance = fileBudget
+			}
+			if allowance <= 0 {
+				continue
+			}
+			if len(sec) <= allowance {
+				kept[i] = sec
+			} else {
+				part := cutAtLineBoundary(sec, allowance)
+				if len(part) >= minKeptBytes {
+					kept[i] = part
+				}
+			}
+			used += len(kept[i])
+		}
+	}
+	var b bytes.Buffer
+	for i, sec := range sections {
 		path := sectionPath(sec)
-		remaining := totalBudget - used
-		if remaining <= 0 {
+		if len(kept[i]) == 0 {
 			b.WriteString(omitMarker(path, len(sec)))
 			continue
 		}
-		if len(sec) <= remaining {
-			b.Write(sec)
-			used += len(sec)
-			continue
+		b.Write(kept[i])
+		if len(kept[i]) < len(sec) {
+			fmt.Fprintf(&b, "[letsreview] context budget: %s truncated — first %d of %d bytes shown; manifest.json holds the full file metadata\n", path, len(kept[i]), len(sec))
 		}
-		allowance := remaining
-		if fileBudget < allowance {
-			allowance = fileBudget
-		}
-		kept := cutAtLineBoundary(sec, allowance)
-		if len(kept) < minKeptBytes {
-			b.WriteString(omitMarker(path, len(sec)))
-			continue
-		}
-		b.Write(kept)
-		used += len(kept)
-		fmt.Fprintf(&b, "[letsreview] context budget: %s truncated — first %d of %d bytes shown; manifest.json holds the full file metadata\n",
-			path, len(kept), len(sec))
 	}
 	return b.Bytes()
 }

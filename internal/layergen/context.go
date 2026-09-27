@@ -7,6 +7,7 @@ package layergen
 // actually contain instead of repairing it.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -70,6 +71,38 @@ type ContextFile struct {
 	OldAnchors []int `json:"oldAnchors,omitempty"`
 	// Evidence lists the Go-issued evidence ranges for this file.
 	Evidence []EvidenceRef `json:"evidence,omitempty"`
+	// ContentCoverage describes the actual model-facing diff, independently
+	// of this full-file evidence index: full, partial, or omitted.
+	ContentCoverage string `json:"contentCoverage,omitempty"`
+}
+
+// recordContentCoverage keeps the full manifest authoritative while making
+// actual omissions visible to agents and logs. Budget markers are not code.
+func (c *ReviewContext) recordContentCoverage(raw, bounded []byte) {
+	full := map[string][]byte{}
+	shown := map[string][]byte{}
+	for _, sec := range splitSections(raw) {
+		full[sectionPath(sec)] = sec
+	}
+	for _, sec := range splitSections(bounded) {
+		if i := bytes.Index(sec, []byte("\n[letsreview] context budget:")); i >= 0 {
+			sec = sec[:i+1]
+		}
+		shown[sectionPath(sec)] = sec
+	}
+	for i := range c.Files {
+		f := &c.Files[i]
+		f.ContentCoverage = "full"
+		if len(shown[f.Path]) == 0 {
+			f.ContentCoverage = "omitted"
+		} else if !bytes.Equal(full[f.Path], shown[f.Path]) {
+			f.ContentCoverage = "partial"
+		}
+		if f.ContentCoverage != "full" {
+			c.Truncated = true
+			c.Omitted = append(c.Omitted, OmittedRange{FileID: f.ID, Reason: "model-facing diff content is " + f.ContentCoverage + " (context budget)"})
+		}
+	}
 }
 
 // OmittedRange records context the byte budget excluded. Coverage must

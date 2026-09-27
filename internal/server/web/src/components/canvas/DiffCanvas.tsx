@@ -242,9 +242,11 @@ const CanvasDiffViewInner = memo(function CanvasDiffViewInner({
           ? right.newNo
           : right && right.kind === "ctx"
             ? right.newNo
-            : r.kind === "del" && !addNewNos.has(r.oldNo)
-              ? r.oldNo
-              : -1;
+            : r.kind === "add" || r.kind === "ctx"
+              ? r.newNo
+              : r.kind === "del" && !addNewNos.has(r.oldNo)
+                ? r.oldNo
+                : -1;
       const comments = line >= 0 ? commentsByLine.get(line) : undefined;
       const findings = line >= 0 ? findingsByLine.get(line) : undefined;
       if (comments?.length || findings?.length) {

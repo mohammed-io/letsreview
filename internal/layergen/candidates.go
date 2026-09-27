@@ -23,7 +23,8 @@ type Candidate struct {
 	Confidence         string   `json:"confidence"` // high|medium
 	Title              string   `json:"title"`
 	Detail             string   `json:"detail"`
-	PrimaryEvidence    string   `json:"primaryEvidence"` // e-N from the manifest
+	PrimaryLine        int      `json:"primaryLine,omitempty"` // verified new-side line within primary evidence
+	PrimaryEvidence    string   `json:"primaryEvidence"`       // e-N from the manifest
 	SupportingEvidence []string `json:"supportingEvidence,omitempty"`
 	Preconditions      []string `json:"preconditions,omitempty"`
 	Remediation        string   `json:"remediation,omitempty"`
@@ -111,6 +112,13 @@ func ValidateCandidatesForPass(pass string, cands []Candidate, reg *evidenceRegi
 		}
 		if _, ok := reg.byID[c.PrimaryEvidence]; !ok {
 			return nil, fmt.Errorf("%s: forged evidence id %q", label, c.PrimaryEvidence)
+		}
+		if c.PrimaryLine != 0 {
+			ev := reg.byID[c.PrimaryEvidence]
+			file := reg.file[c.PrimaryEvidence]
+			if ev.Side != "new" || c.PrimaryLine < ev.Start || c.PrimaryLine > ev.End || !file.HasNewAnchor(c.PrimaryLine) {
+				return nil, fmt.Errorf("%s: primaryLine %d is not a verified new-side line within primary evidence", label, c.PrimaryLine)
+			}
 		}
 		for _, s := range c.SupportingEvidence {
 			if _, ok := reg.byID[s]; !ok {
@@ -370,6 +378,9 @@ func mapReviewCandidates(cands []Candidate, reg *evidenceRegistry, layerByFile m
 		ev := reg.byID[c.PrimaryEvidence]
 		file := reg.file[c.PrimaryEvidence]
 		line := ev.Start
+		if c.PrimaryLine > 0 && ev.Side == "new" {
+			line = c.PrimaryLine
+		}
 		if ev.Side == "old" {
 			line = ev.InsertionPoint
 		}

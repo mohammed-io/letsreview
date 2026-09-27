@@ -22,11 +22,12 @@ import (
 
 // RunSnapshot is the immutable identity of one pipeline run.
 type RunSnapshot struct {
-	RunID      string    `json:"runId"`
-	DiffHash   string    `json:"diffHash"`
-	PolicyHash string    `json:"policyHash"`
-	BaseRef    string    `json:"baseRef,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
+	DocumentsHash string    `json:"documentsHash,omitempty"`
+	RunID         string    `json:"runId"`
+	DiffHash      string    `json:"diffHash"`
+	PolicyHash    string    `json:"policyHash"`
+	BaseRef       string    `json:"baseRef,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 func newRunID() string {
@@ -93,6 +94,15 @@ func persistSnapshot(outDir string, snap RunSnapshot, inputsDir string, rawDiff 
 	}
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o600); err != nil {
 		return err
+	}
+	if snap.DocumentsHash != "" {
+		docs, err := os.ReadFile(filepath.Join(inputsDir, "project-documents.json"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "documents.json"), docs, 0o600); err != nil {
+			return err
+		}
 	}
 	raw, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {

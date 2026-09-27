@@ -6,8 +6,9 @@ dependencies, tests, generated artifacts, and deleted guards. Trace
 attacker-controlled inputs to privileged actions or sensitive data within
 the supplied evidence.
 
-Every input is inline in this prompt: do not run commands or tools, and do
-not search the repository — there is nothing else to read.
+Inputs are supplied inline or in the staged files permitted by the shared
+policy. Read only those files using file-reading tools; do not run commands,
+use other tools, or search the repository.
 
 The evidence index is produced by Go and lists every changed file with its
 id (file-1, ...), exact path, status, counts, and Go-issued evidence ranges
