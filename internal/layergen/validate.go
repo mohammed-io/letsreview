@@ -165,13 +165,10 @@ func DecodeGrouping(raw []byte) (GroupingOutput, error) {
 		if err := checkText("layer description", l.Description, maxSummaryLen); err != nil {
 			return GroupingOutput{}, fmt.Errorf("layer %d: %w", i+1, err)
 		}
-		if len(l.Files) == 0 {
-			return GroupingOutput{}, fmt.Errorf("layer %q contains no files", l.Title)
-		}
+		// Empty layers and empty file ids are tolerated here —
+		// ValidateGrouping drops them with a warning (a wrong id must not
+		// fail the pass).
 		for _, f := range l.Files {
-			if f.ID == "" {
-				return GroupingOutput{}, fmt.Errorf("layer %q contains a file with an empty id", l.Title)
-			}
 			if err := checkText("file summary", f.Summary, maxSummaryLen); err != nil {
 				return GroupingOutput{}, fmt.Errorf("layer %q file %s: %w", l.Title, f.ID, err)
 			}
@@ -183,28 +180,44 @@ func DecodeGrouping(raw []byte) (GroupingOutput, error) {
 	return g, nil
 }
 
-// ValidateGrouping enforces one membership per changed file against the
-// manifest's fixed expected file set — not a count comparison. Duplicate
-// IDs, unknown IDs, and omitted files all fail.
-func ValidateGrouping(m DiffManifest, g GroupingOutput) error {
+// ValidateGrouping enforces sane membership against the manifest's fixed
+// expected file set. Wrong ids must not fail the pass: empty ids, unknown
+// ids, and duplicate memberships are dropped with a warning (first
+// membership wins), and layers left empty by the drops are pruned.
+// Omitted files never reach this function — backfillMissingFiles sweeps
+// them into "Additional changes" first.
+func ValidateGrouping(m DiffManifest, g *GroupingOutput, warn func(string)) {
+	if warn == nil {
+		warn = func(string) {}
+	}
 	seen := map[string]string{}
+	layers := make([]GroupingLayer, 0, len(g.Layers))
 	for _, l := range g.Layers {
+		files := make([]GroupingFile, 0, len(l.Files))
 		for _, f := range l.Files {
-			if prev, dup := seen[f.ID]; dup {
-				return fmt.Errorf("file %s appears in both layer %q and layer %q; a file belongs to exactly one layer", f.ID, prev, l.Title)
+			if f.ID == "" {
+				warn(fmt.Sprintf("layer %q: dropped a file entry with an empty id", l.Title))
+				continue
 			}
 			if _, ok := m.FileByID(f.ID); !ok {
-				return fmt.Errorf("unknown file id %q; use only ids from the trusted manifest", f.ID)
+				warn(fmt.Sprintf("layer %q: dropped unknown file id %q — use only ids from the trusted manifest", l.Title, f.ID))
+				continue
+			}
+			if prev, dup := seen[f.ID]; dup {
+				warn(fmt.Sprintf("file %s stays in layer %q; dropped its duplicate membership in layer %q", f.ID, prev, l.Title))
+				continue
 			}
 			seen[f.ID] = l.Title
+			files = append(files, f)
 		}
-	}
-	for _, mf := range m.Files {
-		if _, ok := seen[mf.ID]; !ok {
-			return fmt.Errorf("changed file %s (%s) is missing from every layer", mf.ID, mf.Path)
+		if len(files) == 0 {
+			warn(fmt.Sprintf("dropped empty layer %q", l.Title))
+			continue
 		}
+		l.Files = files
+		layers = append(layers, l)
 	}
-	return nil
+	g.Layers = layers
 }
 
 // backfillMissingFiles places files the model left out of every layer

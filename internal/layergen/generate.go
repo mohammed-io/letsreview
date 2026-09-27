@@ -775,9 +775,12 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if n := attachTestsToBehavior(p.manifest, &grouping); n > 0 {
 		p.opts.progress(fmt.Sprintf("layering: attached %d test files to the behavior they verify", n))
 	}
-	if err := ValidateGrouping(p.manifest, grouping); err != nil {
-		return "", p.failPass(PassLayers, fmt.Errorf("layering grouping disagreed with the diff: %w", err))
-	}
+	// Wrong ids must not fail the pass: validation drops unknown ids,
+	// duplicate memberships, and emptied layers with warnings. Omissions
+	// were already swept into Additional changes above.
+	ValidateGrouping(p.manifest, &grouping, func(msg string) {
+		p.opts.progress("layering: " + msg)
+	})
 	hydrated, err := HydrateLayersJSON(p.manifest, grouping)
 	if err != nil {
 		return "", p.failPass(PassLayers, err)

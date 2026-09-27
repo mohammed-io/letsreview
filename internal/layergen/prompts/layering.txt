@@ -13,14 +13,21 @@ each change; keep this response minimal so it stays fast on large diffs.
 
 __FILE_INDEX__
 
-Each changed file belongs to exactly one layer. Keep tests beside the behavior
-they verify — infer it from path and name affinity (same directory, same
-feature words); never emit a layer whose files are all or nearly all tests.
-Keep distinct capabilities distinct without imposing a layer quota. Order
-foundations before dependent capabilities. Add a final Additional changes
-layer only if there are otherwise unassigned housekeeping files. Do not
-classify any file as safe or ignorable because it looks generated — every
-index id must appear exactly once regardless.
+Each changed file belongs to exactly one layer, and the grouping must
+cover the whole index: place every file in the layer it belongs to —
+including generated-looking files (never treat a file as safe or
+ignorable). Keep tests beside the behavior they verify — infer it from
+path and name affinity (same directory, same feature words); never emit a
+layer whose files are all or nearly all tests. Keep distinct capabilities
+distinct without imposing a layer quota. Order foundations before
+dependent capabilities. Emit an Additional changes layer only for
+housekeeping files that fit no capability. If you are unsure where a file
+belongs, still list it — a
+wrong-but-listed placement is cheap to fix, while anything you leave out
+is swept into the host's "Additional changes" layer and loses its
+capability context. The host tolerates mistakes: unknown or duplicated
+ids are ignored with a warning, and omitted files land in Additional
+changes — but aim for complete, correct coverage on the first try.
 
 Use short concrete titles in domain language. Accurate technical words are
 allowed when the product is a developer tool. Describe observed changes, not

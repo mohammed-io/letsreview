@@ -21,29 +21,56 @@ func validGrouping() GroupingOutput {
 
 func TestValidateGroupingExactCoverage(t *testing.T) {
 	m := fixtureManifest(t)
-	if err := ValidateGrouping(m, validGrouping()); err != nil {
-		t.Fatalf("exact coverage should pass: %v", err)
-	}
-
-	// Omitted file: file-2 removed from every layer.
+	var warns []string
+	collect := func(msg string) { warns = append(warns, msg) }
 	g := validGrouping()
-	g.Layers = g.Layers[:1]
-	if err := ValidateGrouping(m, g); err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("omitted file must fail, got %v", err)
+	ValidateGrouping(m, &g, collect)
+	if len(warns) != 0 {
+		t.Fatalf("exact coverage should warn nothing, got %v", warns)
 	}
 
-	// Unknown id.
+	// Unknown id: dropped with a warning; the layer it belonged to held
+	// only that id, so it is pruned as empty too.
 	g = validGrouping()
 	g.Layers[1].Files[0].ID = "file-9"
-	if err := ValidateGrouping(m, g); err == nil || !strings.Contains(err.Error(), "unknown file id") {
-		t.Fatalf("unknown id must fail, got %v", err)
+	ValidateGrouping(m, &g, collect)
+	if len(warns) != 2 || !strings.Contains(warns[0], `unknown file id "file-9"`) || !strings.Contains(warns[1], "dropped empty layer") {
+		t.Fatalf("unknown id must warn and prune, got %v", warns)
+	}
+	if len(g.Layers) != 1 || g.Layers[0].Title != "Wire exit status" {
+		t.Fatalf("pruned grouping must keep the valid layer, got %v", g.Layers)
 	}
 
-	// Duplicate membership: same id in two layers.
+	// Duplicate membership: first layer wins, duplicate dropped with a warning.
+	warns = nil
 	g = validGrouping()
 	g.Layers[1].Files = append(g.Layers[1].Files, GroupingFile{ID: "file-1", Summary: "dup"})
-	if err := ValidateGrouping(m, g); err == nil || !strings.Contains(err.Error(), "exactly one layer") {
-		t.Fatalf("duplicate membership must fail, got %v", err)
+	ValidateGrouping(m, &g, collect)
+	if len(warns) != 1 || !strings.Contains(warns[0], "duplicate membership") {
+		t.Fatalf("duplicate membership must warn, got %v", warns)
+	}
+	if len(g.Layers[1].Files) != 1 || g.Layers[1].Files[0].ID != "file-2" {
+		t.Fatalf("duplicate must be dropped from the later layer, got %v", g.Layers[1].Files)
+	}
+
+	// Empty id entries and emptied layers are pruned with warnings.
+	warns = nil
+	g = validGrouping()
+	g.Layers[0].Files = append(g.Layers[0].Files, GroupingFile{})
+	ValidateGrouping(m, &g, collect)
+	if len(warns) != 1 || !strings.Contains(warns[0], "empty id") {
+		t.Fatalf("empty id must warn, got %v", warns)
+	}
+
+	// Everything unknown: every layer prunes away; omissions are backfill's
+	// job, not validation's.
+	warns = nil
+	g = GroupingOutput{Layers: []GroupingLayer{
+		{Title: "Ghosts", Description: "Only unknown ids.", Files: []GroupingFile{{ID: "file-9"}}},
+	}}
+	ValidateGrouping(m, &g, collect)
+	if len(g.Layers) != 0 || len(warns) != 2 {
+		t.Fatalf("unknown-only grouping must prune clean, got layers=%d warns=%v", len(g.Layers), warns)
 	}
 }
 
@@ -53,8 +80,6 @@ func TestDecodeGroupingRejectsBadShapes(t *testing.T) {
 		raw  string
 	}{
 		{"empty layers", `{"layers":[],"summary":"s"}`},
-		{"layer without files", `{"layers":[{"title":"t","description":"d","files":[]}],"summary":"s"}`},
-		{"empty file id", `{"layers":[{"title":"t","description":"d","files":[{"id":"","summary":"s"}]}],"summary":"s"}`},
 		{"extra key", `{"layers":[{"title":"t","description":"d","files":[{"id":"file-1","summary":"s"}]}],"summary":"s","totals":{}}`},
 		{"oversized title", `{"layers":[{"title":"` + strings.Repeat("x", 300) + `","description":"d","files":[{"id":"file-1","summary":"s"}]}],"summary":"s"}`},
 		{"trailing json", `{"layers":[],"summary":"s"}{}`},

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -261,8 +262,19 @@ func TestCommitChangeMarksStaleWithoutDiffChange(t *testing.T) {
 	}
 
 	// Amend HEAD: new commit sha, identical tree — the working-tree diff
-	// (and its hash) is unchanged; only the commit identity moved.
-	run(t, repo, "git", "commit", "--amend", "--no-edit", "-q")
+	// (and its hash) is unchanged; only the commit identity moved. The
+	// committer date is pinned because git timestamps carry 1-second
+	// resolution: amending within the same second reproduces the identical
+	// sha and stale=false would be correct.
+	amend := exec.Command("git", "commit", "--amend", "--no-edit", "-q")
+	amend.Dir = repo
+	amend.Env = append(os.Environ(),
+		"GIT_AUTHOR_DATE=2026-01-01T00:00:01Z",
+		"GIT_COMMITTER_DATE=2026-01-01T00:00:01Z",
+	)
+	if output, err := amend.CombinedOutput(); err != nil {
+		t.Fatalf("git commit --amend: %v\n%s", err, output)
+	}
 
 	if !staleAt() {
 		t.Fatal("expected stale=true after the amend")
