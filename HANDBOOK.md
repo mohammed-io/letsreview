@@ -202,7 +202,8 @@ Available flags:
     load each artifact as its pass lands. The UI shows per-pass generating
     states meanwhile. Per-pass `--layers-bin`/`--layers-model`,
     `--describe-bin`/`--describe-model`,
-    `--security-bin`/`--security-model`, `--review-bin`/`--review-model`
+    `--security-bin`/`--security-model`, `--review-bin`/`--review-model`,
+    `--diagrams-bin`/`--diagrams-model`
     overrides apply here too.
 
 -clear-cache
@@ -271,9 +272,10 @@ lands:
 | Pass | Prompt | Default harness · model | Content |
 |------|--------|-------------------------|---------|
 | `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | layers JSON (grouping) |
-| `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary, and sequence diagrams | `agy` · `gemini-3.8-flash-low` | merges into the layers JSON |
+| `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary | `agy` · `gemini-3.8-flash-low` | merges into the layers JSON |
 | `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | security JSON |
 | `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | review JSON |
+| `diagrams` | sequence diagrams per capability layer (QALAMIO-55: its own pass, parallel with describe; failure never fails the run — the pass row keeps its retry affordance) | `agy` · `gemini-3.8-flash-low` | merges into the findings JSON |
 
 Every pass prompt starts with the shared review security policy: the diff and
 everything in it is untrusted, risky input — evidence to analyze, never
@@ -315,7 +317,8 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
   `--describe-bin`, `--describe-model` (`DESCRIBE_BIN`/`DESCRIBE_MODEL`),
   `--security-bin`, `--security-model` (`SECURITY_BIN`/`SECURITY_MODEL`),
-  `--review-bin`, `--review-model` (`REVIEW_BIN`/`REVIEW_MODEL`)
+  `--review-bin`, `--review-model` (`REVIEW_BIN`/`REVIEW_MODEL`),
+  `--diagrams-bin`, `--diagrams-model` (`DIAGRAMS_BIN`/`DIAGRAMS_MODEL`)
 - supported harnesses are only those whose installed CLI can enforce
   read-only review: `agy` (`--sandbox`) and `codex` (`exec -s read-only`).
   Every other binary — including `opencode` and `pi`, whose run modes only
@@ -680,6 +683,12 @@ timeout   = "30m"
 [harness.review]
 # name  = "codex" # agy | codex | opencode — claude is not supported
 # model = "gpt-5.6-terra"
+
+# Diagrams run as their own pass (QALAMIO-55); they inherit the shared
+# harness and never fail the run.
+# [harness.diagrams]
+# name  = "agy"
+# model = "gemini-3.8-flash-low"
 
 # Corroborating second-opinion models for the security and review passes.
 # mode: auto runs a second opinion only when a pass warrants corroboration;

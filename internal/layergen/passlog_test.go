@@ -10,7 +10,7 @@ import (
 )
 
 // OnPassLog must capture every harness invocation's stdout — the raw agent
-// output behind the CI-style pass logs — for each of the four passes.
+// output behind the CI-style pass logs — for each of the five passes.
 func TestOnPassLogCapturesHarnessOutput(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	out := filepath.Join(t.TempDir(), "out")

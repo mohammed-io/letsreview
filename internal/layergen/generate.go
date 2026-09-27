@@ -98,6 +98,12 @@ type Options struct {
 	// fast grouping tier.
 	DescribeBin   string
 	DescribeModel string
+	// DiagramsBin / DiagramsModel override the diagrams pass (else
+	// DIAGRAMS_BIN / DIAGRAMS_MODEL env). QALAMIO-55: diagrams are their
+	// own agent run in the parallel tier; they default to the same tier
+	// as describe (shared harness + model).
+	DiagramsBin   string
+	DiagramsModel string
 	// SecurityBin / SecurityModel override the security pass
 	// (else SECURITY_BIN / SECURITY_MODEL env).
 	SecurityBin   string
@@ -180,6 +186,7 @@ func (o Options) runners(diffPath, scratchDir string) map[PassName]RunnerConfig 
 		PassDescribe: mk(o.DescribeBin, o.DescribeModel, "DESCRIBE_BIN", "DESCRIBE_MODEL", DefaultBin, DefaultModel),
 		PassSecurity: mk(o.SecurityBin, o.SecurityModel, "SECURITY_BIN", "SECURITY_MODEL", DefaultBin, DefaultModel),
 		PassReview:   mk(o.ReviewBin, o.ReviewModel, "REVIEW_BIN", "REVIEW_MODEL", DefaultBin, DefaultModel),
+		PassDiagrams: mk(o.DiagramsBin, o.DiagramsModel, "DIAGRAMS_BIN", "DIAGRAMS_MODEL", DefaultBin, DefaultModel),
 	}
 }
 
@@ -332,12 +339,12 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 	if _, err := p.doLayers(ctx, p.execFor(PassLayers, runners[PassLayers]), st); err != nil {
 		return p.outcome(), err
 	}
-	// Describe, security and review run concurrently with each other once
-	// layers exist.
-	p.opts.progress("running describe, security and review passes (AI agents)")
+	// Describe, security, review and diagrams run concurrently with each
+	// other once layers exist.
+	p.opts.progress("running describe, security, review and diagrams passes (AI agents)")
 	var wg sync.WaitGroup
-	errs := make([]error, 3)
-	wg.Add(3)
+	errs := make([]error, 4)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		if _, err := p.doDescribe(ctx, p.execFor(PassDescribe, runners[PassDescribe]), st); err != nil {
@@ -355,6 +362,12 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 		if _, err := p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st); err != nil {
 			errs[2] = err
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		// Diagrams enhance — their failure never fails the run; the
+		// pass row keeps the error and its retry affordance.
+		p.doDiagrams(ctx, p.execFor(PassDiagrams, runners[PassDiagrams]), st)
 	}()
 	wg.Wait()
 	// Findings publish even when a sibling pass failed: the merge runs
@@ -659,6 +672,9 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 	case PassReview:
 		p.opts.progress("running review pass (AI agent)")
 		_, runErr = p.doReview(ctx, p.execFor(PassReview, runners[PassReview]), st)
+	case PassDiagrams:
+		p.opts.progress("running diagrams pass (AI agent)")
+		p.doDiagrams(ctx, p.execFor(PassDiagrams, runners[PassDiagrams]), st)
 	default:
 		return p.outcome(), fmt.Errorf("unknown pass %q", name)
 	}
@@ -927,15 +943,6 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 		return "", p.failPass(PassDescribe, err)
 	}
 	p.setResult(Result{LayersPath: layersPath})
-	// Sequence diagrams ride the describe pass: one model call over the
-	// validated grouping with per-layer diff slices. Diagrams enhance —
-	// they never fail describe; an empty result just leaves the diagrams
-	// view to report unavailable.
-	rehydrated, err := changestack.LoadLayersJSONReader(string(merged))
-	if err != nil {
-		return "", p.failPass(PassDescribe, fmt.Errorf("described layers invalid: %w", err))
-	}
-	p.drawLayerDiagrams(ctx, runner, st, rehydrated)
 	p.finishPass(PassDescribe)
 	p.opts.progress("summaries written")
 	return layersPath, nil
@@ -960,14 +967,33 @@ func stagedLayersPath(st stagedRun) (string, error) {
 	return path, nil
 }
 
-// drawLayerDiagrams runs the diagrams pass over the validated grouping and
-// stashes the result for doMerge. Any failure (harness, invalid shape)
-// degrades to no diagrams with a progress note, never a pass failure.
-func (p *Pipeline) drawLayerDiagrams(ctx context.Context, runner AgentRunner, st stagedRun, hydrated *changestack.LayersJSON) {
+// doDiagrams runs the diagrams pass over the validated grouping: one
+// model call with per-layer diff slices (QALAMIO-55 — its own pass, so a
+// slow describe no longer blocks diagrams and retry/log granularity is
+// independent). Diagrams enhance: any failure soft-fails the pass row
+// (kept visible with its retry affordance) and leaves the run healthy;
+// the merge proceeds with whatever diagrams exist.
+func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st stagedRun) {
+	p.startPass(PassDiagrams)
 	p.opts.progress("drawing sequence diagrams (AI agent)")
+	stagedLayers, err := stagedLayersPath(st)
+	if err != nil {
+		p.failPassSoft(PassDiagrams, err)
+		return
+	}
+	layersRaw, err := os.ReadFile(stagedLayers)
+	if err != nil {
+		p.failPassSoft(PassDiagrams, fmt.Errorf("read staged layers: %w", err))
+		return
+	}
+	hydrated, err := changestack.LoadLayersJSONReader(string(layersRaw))
+	if err != nil {
+		p.failPassSoft(PassDiagrams, fmt.Errorf("staged layers invalid: %w", err))
+		return
+	}
 	rawDiff, err := os.ReadFile(st.DiffPath)
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("diagrams unavailable (staged diff unreadable): %v", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("read staged diff: %w", err))
 		return
 	}
 	validIDs := make(map[int]bool, len(hydrated.Layers))
@@ -976,7 +1002,7 @@ func (p *Pipeline) drawLayerDiagrams(ctx context.Context, runner AgentRunner, st
 	}
 	diffsVal, err := promptPayload(runner, st, "diagrams-diffs.md", []byte(layerDiffSections(rawDiff, hydrated)))
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("diagrams unavailable (cannot stage diffs): %v", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage diffs: %w", err))
 		return
 	}
 	prompt := withFileRefNotice(runner, renderPrompt(diagramsPrompt, map[string]string{
@@ -984,22 +1010,23 @@ func (p *Pipeline) drawLayerDiagrams(ctx context.Context, runner AgentRunner, st
 	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("diagrams unavailable: %v", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
 		return
 	}
 	raw, err := extractJSON(out)
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("diagrams unavailable (no JSON in model output): %v", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
 		return
 	}
 	diags, err := DecodeDiagrams(raw, validIDs)
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("diagrams unavailable (invalid shape): %v", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass produced invalid output: %w", PassDiagrams, err))
 		return
 	}
 	p.mu.Lock()
 	p.layerDiagrams = diags
 	p.mu.Unlock()
+	p.finishPass(PassDiagrams)
 	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(diags)))
 }
 
@@ -1644,6 +1671,34 @@ func (p *Pipeline) failPass(name PassName, err error) error {
 		}
 	}
 	p.runErr = err
+	onPass := p.opts.OnPass
+	p.mu.Unlock()
+	p.persist()
+	if onPass != nil {
+		onPass(snap)
+	}
+	return err
+}
+
+// failPassSoft records a failed pass WITHOUT failing the run — the
+// enhancement-only pass (diagrams) keeps its failed row and retry
+// affordance while the run continues and the merge proceeds without it.
+func (p *Pipeline) failPassSoft(name PassName, err error) error {
+	p.mu.Lock()
+	var snap PassState
+	for i := range p.passes {
+		if p.passes[i].Name == name {
+			now := time.Now().UTC()
+			p.passes[i].Status = PassFailed
+			p.passes[i].FinishedAt = now
+			if !p.passes[i].StartedAt.IsZero() {
+				p.passes[i].DurationMs = now.Sub(p.passes[i].StartedAt).Milliseconds()
+			}
+			p.passes[i].Error = err.Error()
+			snap = p.passes[i]
+			break
+		}
+	}
 	onPass := p.opts.OnPass
 	p.mu.Unlock()
 	p.persist()

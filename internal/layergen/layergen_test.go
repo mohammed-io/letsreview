@@ -575,7 +575,7 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := outcome.Result
-	if len(outcome.Passes) != 4 {
+	if len(outcome.Passes) != 5 {
 		t.Fatalf("expected 4 pass states, got %d", len(outcome.Passes))
 	}
 	for _, ps := range outcome.Passes {
@@ -715,6 +715,7 @@ func TestRetryWhileRunningIsRejected(t *testing.T) {
 			PassDescribe: blockRunner{release: release},
 			PassSecurity: cannedRunner{cannedSecurity},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 
@@ -755,6 +756,7 @@ func TestRetryPassRunsAloneWhileSiblingRuns(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: blockRunner{release: secRelease},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 
@@ -837,6 +839,7 @@ func TestRetryPassRejectsRunningTargetAndUnknownPass(t *testing.T) {
 			PassDescribe: cannedRunner{cannedDescribe},
 			PassSecurity: blockRunner{release: secRelease},
 			PassReview:   cannedRunner{cannedReview},
+			PassDiagrams: cannedRunner{cannedDiagrams},
 		},
 	})
 	done := make(chan struct{})

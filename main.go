@@ -203,6 +203,8 @@ func pipelineOptions(cmd *cobra.Command, cfg *config.Config) (layergen.Options, 
 		SecurityModel: pickTier(cmd, "security-model", "model", cfg.Harness.Security.Model, cfg.Harness.Model),
 		ReviewBin:     pickTier(cmd, "review-bin", "bin", cfg.Harness.Review.Name, cfg.Harness.Name),
 		ReviewModel:   pickTier(cmd, "review-model", "model", cfg.Harness.Review.Model, cfg.Harness.Model),
+		DiagramsBin:   pickTier(cmd, "diagrams-bin", "bin", cfg.Harness.Diagrams.Name, cfg.Harness.Name),
+		DiagramsModel: pickTier(cmd, "diagrams-model", "model", cfg.Harness.Diagrams.Model, cfg.Harness.Model),
 	}
 	if t := cfg.Harness.Timeout; t != "" {
 		d, err := time.ParseDuration(t)
@@ -304,6 +306,8 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	rootCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
 	rootCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
 	rootCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
+	rootCmd.Flags().String("diagrams-bin", "", "harness CLI for the diagrams pass (default: DIAGRAMS_BIN or --bin)")
+	rootCmd.Flags().String("diagrams-model", "", "model id for the diagrams pass (default: DIAGRAMS_MODEL or --model)")
 	rootCmd.Flags().String("reasoning", "", "reasoning effort for all passes (default: REASONING or harness default; agy --effort, codex -c model_reasoning_effort)")
 	addSecondOpinionFlags(rootCmd)
 
@@ -375,6 +379,8 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 	layersCmd.Flags().String("security-model", "", "model id for the security pass (default: SECURITY_MODEL or --model)")
 	layersCmd.Flags().String("review-bin", "", "harness CLI for the strict review pass (default: REVIEW_BIN or --bin)")
 	layersCmd.Flags().String("review-model", "", "model id for the strict review pass (default: REVIEW_MODEL or --model)")
+	layersCmd.Flags().String("diagrams-bin", "", "harness CLI for the diagrams pass (default: DIAGRAMS_BIN or --bin)")
+	layersCmd.Flags().String("diagrams-model", "", "model id for the diagrams pass (default: DIAGRAMS_MODEL or --model)")
 	layersCmd.Flags().String("diff-file", "", "read the review diff from a file (e.g. diff-example2) instead of git")
 	layersCmd.Flags().Bool("clear-cache", false, "delete cached review artifacts (generated JSONs, run snapshots, pipeline state) before generating")
 	addSecondOpinionFlags(layersCmd)

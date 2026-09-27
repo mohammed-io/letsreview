@@ -749,8 +749,8 @@ model = "cfg-security-model"
 	}
 
 	states := layergen.NewPipeline(gen).Snapshot().Passes
-	if len(states) != 4 {
-		t.Fatalf("expected 4 pass states, got %d", len(states))
+	if len(states) != 5 {
+		t.Fatalf("expected 5 pass states, got %d", len(states))
 	}
 	for _, ps := range states {
 		wantHarness, wantModel := "agy", "cfg-shared-model"

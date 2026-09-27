@@ -69,6 +69,7 @@ type Harness struct {
 	Describe Pass `toml:"describe"`
 	Security Pass `toml:"security"`
 	Review   Pass `toml:"review"`
+	Diagrams Pass `toml:"diagrams"`
 }
 
 // Pass is one pipeline pass's harness override (name and model, the keys

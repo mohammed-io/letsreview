@@ -182,9 +182,9 @@ export default function LayerPage({ layerId }: { layerId: number }) {
 
         {view === "diagrams" ? (
           <>
-            <PipelineBanner passName="describe" what="Diagrams" />
+            <PipelineBanner passName="diagrams" what="Diagrams" />
             {layer.diagrams.length === 0 ? (
-              <EmptyPassHint passName="describe" what="diagrams" label="Generate diagrams" />
+              <EmptyPassHint passName="diagrams" what="diagrams" label="Generate diagrams" />
             ) : null}
             <DiagramsView diagrams={layer.diagrams} />
           </>

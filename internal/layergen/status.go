@@ -24,6 +24,7 @@ const (
 	PassDescribe PassName = "describe"
 	PassSecurity PassName = "security"
 	PassReview   PassName = "review"
+	PassDiagrams PassName = "diagrams"
 	// Second-opinion corroboration runners (not part of the visible
 	// pass state machine; they never veto or inflate primary findings).
 	PassSecuritySecond PassName = "security-second"
@@ -51,9 +52,10 @@ const (
 // Pass titles for human-readable progress and the UI.
 var passTitles = map[PassName]string{
 	PassLayers:   "Layering",
-	PassDescribe: "Summaries & diagrams",
+	PassDescribe: "Summaries",
 	PassSecurity: "Security analysis",
 	PassReview:   "Code review",
+	PassDiagrams: "Diagrams",
 }
 
 // PassState is the observable state of one pipeline pass: its lifecycle,
@@ -138,8 +140,8 @@ type Pipeline struct {
 // NewPipeline builds the state machine for one run. All passes start pending.
 func NewPipeline(opts Options) *Pipeline {
 	runners := opts.runners("", "")
-	passes := make([]PassState, 0, 3)
-	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity, PassReview} {
+	passes := make([]PassState, 0, 5)
+	for _, name := range []PassName{PassLayers, PassDescribe, PassSecurity, PassReview, PassDiagrams} {
 		r := runners[name]
 		passes = append(passes, PassState{
 			Name:    name,

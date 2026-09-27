@@ -114,6 +114,7 @@ const (
 	sseLayersBody   = `{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}`
 	sseDescribeBody = `{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}`
 	sseEmptyPass    = `{"schemaVersion":2,"candidates":[],"empty":true}`
+	sseEmptyDiagrams = `{"diagrams":[],"empty":true}`
 )
 
 type fakeRunner struct{ body string }
@@ -156,6 +157,7 @@ func execPasses(layers, describe, security, review layergen.AgentRunner) map[lay
 		layergen.PassDescribe: pick(describe, sseDescribeBody),
 		layergen.PassSecurity: pick(security, sseEmptyPass),
 		layergen.PassReview:   pick(review, sseEmptyPass),
+		layergen.PassDiagrams: fakeRunner{body: sseEmptyDiagrams},
 	}
 }
 
@@ -274,7 +276,7 @@ func TestPipelineStreamSnapshotPassDoneOrdering(t *testing.T) {
 				t.Fatalf("decode log event: %v", err)
 			}
 			switch ev.Pass {
-			case "layers", "describe", "security", "review":
+			case "layers", "describe", "security", "review", "diagrams":
 			default:
 				t.Fatalf("log event with unknown pass %q", ev.Pass)
 			}

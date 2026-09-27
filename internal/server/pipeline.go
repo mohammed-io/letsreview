@@ -39,9 +39,10 @@ func WithPipelineOptions(opts layergen.Options) Option {
 // without them). Mirrors layergen's display names.
 var pipelinePassTitles = map[layergen.PassName]string{
 	layergen.PassLayers:   "Layering",
-	layergen.PassDescribe: "Summaries & diagrams",
+	layergen.PassDescribe: "Summaries",
 	layergen.PassSecurity: "Security analysis",
 	layergen.PassReview:   "Code review",
+	layergen.PassDiagrams: "Diagrams",
 }
 
 // StartPipeline creates the project's pipeline and runs it in the background.
@@ -616,30 +617,53 @@ func (s *Server) pipelineSnapshot(projectID string) layergen.PipelineStatus {
 	return snap
 }
 
-// normalizePersistedPasses upgrades pre-split persisted states (three
-// passes, no describe) to the four-pass shape: a pending describe inserted
-// after layers. The stored overall is left untouched — a completed old run
-// stays completed; the pending row invites regeneration without rewriting
-// history. layersReadyFor still sees the done layers pass underneath.
+// normalizePersistedPasses upgrades persisted states missing passes to
+// the current five-pass shape: a pending describe inserted after layers,
+// then a pending diagrams after layers as well (QALAMIO-55 — diagrams
+// left the describe pass). The stored overall is left untouched — a
+// completed old run stays completed; the pending rows invite
+// regeneration without rewriting history. layersReadyFor still sees the
+// done layers pass underneath.
 func normalizePersistedPasses(state *layergen.PersistedState) {
-	for _, p := range state.Passes {
-		if p.Name == layergen.PassDescribe {
-			return
+	has := func(name layergen.PassName) bool {
+		for _, p := range state.Passes {
+			if p.Name == name {
+				return true
+			}
 		}
+		return false
 	}
-	idx := len(state.Passes)
+	layersIdx := len(state.Passes)
 	for i, p := range state.Passes {
 		if p.Name == layergen.PassLayers {
-			idx = i + 1
+			layersIdx = i + 1
 			break
 		}
 	}
-	pending := layergen.PassState{
-		Name:   layergen.PassDescribe,
-		Title:  "Summaries & diagrams",
-		Status: layergen.PassPending,
+	if !has(layergen.PassDescribe) {
+		pending := layergen.PassState{
+			Name:   layergen.PassDescribe,
+			Title:  pipelinePassTitles[layergen.PassDescribe],
+			Status: layergen.PassPending,
+		}
+		state.Passes = append(state.Passes[:layersIdx:layersIdx], append([]layergen.PassState{pending}, state.Passes[layersIdx:]...)...)
+		layersIdx++
 	}
-	state.Passes = append(state.Passes[:idx:idx], append([]layergen.PassState{pending}, state.Passes[idx:]...)...)
+	if !has(layergen.PassDiagrams) {
+		diagramsIdx := layersIdx
+		for i, p := range state.Passes {
+			if p.Name == layergen.PassDescribe {
+				diagramsIdx = i + 1
+				break
+			}
+		}
+		pending := layergen.PassState{
+			Name:   layergen.PassDiagrams,
+			Title:  pipelinePassTitles[layergen.PassDiagrams],
+			Status: layergen.PassPending,
+		}
+		state.Passes = append(state.Passes[:diagramsIdx:diagramsIdx], append([]layergen.PassState{pending}, state.Passes[diagramsIdx:]...)...)
+	}
 }
 
 func (s *Server) pipelineFor(w http.ResponseWriter, r *http.Request, projectID string) {
@@ -684,10 +708,10 @@ func (s *Server) pipelineRetryFor(w http.ResponseWriter, r *http.Request, projec
 	}
 	var from layergen.PassName
 	switch req.Pass {
-	case "", "layers", "describe", "security", "review":
+	case "", "layers", "describe", "security", "review", "diagrams":
 		from = layergen.PassName(req.Pass)
 	default:
-		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, review, or empty"))
+		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, review, diagrams, or empty"))
 		return
 	}
 
@@ -823,9 +847,9 @@ func (s *Server) projectPipelineLog(w http.ResponseWriter, r *http.Request) {
 	}
 	pass := r.URL.Query().Get("pass")
 	switch pass {
-	case "layers", "describe", "security", "review":
+	case "layers", "describe", "security", "review", "diagrams":
 	default:
-		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, or review"))
+		writeError(w, http.StatusBadRequest, errors.New("pass must be layers, describe, security, review, or diagrams"))
 		return
 	}
 	runs, err := s.store.db.ListRuns(projectID, 1)

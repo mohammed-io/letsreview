@@ -228,7 +228,7 @@ export interface Stack {
 export type PipelinePassStatus = "idle" | "pending" | "running" | "done" | "failed";
 
 export interface PipelinePass {
-  name: "layers" | "describe" | "security" | "review";
+  name: "layers" | "describe" | "security" | "review" | "diagrams";
   title: string;
   status: Exclude<PipelinePassStatus, "idle">;
   harness: string;
@@ -341,7 +341,7 @@ export function parseHash(hash: string): Route {
   if (rest.includes("blast-radius")) return { name: "blast", projectID };
   if (rest === "pipeline" || rest.startsWith("pipeline/")) {
     const seg = rest.split("/")[1] ?? "";
-    const pass = ["layers", "describe", "security", "review"].includes(seg) ? seg : undefined;
+    const pass = ["layers", "describe", "security", "review", "diagrams"].includes(seg) ? seg : undefined;
     return { name: "pipeline", pass, projectID };
   }
   if (rest === "comments") return { name: "comments", projectID };

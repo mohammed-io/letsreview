@@ -25,9 +25,10 @@ const STATUS_DOT: Record<string, string> = {
 
 const PASS_TITLES: Record<string, string> = {
   layers: "Layering",
-  describe: "Summaries & diagrams",
+  describe: "Summaries",
   security: "Security analysis",
   review: "Code review",
+  diagrams: "Diagrams",
 };
 
 /**

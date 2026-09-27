@@ -57,8 +57,8 @@ func TestPipelineStatusIdleWhenNeverRun(t *testing.T) {
 		t.Fatalf("expected idle overall, got %v", status)
 	}
 	passes, _ := status["passes"].([]any)
-	if len(passes) != 4 {
-		t.Fatalf("expected 4 pending passes, got %v", status)
+	if len(passes) != 5 {
+		t.Fatalf("expected 5 pending passes, got %v", status)
 	}
 	layers := passByName(status, "layers")
 	if layers["status"] != "pending" {
@@ -108,6 +108,10 @@ func cannedAgent(t *testing.T) string {
 		"  cat <<'SEC'\n```json\n" +
 		`{"schemaVersion":2,"candidates":[],"empty":true}` +
 		"\n```\nSEC\n" +
+		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
+		"  cat <<'DIAGRAMS'\n```json\n" +
+		`{"diagrams":[{"layerId":1,"diagrams":[{"title":"Pipe flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Write the file"}]}]}]}` +
+		"\n```\nDIAGRAMS\n" +
 		"else\n" +
 		"  cat <<'REV'\n```json\n" +
 		`{"schemaVersion":2,"candidates":[],"empty":true}` +
@@ -153,7 +157,7 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	if err := json.Unmarshal(run.Passes, &passes); err != nil {
 		t.Fatalf("decode run passes: %v", err)
 	}
-	if len(passes) != 4 {
+	if len(passes) != 5 {
 		t.Fatalf("expected 4 recorded passes, got %d", len(passes))
 	}
 	for _, p := range passes {
@@ -646,7 +650,7 @@ func scopedPath(projectID, suffix string) string {
 	return "/api/projects/" + projectID + suffix
 }
 
-func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
+func TestNormalizePersistedPassesInsertsDescribeAndDiagrams(t *testing.T) {
 	state := &layergen.PersistedState{
 		Overall: layergen.PassDone,
 		Passes: []layergen.PassState{
@@ -656,19 +660,21 @@ func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
 		},
 	}
 	normalizePersistedPasses(state)
-	if len(state.Passes) != 4 {
-		t.Fatalf("expected 4 passes after normalization, got %d", len(state.Passes))
+	if len(state.Passes) != 5 {
+		t.Fatalf("expected 5 passes after normalization, got %d", len(state.Passes))
 	}
 	if state.Passes[1].Name != layergen.PassDescribe || state.Passes[1].Status != layergen.PassPending {
 		t.Fatalf("describe should be pending at index 1, got %+v", state.Passes[1])
 	}
+	if state.Passes[2].Name != layergen.PassDiagrams || state.Passes[2].Status != layergen.PassPending {
+		t.Fatalf("diagrams should be pending at index 2, got %+v", state.Passes[2])
+	}
 	// History is not rewritten: a completed old run stays completed, with
-	// the pending describe row inviting regeneration.
+	// the pending rows inviting regeneration.
 	if state.Overall != layergen.PassDone {
 		t.Fatalf("done pre-split state should stay done, got %s", state.Overall)
 	}
-	// Failed states keep their overall; states that already have describe
-	// are untouched.
+	// Failed states keep their overall.
 	failed := &layergen.PersistedState{
 		Overall: layergen.PassFailed,
 		Passes: []layergen.PassState{
@@ -678,9 +684,11 @@ func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
 		},
 	}
 	normalizePersistedPasses(failed)
-	if failed.Overall != layergen.PassFailed || len(failed.Passes) != 4 {
-		t.Fatalf("failed state should keep overall with 4 passes, got %+v", failed)
+	if failed.Overall != layergen.PassFailed || len(failed.Passes) != 5 {
+		t.Fatalf("failed state should keep overall with 5 passes, got %+v", failed)
 	}
+	// The four-pass era (describe present, diagrams still riding it)
+	// grows only the pending diagrams row.
 	withDescribe := &layergen.PersistedState{
 		Overall: layergen.PassDone,
 		Passes: []layergen.PassState{
@@ -691,8 +699,26 @@ func TestNormalizePersistedPassesInsertsDescribe(t *testing.T) {
 		},
 	}
 	normalizePersistedPasses(withDescribe)
-	if len(withDescribe.Passes) != 4 || withDescribe.Overall != layergen.PassDone {
-		t.Fatalf("current states must be untouched: %+v", withDescribe)
+	if len(withDescribe.Passes) != 5 || withDescribe.Overall != layergen.PassDone {
+		t.Fatalf("four-pass states gain only the diagrams row: %+v", withDescribe)
+	}
+	if withDescribe.Passes[2].Name != layergen.PassDiagrams || withDescribe.Passes[2].Status != layergen.PassPending {
+		t.Fatalf("diagrams should be pending at index 2, got %+v", withDescribe.Passes[2])
+	}
+	// A current five-pass state is untouched.
+	current := &layergen.PersistedState{
+		Overall: layergen.PassDone,
+		Passes: []layergen.PassState{
+			{Name: layergen.PassLayers, Status: layergen.PassDone},
+			{Name: layergen.PassDescribe, Status: layergen.PassDone},
+			{Name: layergen.PassDiagrams, Status: layergen.PassDone},
+			{Name: layergen.PassSecurity, Status: layergen.PassDone},
+			{Name: layergen.PassReview, Status: layergen.PassDone},
+		},
+	}
+	normalizePersistedPasses(current)
+	if len(current.Passes) != 5 || current.Overall != layergen.PassDone {
+		t.Fatalf("current states must be untouched: %+v", current)
 	}
 }
 

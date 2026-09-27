@@ -39,8 +39,8 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 	if state.Overall != PassDone {
 		t.Fatalf("expected overall done, got %q", state.Overall)
 	}
-	if len(state.Passes) != 4 {
-		t.Fatalf("expected 4 passes, got %d", len(state.Passes))
+	if len(state.Passes) != 5 {
+		t.Fatalf("expected 5 passes, got %d", len(state.Passes))
 	}
 	for _, ps := range state.Passes {
 		if ps.Status != PassDone {
@@ -64,7 +64,7 @@ func TestPipelinePersistsStateToFile(t *testing.T) {
 
 	// The persisted state converts back into the wire snapshot.
 	status := state.Status()
-	if status.Overall != PassDone || status.DiffHash != want || len(status.Passes) != 4 {
+	if status.Overall != PassDone || status.DiffHash != want || len(status.Passes) != 5 {
 		t.Fatalf("status round-trip mismatch: %+v", status)
 	}
 }
