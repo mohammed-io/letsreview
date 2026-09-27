@@ -82,11 +82,13 @@ func newID() string {
 	return hex.EncodeToString(bytes[:])
 }
 
-// storePassState converts the layergen pass record into the store's shape
-// (identical JSON minus the display title).
+// storePassState converts the layergen pass record into the store's shape.
+// The display title travels with the row — it belongs to the pass, so
+// reconstruction never needs a lookup.
 func storePassState(p layergen.PassState) store.PassState {
 	return store.PassState{
 		Name:       string(p.Name),
+		Title:      p.Title,
 		Status:     string(p.Status),
 		Harness:    p.Harness,
 		Model:      p.Model,

@@ -34,17 +34,6 @@ func WithPipelineOptions(opts layergen.Options) Option {
 	return func(s *Server) { s.pipelineGenOpts = opts }
 }
 
-// pipelinePassTitles re-attaches the human pass titles when a finished run
-// is served from pipeline_runs rows (the store persists pass records
-// without them). Mirrors layergen's display names.
-var pipelinePassTitles = map[layergen.PassName]string{
-	layergen.PassLayers:   "Layering",
-	layergen.PassDescribe: "Summaries",
-	layergen.PassSecurity: "Security analysis",
-	layergen.PassReview:   "Code review",
-	layergen.PassDiagrams: "Diagrams",
-}
-
 // StartPipeline creates the project's pipeline and runs it in the
 // background — a thin delegation to the run manager (Server.Runner), which
 // owns admission, the run row, the callbacks and the run goroutine. A
@@ -108,12 +97,13 @@ func fileExists(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// layerPassState converts a stored pass record back into the wire shape,
-// re-attaching the display title the store does not persist.
+// layerPassState converts a stored pass record back into the wire shape.
+// The display title rides the row (it belongs to the pass); rows written
+// before titles were persisted fall back to the pass registry.
 func layerPassState(p store.PassState) layergen.PassState {
-	title := pipelinePassTitles[layergen.PassName(p.Name)]
+	title := p.Title
 	if title == "" {
-		title = p.Name
+		title = layergen.PassName(p.Name).Title()
 	}
 	return layergen.PassState{
 		Name:       layergen.PassName(p.Name),
@@ -251,7 +241,7 @@ func normalizePersistedPasses(state *layergen.PersistedState) {
 	if !has(layergen.PassDescribe) {
 		pending := layergen.PassState{
 			Name:   layergen.PassDescribe,
-			Title:  pipelinePassTitles[layergen.PassDescribe],
+			Title:  layergen.PassDescribe.Title(),
 			Status: layergen.PassPending,
 		}
 		state.Passes = append(state.Passes[:layersIdx:layersIdx], append([]layergen.PassState{pending}, state.Passes[layersIdx:]...)...)
@@ -267,7 +257,7 @@ func normalizePersistedPasses(state *layergen.PersistedState) {
 		}
 		pending := layergen.PassState{
 			Name:   layergen.PassDiagrams,
-			Title:  pipelinePassTitles[layergen.PassDiagrams],
+			Title:  layergen.PassDiagrams.Title(),
 			Status: layergen.PassPending,
 		}
 		state.Passes = append(state.Passes[:diagramsIdx:diagramsIdx], append([]layergen.PassState{pending}, state.Passes[diagramsIdx:]...)...)

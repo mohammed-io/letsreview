@@ -54,6 +54,17 @@ var passTitles = map[PassName]string{
 	PassDiagrams: "Diagrams",
 }
 
+// Title returns the pass's human-readable display name. The registry is
+// the single source of truth — display names are data on the pass, never
+// duplicated at call sites. Unknown names (second-opinion runners) fall
+// back to their raw name.
+func (n PassName) Title() string {
+	if t, ok := passTitles[n]; ok {
+		return t
+	}
+	return string(n)
+}
+
 // PassState is the observable state of one pipeline pass: its lifecycle,
 // which harness/model ran it, how long it took, and the failure (if any).
 type PassState struct {
@@ -152,7 +163,7 @@ func NewPipeline(opts Options) *Pipeline {
 		r := runners[name]
 		passes = append(passes, PassState{
 			Name:    name,
-			Title:   passTitles[name],
+			Title:   name.Title(),
 			Status:  PassPending,
 			Harness: harnessDisplayName(r.Bin),
 			Model:   r.Model,

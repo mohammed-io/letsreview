@@ -29,6 +29,7 @@ const MaxRawOutputBytes = 1 << 20 // 1 MiB
 // array of this shape.
 type PassState struct {
 	Name       string    `json:"name"`
+	Title      string    `json:"title,omitempty"`
 	Status     string    `json:"status"`
 	Harness    string    `json:"harness"`
 	Model      string    `json:"model"`
