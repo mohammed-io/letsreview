@@ -57,6 +57,22 @@ func policyHash() string {
 // provenance record.
 func runsRoot(outDir string) string { return filepath.Join(outDir, "runs") }
 
+// RunArtifactDir is the per-run directory holding the four artifact JSONs
+// (QALAMIO-54): private retry state under the shared root's runs/<runID>/.
+// The DB stores what the UI serves, so the shared root stops accumulating
+// artifact files and old shared-dir layouts still serve as the legacy
+// fallback.
+func RunArtifactDir(outDir, runID string) string {
+	return filepath.Join(runsRoot(outDir), runID)
+}
+
+// runArtifactDir places this run's artifact JSONs inside its snapshot
+// directory. Only valid after staging (the snapshot exists); every pass
+// runs post-staging.
+func (p *Pipeline) runArtifactDir() string {
+	return RunArtifactDir(p.opts.OutDir, p.snapshot.RunID)
+}
+
 // persistSnapshot records the run's identity and its exact bytes: the FULL
 // rendered diff (the identity hash is HashDiff of these raw bytes — the
 // staged model-facing file is a bounded view, never the provenance record)
@@ -135,15 +151,29 @@ func verifySnapshotBytes(snap RunSnapshot, raw []byte) error {
 // the per-worktree path. The plain join is only the fallback when git
 // cannot answer. Repos are inspected, never initialized.
 func resolveStatePath(repo string) string {
+	return filepath.Join(resolveGitLetsreviewDir(repo), "state.json")
+}
+
+// DefaultRunDir is the private per-run artifact directory:
+// <git letsreview dir>/runs/<runID>. QALAMIO-54: pass artifacts are retry
+// state for one run, not advertised outputs — the DB stores what the UI
+// serves, so nothing lands in a shared artifact directory.
+func DefaultRunDir(repo, runID string) string {
+	return filepath.Join(resolveGitLetsreviewDir(repo), "runs", runID)
+}
+
+// resolveGitLetsreviewDir resolves the repo's letsreview storage dir
+// through git (worktree-safe); <repo>/.git/letsreview is the fallback.
+func resolveGitLetsreviewDir(repo string) string {
 	out, err := runGitPath(repo, "letsreview")
 	if err == nil && out != "" {
 		p := strings.TrimSpace(out)
 		if filepath.IsAbs(p) {
-			return filepath.Join(p, "state.json")
+			return p
 		}
-		return filepath.Join(repo, p, "state.json")
+		return filepath.Join(repo, p)
 	}
-	return filepath.Join(repo, ".git", "letsreview", "state.json")
+	return filepath.Join(repo, ".git", "letsreview")
 }
 
 func runGitPath(repo, name string) (string, error) {

@@ -13,6 +13,7 @@ import (
 	"github.com/mohammed-io/letsreview/internal/changestack"
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/store"
 )
 
 // The change-stack endpoints serve the view model behind the web UI: an
@@ -72,18 +73,8 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 	if err != nil {
 		return nil, "", err
 	}
-	// Generated artifacts (server pipeline or CLI into the default dir) win
-	// over the startup flags so the UI reflects the latest completed passes.
-	layersPath, findingsPath := s.layersJSONPath, s.findingsJSONPath
-	if art, ok := s.pipelineArtifact(projectID); ok {
-		if art.LayersPath != "" {
-			layersPath = art.LayersPath
-		}
-		if art.FindingsPath != "" {
-			findingsPath = art.FindingsPath
-		}
-	}
-	revision := changestack.Revision(raw, layersPath, findingsPath)
+	content := s.stackContentFor(projectID)
+	revision := content.revision(raw)
 
 	s.stackMu.Lock()
 	entry, cached := s.stackCache[projectID]
@@ -104,20 +95,23 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 	}
 
 	var layers *changestack.LayersJSON
-	if layersPath != "" {
-		// A pipeline run publishes its artifact paths up front; the file
-		// itself only exists once the layers pass finishes. Before that,
-		// build the stack without layers instead of failing the request.
-		if fileExists(layersPath) {
-			layers, err = changestack.LoadLayersJSON(layersPath)
-			if err != nil {
-				return nil, "", err
-			}
+	if len(content.layers) > 0 {
+		// DB content (or a legacy file read to bytes) only exists once the
+		// layers pass finished; before that, build the stack without
+		// layers instead of failing the request.
+		layers, err = changestack.LoadLayersJSONReader(string(content.layers))
+		if err != nil {
+			return nil, "", err
 		}
 	}
-	findings, err := changestack.LoadFindingsJSON(findingsPath)
-	if err != nil {
-		return nil, "", err
+	var findings *changestack.FindingsJSON
+	if len(content.findings) > 0 {
+		findings, err = changestack.LoadFindingsJSONReader(string(content.findings))
+		if err != nil {
+			return nil, "", err
+		}
+	} else {
+		findings = &changestack.FindingsJSON{}
 	}
 
 	meta := changestack.RepoMeta{
@@ -132,7 +126,7 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 	// Until layering lands for the current diff, ungrouped files read as
 	// the whole change ("All changes"), not leftovers ("Additional
 	// changes") of a grouping from a previous run.
-	if layers != nil && !s.layersReadyFor(projectID, layersPath, layergen.HashDiff(raw)) {
+	if layers != nil && !content.layersReady(s, projectID, layergen.HashDiff(raw)) {
 		retitlePendingCatchAll(stack)
 	}
 
@@ -140,6 +134,91 @@ func (s *Server) stackFor(r *http.Request, projectID string) (*changestack.Stack
 	s.stackCache[projectID] = &stackCacheEntry{revision: revision, diffHash: layergen.HashDiff(raw), stack: stack}
 	s.stackMu.Unlock()
 	return stack, revision, nil
+}
+
+// stackContent is the artifact content serving one project's change
+// stack: DB-stored run content (QALAMIO-54) when any run carries it,
+// otherwise the legacy file layout (startup replay flags, then the
+// pre-DB shared artifact directory). Layers and findings resolve
+// independently so a partial run (layers done, a later pass failed)
+// still serves what exists.
+type stackContent struct {
+	layers   []byte
+	findings []byte
+	// dbLayers marks store-served layers: freshness then compares the
+	// run row's diff hash instead of the on-disk snapshot.
+	dbLayers    bool
+	runDiffHash string
+	// legacy paths (diagnostics + the legacy readiness check).
+	legacyLayersPath   string
+	legacyFindingsPath string
+}
+
+// stackContentFor resolves the newest content for a project. DB wins per
+// document; the legacy fallbacks are the startup replay flags, then the
+// pre-DB shared artifact directory.
+func (s *Server) stackContentFor(projectID string) stackContent {
+	c := stackContent{}
+	if run, bs, err := s.store.db.LatestRunArtifact(projectID, store.ArtifactLayers); err == nil {
+		c.layers, c.dbLayers, c.runDiffHash = bs, true, run.DiffHash
+	}
+	if _, bs, err := s.store.db.LatestRunArtifact(projectID, store.ArtifactFindings); err == nil {
+		c.findings = bs
+	}
+	if len(c.layers) == 0 {
+		c.layers, c.legacyLayersPath = readLegacyLayers(s, projectID)
+	}
+	if len(c.findings) == 0 {
+		c.findings, c.legacyFindingsPath = readLegacyFindings(s, projectID)
+	}
+	return c
+}
+
+func readLegacyLayers(s *Server, projectID string) ([]byte, string) {
+	if s.layersJSONPath != "" && fileExists(s.layersJSONPath) {
+		if bs, err := os.ReadFile(s.layersJSONPath); err == nil {
+			return bs, s.layersJSONPath
+		}
+	}
+	if dir, ok := s.stackArtifactDir(projectID); ok {
+		p := filepath.Join(dir, "layers-output.json")
+		if bs, err := os.ReadFile(p); err == nil {
+			return bs, p
+		}
+	}
+	return nil, ""
+}
+
+func readLegacyFindings(s *Server, projectID string) ([]byte, string) {
+	if s.findingsJSONPath != "" && fileExists(s.findingsJSONPath) {
+		if bs, err := os.ReadFile(s.findingsJSONPath); err == nil {
+			return bs, s.findingsJSONPath
+		}
+	}
+	if dir, ok := s.stackArtifactDir(projectID); ok {
+		p := filepath.Join(dir, "findings-output.json")
+		if bs, err := os.ReadFile(p); err == nil {
+			return bs, p
+		}
+	}
+	return nil, ""
+}
+
+// revision fingerprints the diff plus the live artifact bytes — one
+// scheme for both sources, so a DB rewrite or a legacy file change
+// invalidates the cached stack the same way.
+func (c stackContent) revision(raw string) string {
+	return changestack.RevisionContent(raw, c.layers, c.findings)
+}
+
+// layersReady reports whether the layers content describes the current
+// diff: a DB run matches by its recorded diff hash; a legacy file keeps
+// the snapshot-based check.
+func (c stackContent) layersReady(s *Server, projectID, diffHash string) bool {
+	if c.dbLayers {
+		return c.runDiffHash != "" && c.runDiffHash == diffHash
+	}
+	return s.layersReadyFor(projectID, c.legacyLayersPath, diffHash)
 }
 
 // retitlePendingCatchAll renames the "Additional changes" bucket to

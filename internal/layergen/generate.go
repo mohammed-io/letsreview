@@ -50,12 +50,16 @@ func renderPrompt(tmpl string, vals map[string]string) string {
 
 // Result carries the written artifact paths. FindingsPath is the merged
 // security+review output the server consumes via --findings-json; the
-// per-pass SecurityPath and ReviewPath keep the individual shapes.
+// per-pass SecurityPath and ReviewPath keep the individual shapes. OutDir
+// and RunID stamp provenance so the server can persist the artifacts into
+// the store with their run row (QALAMIO-54) without re-deriving either.
 type Result struct {
 	LayersPath   string
 	SecurityPath string
 	ReviewPath   string
 	FindingsPath string
+	OutDir       string
+	RunID        string
 }
 
 // Outcome is one pipeline run: the artifacts plus the per-pass states with
@@ -715,13 +719,19 @@ func fileIndexJSON(files []ManifestFile) []byte {
 func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.startPass(PassLayers)
 	p.opts.progress(fmt.Sprintf("layering %d files (single pass)", len(p.manifest.Files)))
-	// The whole file index rides inline in the prompt: the harness
-	// sandbox denies every tool use (including file reads), so the pass
-	// must need no reads beyond the supplied inputs — same shape as the
-	// security/review passes, which inline their content.
+	// Bulky payloads ride staged @-references on agy (see bootstrap.go):
+	// the harness sandbox denies every tool use (including file reads),
+	// and agy relays only a fraction of a huge -p argument, so the pass
+	// must need no reads beyond the expanded inputs — same shape as the
+	// security/review passes.
+	indexVal, err := promptPayload(runner, st, "layering-index.json", fileIndexJSON(p.manifest.Files))
+	if err != nil {
+		return "", p.failPass(PassLayers, fmt.Errorf("stage layering index: %w", err))
+	}
 	prompt := renderPrompt(layeringPrompt, map[string]string{
-		"__FILE_INDEX__": string(fileIndexJSON(p.manifest.Files)),
+		"__FILE_INDEX__": indexVal,
 	})
+	prompt = withFileRefNotice(runner, prompt)
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
@@ -757,7 +767,7 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", p.failPass(PassLayers, fmt.Errorf("render layers output: %w", err))
 	}
-	layersPath := filepath.Join(p.opts.OutDir, "layers-output.json")
+	layersPath := filepath.Join(p.runArtifactDir(), "layers-output.json")
 	if err := writeJSONFile(layersPath, layersBytes); err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
@@ -776,7 +786,7 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 	p.republishFindingsWithLayers()
 	p.finishPass(PassLayers)
 	p.setResult(Result{LayersPath: layersPath})
-	p.opts.progress("layers written to " + layersPath)
+	p.opts.progress("layers written")
 	return layersPath, nil
 }
 
@@ -877,9 +887,13 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("staged layers invalid: %w", err))
 	}
-	prompt := renderPrompt(describePrompt, map[string]string{
-		"__DESCRIBE_CONTEXT__": string(describeContextJSON(string(bounded), p.manifest, hydrated)),
-	})
+	payload, err := promptPayload(runner, st, "describe-context.json", describeContextJSON(string(bounded), p.manifest, hydrated))
+	if err != nil {
+		return "", p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
+	}
+	prompt := withFileRefNotice(runner, renderPrompt(describePrompt, map[string]string{
+		"__DESCRIBE_CONTEXT__": payload,
+	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
@@ -905,7 +919,7 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassDescribe, err)
 	}
-	layersPath := filepath.Join(p.opts.OutDir, "layers-output.json")
+	layersPath := filepath.Join(p.runArtifactDir(), "layers-output.json")
 	if err := writeJSONFile(layersPath, merged); err != nil {
 		return "", p.failPass(PassDescribe, err)
 	}
@@ -923,7 +937,7 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	}
 	p.drawLayerDiagrams(ctx, runner, st, rehydrated)
 	p.finishPass(PassDescribe)
-	p.opts.progress("summaries written to " + layersPath)
+	p.opts.progress("summaries written")
 	return layersPath, nil
 }
 
@@ -960,9 +974,14 @@ func (p *Pipeline) drawLayerDiagrams(ctx context.Context, runner AgentRunner, st
 	for _, l := range hydrated.Layers {
 		validIDs[l.ID] = true
 	}
-	prompt := renderPrompt(diagramsPrompt, map[string]string{
-		"__LAYER_DIFFS__": layerDiffSections(rawDiff, hydrated),
-	})
+	diffsVal, err := promptPayload(runner, st, "diagrams-diffs.md", []byte(layerDiffSections(rawDiff, hydrated)))
+	if err != nil {
+		p.opts.progress(fmt.Sprintf("diagrams unavailable (cannot stage diffs): %v", err))
+		return
+	}
+	prompt := withFileRefNotice(runner, renderPrompt(diagramsPrompt, map[string]string{
+		"__LAYER_DIFFS__": diffsVal,
+	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		p.opts.progress(fmt.Sprintf("diagrams unavailable: %v", err))
@@ -1052,7 +1071,6 @@ func (p *Pipeline) republishFindingsWithLayers() {
 	sec, rev := p.securityCands, p.reviewCands
 	reg := p.reg
 	layerByFile := p.layerByFile
-	outDir := p.opts.OutDir
 	p.mu.Unlock()
 	if reg == nil {
 		return
@@ -1060,12 +1078,12 @@ func (p *Pipeline) republishFindingsWithLayers() {
 	diag := func(msg string) { p.opts.progress(msg) }
 	if sec != nil {
 		if raw, err := json.Marshal(securityArtifact(mapSecurityCandidates(sec, reg, layerByFile, diag))); err == nil {
-			_ = writeJSONFile(filepath.Join(outDir, "security-output.json"), raw)
+			_ = writeJSONFile(filepath.Join(p.runArtifactDir(), "security-output.json"), raw)
 		}
 	}
 	if rev != nil {
 		if raw, err := json.Marshal(reviewArtifact(mapReviewCandidates(rev, reg, layerByFile, diag))); err == nil {
-			_ = writeJSONFile(filepath.Join(outDir, "review-output.json"), raw)
+			_ = writeJSONFile(filepath.Join(p.runArtifactDir(), "review-output.json"), raw)
 		}
 	}
 }
@@ -1162,10 +1180,18 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 	var cands []Candidate
 	for i, b := range st.Batches {
 		p.opts.progress(fmt.Sprintf("security batch %d/%d (%d files)", i+1, len(st.Batches), len(b.Files)))
-		prompt := renderPrompt(securityPrompt, map[string]string{
-			"__DIFF_CONTENT__":   b.DiffText,
-			"__EVIDENCE_TABLE__": b.EvidenceText,
-		})
+		diffVal, err := promptPayload(runner, st, fmt.Sprintf("security-batch-%d.diff", i+1), []byte(b.DiffText))
+		if err != nil {
+			return "", p.failPass(PassSecurity, fmt.Errorf("stage security batch %d diff: %w", i+1, err))
+		}
+		evVal, err := promptPayload(runner, st, fmt.Sprintf("security-batch-%d.evidence.md", i+1), []byte(b.EvidenceText))
+		if err != nil {
+			return "", p.failPass(PassSecurity, fmt.Errorf("stage security batch %d evidence: %w", i+1, err))
+		}
+		prompt := withFileRefNotice(runner, renderPrompt(securityPrompt, map[string]string{
+			"__DIFF_CONTENT__":   diffVal,
+			"__EVIDENCE_TABLE__": evVal,
+		}))
 		out, err := runner.Run(ctx, prompt)
 		if err != nil {
 			return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
@@ -1199,13 +1225,13 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassSecurity, err)
 	}
-	securityPath := filepath.Join(p.opts.OutDir, "security-output.json")
+	securityPath := filepath.Join(p.runArtifactDir(), "security-output.json")
 	if err := writeJSONFile(securityPath, art); err != nil {
 		return "", p.failPass(PassSecurity, err)
 	}
 	p.finishPass(PassSecurity)
 	p.setResult(Result{SecurityPath: securityPath})
-	p.opts.progress("security written to " + securityPath)
+	p.opts.progress("security written")
 	return securityPath, nil
 }
 
@@ -1220,10 +1246,18 @@ func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRu
 	var cands []Candidate
 	for i, b := range st.Batches {
 		p.opts.progress(fmt.Sprintf("review batch %d/%d (%d files)", i+1, len(st.Batches), len(b.Files)))
-		prompt := renderPrompt(reviewPrompt, map[string]string{
-			"__DIFF_CONTENT__":   b.DiffText,
-			"__EVIDENCE_TABLE__": b.EvidenceText,
-		})
+		diffVal, err := promptPayload(runner, st, fmt.Sprintf("review-batch-%d.diff", i+1), []byte(b.DiffText))
+		if err != nil {
+			return "", p.failPass(PassReview, fmt.Errorf("stage review batch %d diff: %w", i+1, err))
+		}
+		evVal, err := promptPayload(runner, st, fmt.Sprintf("review-batch-%d.evidence.md", i+1), []byte(b.EvidenceText))
+		if err != nil {
+			return "", p.failPass(PassReview, fmt.Errorf("stage review batch %d evidence: %w", i+1, err))
+		}
+		prompt := withFileRefNotice(runner, renderPrompt(reviewPrompt, map[string]string{
+			"__DIFF_CONTENT__":   diffVal,
+			"__EVIDENCE_TABLE__": evVal,
+		}))
 		out, err := runner.Run(ctx, prompt)
 		if err != nil {
 			return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
@@ -1257,13 +1291,13 @@ func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", p.failPass(PassReview, err)
 	}
-	reviewPath := filepath.Join(p.opts.OutDir, "review-output.json")
+	reviewPath := filepath.Join(p.runArtifactDir(), "review-output.json")
 	if err := writeJSONFile(reviewPath, art); err != nil {
 		return "", p.failPass(PassReview, err)
 	}
 	p.finishPass(PassReview)
 	p.setResult(Result{ReviewPath: reviewPath})
-	p.opts.progress("review written to " + reviewPath)
+	p.opts.progress("review written")
 	return reviewPath, nil
 }
 
@@ -1291,12 +1325,12 @@ func (p *Pipeline) doMerge() error {
 	if err != nil {
 		return err
 	}
-	findingsPath := filepath.Join(p.opts.OutDir, "findings-output.json")
+	findingsPath := filepath.Join(p.runArtifactDir(), "findings-output.json")
 	if err := writeJSONFile(findingsPath, merged); err != nil {
 		return err
 	}
 	p.setResult(Result{FindingsPath: findingsPath})
-	p.opts.progress("findings written to " + findingsPath)
+	p.opts.progress("findings written")
 	return nil
 }
 
@@ -1661,7 +1695,10 @@ func (p *Pipeline) outcome() Outcome {
 func (p *Pipeline) outcomeLocked() Outcome {
 	out := make([]PassState, len(p.passes))
 	copy(out, p.passes)
-	return Outcome{Result: p.result, Passes: out}
+	res := p.result
+	res.OutDir = p.opts.OutDir
+	res.RunID = p.snapshot.RunID
+	return Outcome{Result: res, Passes: out}
 }
 
 func fileExists(path string) bool {

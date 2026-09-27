@@ -111,18 +111,6 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 		s.recordSkippedRun(projectID, branch, opts)
 		return fail(layergen.ErrEmptyDiff)
 	}
-	// Publish the artifact paths up front (files appear as passes finish) so
-	// stack revisions pick up each pass the moment it lands. Publishing only
-	// at pipeline end made stackFor rebuild with the startup paths — an empty
-	// layer set — and cache that until the whole pipeline finished.
-	s.pipelineMu.Lock()
-	art := s.pipelineArtifacts[projectID]
-	art.LayersPath = filepath.Join(opts.OutDir, "layers-output.json")
-	art.SecurityPath = filepath.Join(opts.OutDir, "security-output.json")
-	art.ReviewPath = filepath.Join(opts.OutDir, "review-output.json")
-	art.FindingsPath = filepath.Join(opts.OutDir, "findings-output.json")
-	s.pipelineArtifacts[projectID] = art
-	s.pipelineMu.Unlock()
 
 	now := time.Now().UTC()
 	diffHash := diffHashFor(ctx, opts)
@@ -148,6 +136,14 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	var pipe *layergen.Pipeline
 	opts.OnPass = func(ps layergen.PassState) {
 		s.onPipelinePass(projectID, rowID, pipe, ps, prevOnPass)
+		// The layers artifact serves as soon as it lands (onPipelinePass
+		// invalidates the stack cache); persist it mid-run exactly when the
+		// legacy layout published the file (QALAMIO-54).
+		if rowID != 0 && ps.Name == layergen.PassLayers && ps.Status == layergen.PassDone {
+			if snap := pipe.Snapshot(); snap.RunID != "" {
+				s.persistRunArtifact(rowID, opts.OutDir, snap.RunID, store.ArtifactLayers)
+			}
+		}
 	}
 	if rowID != 0 {
 		// CI-style pass logs (QALAMIO-52): every harness invocation's
@@ -167,6 +163,7 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	pipe = layergen.NewPipeline(opts)
 	s.pipelineMu.Lock()
 	s.pipelines[projectID] = pipe
+	s.pipelineRowIDs[projectID] = rowID
 	s.pipelineMu.Unlock()
 	if !s.trackPipelineGoroutine() {
 		// The server started draining between the checks above; never let
@@ -179,7 +176,7 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	go func() {
 		defer s.pipelineDone()
 		outcome, err := pipe.Run(runCtx)
-		s.pipelineFinished(projectID, pipe, outcome.Result, err)
+		s.pipelineFinished(projectID, rowID, pipe, outcome.Result, err)
 		s.finishPipelineRun(projectID, rowID, err)
 		s.ssePublishRunDoneIfCurrent(projectID, pipe, err)
 		s.releasePipelineCancel(projectID, entry)
@@ -402,35 +399,52 @@ func (s *Server) pipelinePassDone(projectID string, pipe *layergen.Pipeline) {
 	s.stackMu.Unlock()
 }
 
-func (s *Server) pipelineFinished(projectID string, pipe *layergen.Pipeline, res layergen.Result, err error) {
-	// A retired pipeline's late completion must not republish artifact
-	// paths over the current run's.
+func (s *Server) pipelineFinished(projectID string, rowID int64, pipe *layergen.Pipeline, res layergen.Result, err error) {
+	// A retired pipeline's late completion must not write content over the
+	// current run's.
 	s.pipelineMu.Lock()
 	cur, isCurrent := s.pipelines[projectID]
+	s.pipelineMu.Unlock()
 	if isCurrent && cur != pipe {
-		s.pipelineMu.Unlock()
 		return
 	}
-	if res.LayersPath != "" || res.FindingsPath != "" {
-		art := s.pipelineArtifacts[projectID]
-		if res.LayersPath != "" {
-			art.LayersPath = res.LayersPath
-		}
-		if res.SecurityPath != "" {
-			art.SecurityPath = res.SecurityPath
-		}
-		if res.ReviewPath != "" {
-			art.ReviewPath = res.ReviewPath
-		}
-		if res.FindingsPath != "" {
-			art.FindingsPath = res.FindingsPath
-		}
-		s.pipelineArtifacts[projectID] = art
+	if err == nil && res.OutDir != "" && res.RunID != "" {
+		// QALAMIO-54: the merged findings artifact persists with its run
+		// row; the layers content landed mid-run via OnPass. Re-persist
+		// both — SetRunArtifact is an idempotent upsert.
+		s.persistRunArtifact(rowID, res.OutDir, res.RunID, store.ArtifactLayers)
+		s.persistRunArtifact(rowID, res.OutDir, res.RunID, store.ArtifactFindings)
 	}
-	s.pipelineMu.Unlock()
 	s.stackMu.Lock()
 	delete(s.stackCache, projectID)
 	s.stackMu.Unlock()
+}
+
+// persistRunArtifact reads one artifact JSON from the run's private dir
+// into the DB. Best effort: a failed store write never breaks a finished
+// pass, and a missing file (pass never ran) is the normal no-op case.
+func (s *Server) persistRunArtifact(rowID int64, outDir, runID, kind string) {
+	if rowID == 0 || outDir == "" || runID == "" {
+		return
+	}
+	content, err := os.ReadFile(filepath.Join(layergen.RunArtifactDir(outDir, runID), artifactFileName(kind)))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			Log.Error("read run artifact", "run", rowID, "kind", kind, "err", err)
+		}
+		return
+	}
+	if err := s.store.db.SetRunArtifact(rowID, kind, content); err != nil {
+		Log.Error("persist run artifact", "run", rowID, "kind", kind, "err", err)
+	}
+}
+
+// artifactFileName maps a store artifact kind to its on-disk JSON name.
+func artifactFileName(kind string) string {
+	if kind == store.ArtifactFindings {
+		return "findings-output.json"
+	}
+	return "layers-output.json"
 }
 
 // layersReadyFor reports whether the layers artifact reflects the current
@@ -456,37 +470,24 @@ func (s *Server) layersReadyFor(projectID, layersPath, diffHash string) bool {
 	return false
 }
 
-// pipelineArtifact returns generated artifact paths for a project, if any.
-// Falls back to the default artifact dir on disk so a freshly started server
-// serves the last completed run's layers instead of an empty stack.
-func (s *Server) pipelineArtifact(projectID string) (layergen.Result, bool) {
-	s.pipelineMu.Lock()
-	art, ok := s.pipelineArtifacts[projectID]
-	s.pipelineMu.Unlock()
-	if ok && (art.LayersPath != "" || art.FindingsPath != "") {
-		return art, true
-	}
+// stackArtifactDir resolves the LEGACY shared artifact directory for a
+// project (pre-DB layout: the four JSONs at the root). Content written
+// since QALAMIO-54 lives under runs/<runID>/ and serves from the DB; this
+// fallback keeps old dirs and startup replay flags working.
+func (s *Server) stackArtifactDir(projectID string) (string, bool) {
 	project, ok := s.project(projectID)
 	if !ok {
-		return art, false
+		return "", false
 	}
 	dir := defaultPipelineDir(project.RepoPath)
 	if dir == "" {
-		return art, false
+		return "", false
 	}
-	cand := layergen.Result{
-		LayersPath:   filepath.Join(dir, "layers-output.json"),
-		SecurityPath: filepath.Join(dir, "security-output.json"),
-		ReviewPath:   filepath.Join(dir, "review-output.json"),
-		FindingsPath: filepath.Join(dir, "findings-output.json"),
+	if fileExists(filepath.Join(dir, "layers-output.json")) ||
+		fileExists(filepath.Join(dir, "findings-output.json")) {
+		return dir, true
 	}
-	if fileExists(cand.LayersPath) || fileExists(cand.FindingsPath) {
-		s.pipelineMu.Lock()
-		s.pipelineArtifacts[projectID] = cand
-		s.pipelineMu.Unlock()
-		return cand, true
-	}
-	return art, false
+	return "", false
 }
 
 func fileExists(path string) bool {
@@ -776,12 +777,15 @@ func (s *Server) runPipelineRetry(projectID string, pipe *layergen.Pipeline, ret
 	}
 	s.pipelineWG.Add(1)
 	s.addPipelineCancelLocked(projectID, entry)
+	// A retry re-runs against the ORIGINAL run's snapshot without creating
+	// a row: its refreshed content persists under that run's row.
+	retryRowID := s.pipelineRowIDs[projectID]
 	s.pipelineMu.Unlock()
 	go func() {
 		defer s.pipelineDone()
 		outcome, err := retry(retryCtx)
 		s.releasePipelineCancel(projectID, entry)
-		s.pipelineFinished(projectID, pipe, outcome.Result, err)
+		s.pipelineFinished(projectID, retryRowID, pipe, outcome.Result, err)
 		s.ssePublishRetryDoneIfCurrent(projectID, pipe)
 	}()
 	return true

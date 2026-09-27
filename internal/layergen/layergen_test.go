@@ -49,7 +49,10 @@ const cannedDiagrams = "```json\n" + `{
 // "attacker-controlled inputs", anything else gets the review shape — and
 // captures every invocation's argv (prompts included) so the test can
 // verify the pipeline rendered the right repo's diff. The script's name
-// carries "agy" so the capability check accepts it.
+// carries "agy" so the capability check accepts it. Bulky payloads ride
+// staged @-references on agy (see bootstrap.go), so the script also
+// expands @path tokens against its working directory — the staged run
+// dir, exactly like agy does — into refs.txt for content assertions.
 func fakeAgent(t *testing.T, captureDir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -58,6 +61,10 @@ func fakeAgent(t *testing.T, captureDir string) string {
 	path := filepath.Join(t.TempDir(), "fake-agy")
 	script := "#!/bin/sh\n" +
 		"printf '%s\\n---CALL---\\n' \"$*\" >> " + captureDir + "/calls.txt\n" +
+		"printf '%s' \"$*\" | grep -o '@[A-Za-z0-9_./-]*' | while read -r ref; do\n" +
+		"  f=\"${ref#@}\"\n" +
+		"  if [ -f \"$f\" ]; then cat \"$f\" >> " + captureDir + "/refs.txt; fi\n" +
+		"done\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
 		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
 		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
@@ -461,14 +468,22 @@ func TestGenerateReadsDiffFile(t *testing.T) {
 	if outcome.Result.LayersPath == "" || outcome.Result.FindingsPath == "" {
 		t.Fatalf("expected artifacts, got %+v", outcome.Result)
 	}
-	// The layering prompt must inline the target repo's file index (the
-	// harness sandbox denies file reads, so nothing may arrive by path).
+	// The layering prompt must deliver the target repo's file index. On
+	// agy it rides a staged @-reference the harness expands (the sandbox
+	// denies file reads, so nothing may arrive by path) — the fake
+	// expands refs into refs.txt exactly like agy does.
 	calls, err := os.ReadFile(filepath.Join(capture, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(calls), `"path":"new.txt"`) {
-		t.Fatalf("layering prompt lacks the target repo's file index:\n%s", calls)
+	refs, err := os.ReadFile(filepath.Join(capture, "refs.txt"))
+	if os.IsNotExist(err) {
+		refs = nil
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls)+string(refs), `"path":"new.txt"`) {
+		t.Fatalf("layering prompt lacks the target repo's file index:\n%s\n%s", calls, refs)
 	}
 }
 
@@ -574,15 +589,22 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 
 	// The prompt handed to the agent must describe the target repo's diff
 	// (regression: RepoPath was once dropped, diffing the CLI's working
-	// directory instead). The layering call inlines the file index; the
-	// analysis calls inline the diff content.
+	// directory instead). The layering call delivers the file index and
+	// the analysis calls deliver the diff content — inline, or on agy
+	// via staged @-references the fake expands into refs.txt.
 	calls, err := os.ReadFile(filepath.Join(capture, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(calls), `"path":"new.txt"`) ||
-		!strings.Contains(string(calls), "+alpha") {
-		t.Fatalf("captured prompts are not the target repo's diff:\n%s", calls)
+	refs, err := os.ReadFile(filepath.Join(capture, "refs.txt"))
+	if os.IsNotExist(err) {
+		refs = nil
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls)+string(refs), `"path":"new.txt"`) ||
+		!strings.Contains(string(calls)+string(refs), "+alpha") {
+		t.Fatalf("captured prompts are not the target repo's diff:\n%s\n%s", calls, refs)
 	}
 
 	layersRaw, err := os.ReadFile(res.LayersPath)
@@ -626,8 +648,15 @@ func TestGenerateWritesValidArtifacts(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"layers-output.json", "security-output.json", "review-output.json", "findings-output.json"} {
-		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
-			t.Fatalf("expected canonical artifact %s in out dir: %v", name, err)
+		if _, err := os.Stat(filepath.Join(RunArtifactDir(out, res.RunID), name)); err != nil {
+			t.Fatalf("expected canonical artifact %s in the run dir: %v", name, err)
+		}
+	}
+	// QALAMIO-54: the shared root carries no artifact files anymore — the
+	// per-run dir is the only on-disk trace.
+	for _, name := range []string{"layers-output.json", "findings-output.json"} {
+		if _, err := os.Stat(filepath.Join(out, name)); !os.IsNotExist(err) {
+			t.Fatalf("artifact %s must not sit in the shared root anymore", name)
 		}
 	}
 }
@@ -904,7 +933,7 @@ func TestSecurityAndReviewRunInParallel(t *testing.T) {
 		t.Fatalf("expected done after releasing both passes, got %v", snap)
 	}
 	for _, name := range []string{"security-output.json", "review-output.json", "findings-output.json"} {
-		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+		if _, err := os.Stat(filepath.Join(RunArtifactDir(out, pipe.Snapshot().RunID), name)); err != nil {
 			t.Fatalf("expected %s after parallel run: %v", name, err)
 		}
 	}

@@ -120,6 +120,13 @@ func (c RunnerConfig) argsFor(prompt string) ([]string, error) {
 	if !caps.SupportsReasoning(c.Reasoning) {
 		return nil, fmt.Errorf("harness %s does not support reasoning %q", caps.Name, c.Reasoning)
 	}
+	if caps.Name == "agy" && len(prompt) > maxAgyInlinePromptBytes {
+		// agy relays only ~192KB of -p to the model (measured); past the
+		// budget the output schema silently falls off and the model
+		// improvises a wrong-shaped answer. Bulky payloads must ride
+		// staged @-references (see bootstrap.go), never inline.
+		return nil, fmt.Errorf("agy inline prompt is %d bytes (budget %d): stage bulky payloads as files instead", len(prompt), maxAgyInlinePromptBytes)
+	}
 	return caps.argv(c, prompt), nil
 }
 

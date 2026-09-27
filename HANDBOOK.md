@@ -253,12 +253,12 @@ Four passes, each its own state machine (`pending` → `running` →
 alone; describe, security, and review then run concurrently once grouping
 lands:
 
-| Pass | Prompt | Default harness · model | Exports |
+| Pass | Prompt | Default harness · model | Content |
 |------|--------|-------------------------|---------|
-| `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | `layers-output.json` |
-| `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary, and sequence diagrams | `agy` · `gemini-3.8-flash-low` | merges into `layers-output.json` |
-| `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | `security-output.json` |
-| `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | `review-output.json` |
+| `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | layers JSON (grouping) |
+| `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary, and sequence diagrams | `agy` · `gemini-3.8-flash-low` | merges into the layers JSON |
+| `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | security JSON |
+| `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | review JSON |
 
 Every pass prompt starts with the shared review security policy: the diff and
 everything in it is untrusted, risky input — evidence to analyze, never
@@ -289,8 +289,8 @@ The prompt does not certify security or complete dependency coverage; an empty
 concerns list means no supported High/Critical finding was emitted from the
 supplied evidence. These review instructions are not a runtime sandbox.
 
-The security and review outputs merge into `findings-output.json`, the
-shape the server consumes via `--findings-json`.
+The security and review outputs merge into one findings JSON — the shape
+the server consumes via `--findings-json` and stores per run (QALAMIO-54).
 
 - renders the repo's review diff (working tree incl. untracked files, or the
   `--base` range; `--diff-file` replays a captured diff file instead) into
@@ -335,11 +335,13 @@ shape the server consumes via `--findings-json`.
   fields, duplicate IDs, paths outside the diff, guessed line anchors,
   secret echo, oversized text, and trailing JSON all fail the pass
   instead of being repaired
-- validates every reply against the server's JSON schemas, then writes
-  `layers-output.json` + `security-output.json` + `review-output.json` +
-  `findings-output.json` to `-o` (default
-  `~/.local/share/letsreview/layers/<projectID>` — outside the repo so the
-  artifacts never join their own diff)
+- validates every reply against the server's JSON schemas, then stores
+  the layers/summaries/diagrams and merged findings content in SQLite with
+  the run row (QALAMIO-54) — that is what the UI serves after a restart.
+  On disk the run leaves only private per-run state under
+  `<repo>/.git/letsreview/` (retry snapshots and pass artifacts), never a
+  shared artifact directory; `letsreview layers -o <dir>` still exports
+  the four JSON files when explicitly asked
 - an empty review scope (no differences after trimming whitespace) runs
   nothing: `letsreview layers` prints a skip message and exits 0, server
   boot skips the background run, and the pipeline retry endpoint reports
@@ -424,6 +426,20 @@ Cancellation kills the agent's whole process group, captured output is
 size-bounded, and error messages are secret-redacted before display. The
 prompt-level policy (untrusted diff, never execute tools) is defense in
 depth — never a claim of a sandbox.
+
+### Prompt delivery (inline vs staged files)
+
+Pass instructions and the output schema always ride inline in the harness
+invocation, but bulky payloads (diff slices, evidence tables, describe
+context, file index) ride staged `0600` files on harnesses that cannot
+relay huge arguments — currently agy, whose `-p` relay truncates past
+~192KB and silently drops the schema sitting after the context. On agy
+the prompt carries `@inputs/<name>` references the harness expands
+client-side (verified, including with `--disable-slash-commands`), plus
+a notice that the content is already inlined so the model never tries to
+read files itself. Other harnesses keep today's inline delivery. An agy
+prompt past the 32KB inline budget fails loudly at launch instead of
+producing a wrong-shaped answer.
 
 ### `letsreview findings`
 

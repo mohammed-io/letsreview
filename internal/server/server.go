@@ -76,9 +76,9 @@ type Server struct {
 	stackBuildMu     sync.Mutex
 	stackCache       map[string]*stackCacheEntry
 	// pipelineGenOpts templates on-demand pipeline runs (per-pass
-	// harness/model); pipelines tracks one live pipeline per project and
-	// pipelineArtifacts its latest generated artifact paths. pipelineCancels
-	// holds the context cancel func of EVERY live run/retry, keyed by
+	// harness/model); pipelines tracks one live pipeline per project.
+	// pipelineCancels holds the context cancel func of EVERY live
+	// run/retry, keyed by
 	// project: a lone-pass retry runs next to its run's remaining passes,
 	// so one slot per project would orphan the slot's previous owner and
 	// make it uncancellable. Graceful shutdown cancels them all — that is
@@ -86,8 +86,11 @@ type Server struct {
 	pipelineGenOpts   layergen.Options
 	pipelineMu        sync.Mutex
 	pipelines         map[string]*layergen.Pipeline
-	pipelineCancels   map[string]map[*pipelineCancel]struct{}
-	pipelineArtifacts map[string]layergen.Result
+	// pipelineRowIDs remembers each project's live run row so retries —
+	// which re-run against the original snapshot without creating a row —
+	// persist their refreshed content under the right run (QALAMIO-54).
+	pipelineRowIDs  map[string]int64
+	pipelineCancels map[string]map[*pipelineCancel]struct{}
 	// draining blocks new pipelines once shutdown started; pipelineWG
 	// tracks the goroutines that still write pipeline state, so store
 	// close waits for them (bounded by waitPipelines).
@@ -705,8 +708,8 @@ func newServer(static fs.FS) *Server {
 		sweepInterval:     defaultSweepInterval,
 		stackCache:        map[string]*stackCacheEntry{},
 		pipelines:         map[string]*layergen.Pipeline{},
+		pipelineRowIDs:    map[string]int64{},
 		pipelineCancels:   map[string]map[*pipelineCancel]struct{}{},
-		pipelineArtifacts: map[string]layergen.Result{},
 		branchSeen:        map[string]string{},
 		reaperStop:        make(chan struct{}),
 	}

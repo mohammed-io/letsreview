@@ -281,22 +281,34 @@ func (d *DB) GetRunByRunID(runID string) (PipelineRun, error) {
 
 func scanRun(scan func(...any) error) (PipelineRun, error) {
 	var r PipelineRun
+	targets, finish := runScanTargets(&r)
+	if err := scan(targets...); err != nil {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return PipelineRun{}, err // caller wraps as ErrNotFound
+		case err != nil:
+			return PipelineRun{}, fmt.Errorf("store: scan run: %w", err)
+		}
+	}
+	finish()
+	return r, nil
+}
+
+// runScanTargets returns the scan targets for runColumns plus the finish
+// step that converts the Unix-seconds columns. Shared by plain run scans
+// and joins that append extra columns (LatestRunArtifact).
+func runScanTargets(r *PipelineRun) ([]any, func()) {
 	var created int64
 	var started, errored, success sql.NullInt64
-	err := scan(&r.ID, &r.RunID, &r.ProjectID, &r.BranchID, &r.State, &r.ErrorMessage,
+	targets := []any{&r.ID, &r.RunID, &r.ProjectID, &r.BranchID, &r.State, &r.ErrorMessage,
 		&r.RawOutput, &r.PID, &r.DiffHash, &r.BaseRef, &r.Passes, &created,
-		&started, &errored, &success)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return PipelineRun{}, err // caller wraps as ErrNotFound
-	case err != nil:
-		return PipelineRun{}, fmt.Errorf("store: scan run: %w", err)
+		&started, &errored, &success}
+	return targets, func() {
+		r.CreatedAt = time.Unix(created, 0).UTC()
+		r.StartedAt = nullUnixTime(started)
+		r.ErroredAt = nullUnixTime(errored)
+		r.SuccessAt = nullUnixTime(success)
 	}
-	r.CreatedAt = time.Unix(created, 0).UTC()
-	r.StartedAt = nullUnixTime(started)
-	r.ErroredAt = nullUnixTime(errored)
-	r.SuccessAt = nullUnixTime(success)
-	return r, nil
 }
 
 // nullUnixTime converts a nullable Unix-seconds column to a UTC time

@@ -174,6 +174,59 @@ func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
 	}
 }
 
+// TestStackServesFromStoreAfterRunAndRestart pins the QALAMIO-54 serving
+// contract: content persists with its run row, and a fresh server on the
+// same DB serves layers + findings with the run's artifact files deleted
+// from disk — the store, not the filesystem, is the source of truth.
+func TestStackServesFromStoreAfterRunAndRestart(t *testing.T) {
+	repo := makeRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	app, err := New(repo, WithDBPath(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID := onlyProjectID(t, app)
+
+	out := filepath.Join(t.TempDir(), "pipe")
+	app.StartPipeline(context.Background(), projectID, layergen.Options{
+		OutDir:  out,
+		Bin:     cannedAgent(t),
+		Timeout: 30 * time.Second,
+	})
+	waitForOverall(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"), "done", 30*time.Second)
+
+	// Content is in the store: both documents ride the run row.
+	run := waitForRunState(t, app, store.RunSuccessful)
+	if _, err := app.store.db.GetRunArtifact(run.ID, store.ArtifactLayers); err != nil {
+		t.Fatalf("layers content missing from store after run: %v", err)
+	}
+	if _, err := app.store.db.GetRunArtifact(run.ID, store.ArtifactFindings); err != nil {
+		t.Fatalf("findings content missing from store after run: %v", err)
+	}
+	app.Close()
+
+	// The on-disk trace goes away entirely (per-run private dir deleted).
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restarted server on the same DB serves the same content.
+	restarted, err := New(repo, WithDBPath(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	overview := getStack[map[string]any](t, restarted.Handler(), scopedPath(projectID, "/change-stack/overview"))
+	layers, _ := overview["layers"].([]any)
+	if len(layers) != 1 {
+		t.Fatalf("expected the generated layer from the store, got %d layers", len(layers))
+	}
+	layer, _ := layers[0].(map[string]any)
+	if layer["title"] != "Pipe layer" {
+		t.Fatalf("expected generated layer title from store, got %#v", layer["title"])
+	}
+}
+
 func TestPipelineFailureAndRetry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("relies on /bin/false")

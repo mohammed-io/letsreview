@@ -99,7 +99,7 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 	if err != nil || strings.Contains(string(rawRetry), "gamma") {
 		t.Fatal("retry must not review the changed working tree")
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "findings-output.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(RunArtifactDir(outDir, snapRetry.RunID), "findings-output.json")); err != nil {
 		t.Fatalf("merged findings missing after retry: %v", err)
 	}
 
@@ -254,7 +254,7 @@ func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 	if snap := p.Snapshot(); snap.RunID != snapA.RunID || snap.DiffHash != snapA.DiffHash {
 		t.Fatalf("retry changed identity: %+v vs %+v", snap, snapA)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "findings-output.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(RunArtifactDir(outDir, snapA.RunID), "findings-output.json")); err != nil {
 		t.Fatalf("merged findings missing after retry: %v", err)
 	}
 }
