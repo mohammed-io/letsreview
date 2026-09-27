@@ -25,6 +25,12 @@ primaryEvidence / supportingEvidence):
 
 __EVIDENCE_TABLE__
 
+Capability layers from the validated grouping — files of one layer form
+one capability; use them for intent and cross-file context, never as
+citable evidence (cite the evidence ids above):
+
+__LAYERS_CONTEXT__
+
 Check authentication; object/action/tenant authorization; injection into shell,
 SQL, templates and HTML; traversal and symlink escape; SSRF and unsafe URL
 schemes; secret disclosure; unsafe parsing/deserialization; cryptographic

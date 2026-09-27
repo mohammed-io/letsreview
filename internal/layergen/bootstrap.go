@@ -11,12 +11,12 @@ import (
 // diff context) rode inline as a CLI argument: measured Sep 2026, agy
 // relays only ~192KB of -p to the model, dropping the output schema that
 // sits after the context. The model then improvises a wrong-shaped answer
-// (or, for review batches, sees only elision markers and returns empty).
+// (or returns empty when only elision markers survive the relay).
 //
 // Verified live instead: agy expands @file references client-side — even
 // with --disable-slash-commands, for subpaths of the started folder, at
 // 250KB+. The pipeline already starts every harness inside the staged run
-// directory, so bootstrap stages each bulky payload (diff slices, evidence
+// directory, so bootstrap stages each bulky payload (the diff, evidence
 // tables, describe context, file index) as a 0600 file under inputs/ and
 // substitutes an @inputs/<name> reference where the content used to ride
 // inline. Instructions and the output schema stay inline; only bulk moves.

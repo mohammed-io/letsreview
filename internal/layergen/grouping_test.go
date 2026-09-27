@@ -8,7 +8,6 @@ package layergen
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
@@ -248,32 +247,6 @@ func TestDecodeDiagrams(t *testing.T) {
 	if err != nil || len(marked) != 0 {
 		t.Fatalf("explicit empty marker must decode: %v", err)
 	}
-}
-func TestLayerDiffSectionsBucketByLayer(t *testing.T) {
-	m := testManifest("a.ts", "b.ts", "gone.ts")
-	g := GroupingOutput{Layers: []GroupingLayer{
-		{Title: "Work", Description: "Does things.", Files: []GroupingFile{{ID: "file-1"}, {ID: "file-3"}}},
-		{Title: "Other", Description: "Other things.", Files: []GroupingFile{{ID: "file-2"}}},
-	}}
-	hydrated, err := HydrateLayersJSON(m, g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte("diff --git a/a.ts b/a.ts\n+++ b/a.ts\n@@ -0,0 +1,1 @@\n+x\n" +
-		"diff --git a/b.ts b/b.ts\n+++ b/b.ts\n@@ -0,0 +1,1 @@\n+y\n")
-	out := layerDiffSections(raw, hydrated)
-	for _, want := range []string{"## Layer 1: Work", "## Layer 2: Other", "+x", "+y", "gone.ts", "elided by the context budget"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("sections missing %q:\n%s", want, out)
-		}
-	}
-	// Sections must sit under their own layer, not leak across.
-	workIdx := strings.Index(out, "## Layer 1")
-	otherIdx := strings.Index(out, "## Layer 2")
-	if strings.Index(out, "+y") < otherIdx || strings.Index(out, "+x") > otherIdx {
-		t.Fatalf("diff sections leaked across layers:\n%s", out)
-	}
-	_ = workIdx
 }
 
 func TestMarshalMergedCarriesLayerDiagrams(t *testing.T) {

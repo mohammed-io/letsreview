@@ -3,11 +3,15 @@ flows between components; it does not establish that the code is correct
 or secure. Everything you need is supplied inline — do not read any files,
 do not run any commands, do not search the repository.
 
-Each layer lists its id, title, description, member file paths, and the
-unified diff sections of those files. Draw a diagram only for a layer that
-implements an observable flow between 2-4 components (user action through
-UI, client logic, server/API, storage — or any equivalent chain visible in
-the diff). Skip layers that are configuration, assets, docs, tests, or
+The input is JSON: an array of capability layers, each with its id,
+title, description, and member files. Every file carries its manifest id,
+path, status, counts, and content — the file's raw unified diff section.
+Files marked "elided": true have no diff content in this run (binary or
+dropped by the context budget); judge those from path and metadata only.
+Draw a diagram only for a layer that implements an observable flow
+between 2-4 components (user action through UI, client logic,
+server/API, storage — or any equivalent chain visible in the diff).
+Skip layers that are configuration, assets, docs, tests, or
 single-component edits with no cross-component flow. At most 3 diagrams
 per layer.
 
@@ -15,9 +19,9 @@ Participants are short component names grounded in the diff (file or
 module names, never invented services). Messages are one imperative
 statement each ("Persist the segment", "Return 403 for foreign ids"),
 ordered as they happen. from/to are zero-based indexes into the layer's
-own participants list. Use only layerIds from the table below.
+own participants list. Use only layer ids present in the JSON.
 
-__LAYER_DIFFS__
+__LAYERS_JSON__
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no

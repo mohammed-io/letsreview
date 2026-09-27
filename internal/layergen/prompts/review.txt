@@ -27,6 +27,12 @@ primaryEvidence / supportingEvidence):
 
 __EVIDENCE_TABLE__
 
+Capability layers from the validated grouping — files of one layer form
+one capability; use them for intent and cross-file context, never as
+citable evidence (cite the evidence ids above):
+
+__LAYERS_CONTEXT__
+
 Check error handling, nil/empty inputs, boundaries and units, state
 transitions, concurrency, cancellation, resource lifetime, stale data, lost
 writes, and changed caller contracts. A plausible failure must have

@@ -505,11 +505,10 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 		if err != nil {
 			return p.outcome(), fmt.Errorf("read layers output for staging: %w", err)
 		}
-		stagedLayers, err := stageLayersFile(st, rawLayers)
-		if err != nil {
+		if _, err := stageLayersFile(st, rawLayers); err != nil {
 			return p.outcome(), err
 		}
-		if err := p.restoreLayers(stagedLayers); err != nil {
+		if err := p.restoreLayers(st); err != nil {
 			return p.outcome(), err
 		}
 	}
@@ -656,6 +655,9 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 		if _, err := stageLayersFile(st, rawLayers); err != nil {
 			return p.outcome(), err
 		}
+		if err := p.stageLayerContext(st, rawLayers); err != nil {
+			return p.outcome(), err
+		}
 	}
 
 	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
@@ -789,6 +791,9 @@ func (p *Pipeline) doLayers(ctx context.Context, runner AgentRunner, st stagedRu
 		return "", p.failPass(PassLayers, err)
 	}
 	if _, err := stageLayersFile(st, layersBytes); err != nil {
+		return "", p.failPass(PassLayers, err)
+	}
+	if err := p.stageLayerContext(st, layersBytes); err != nil {
 		return "", p.failPass(PassLayers, err)
 	}
 	p.mu.Lock()
@@ -977,37 +982,27 @@ func stagedLayersPath(st stagedRun) (string, error) {
 func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st stagedRun) {
 	p.startPass(PassDiagrams)
 	p.opts.progress("drawing sequence diagrams (AI agent)")
-	stagedLayers, err := stagedLayersPath(st)
+	doc, err := loadStagedLayerContext(st)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, err)
 		return
 	}
-	layersRaw, err := os.ReadFile(stagedLayers)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("read staged layers: %w", err))
-		return
-	}
-	hydrated, err := changestack.LoadLayersJSONReader(string(layersRaw))
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("staged layers invalid: %w", err))
-		return
-	}
-	rawDiff, err := os.ReadFile(st.DiffPath)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("read staged diff: %w", err))
-		return
-	}
-	validIDs := make(map[int]bool, len(hydrated.Layers))
-	for _, l := range hydrated.Layers {
+	validIDs := make(map[int]bool, len(doc.Layers))
+	for _, l := range doc.Layers {
 		validIDs[l.ID] = true
 	}
-	diffsVal, err := promptPayload(runner, st, "diagrams-diffs.md", []byte(layerDiffSections(rawDiff, hydrated)))
+	docRaw, err := json.Marshal(doc)
 	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage diffs: %w", err))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("render layer context: %w", err))
+		return
+	}
+	layersVal, err := promptPayload(runner, st, "diagrams-layers.json", docRaw)
+	if err != nil {
+		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage layer context: %w", err))
 		return
 	}
 	prompt := withFileRefNotice(runner, renderPrompt(diagramsPrompt, map[string]string{
-		"__LAYER_DIFFS__": diffsVal,
+		"__LAYERS_JSON__": layersVal,
 	}))
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
@@ -1038,38 +1033,12 @@ func (p *Pipeline) getLayerDiagrams() []changestack.LayerDiagramsIn {
 	return p.layerDiagrams
 }
 
-// layerDiffSections renders the staged bounded diff reorganized by layer:
-// each validated layer carries its id/title/description/paths plus the
-// unified diff sections of its files. Files whose section was elided by
-// the diff budget are listed without diff text so the pass knows its
-// scope is partial rather than empty.
-func layerDiffSections(rawDiff []byte, hydrated *changestack.LayersJSON) string {
-	byPath := map[string][]byte{}
-	for _, sec := range splitSections(rawDiff) {
-		byPath[sectionPath(sec)] = sec
-	}
-	var b strings.Builder
-	for _, l := range hydrated.Layers {
-		fmt.Fprintf(&b, "## Layer %d: %s\n%s\n", l.ID, l.Title, l.Description)
-		for _, f := range l.Files {
-			fmt.Fprintf(&b, "### %s (%s, +%d/-%d)\n", f.Path, f.Status, f.Added, f.Deleted)
-			if sec, ok := byPath[f.Path]; ok {
-				b.Write(sec)
-				b.WriteByte('\n')
-			} else {
-				b.WriteString("(diff section elided by the context budget; group from path and metadata)\n")
-			}
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
 // restoreLayers re-adopts a persisted layers artifact on a retry that
 // keeps upstream work: grouping facts are re-derived from the artifact
-// instead of re-asking the model.
-func (p *Pipeline) restoreLayers(stagedLayersPath string) error {
-	raw, err := os.ReadFile(stagedLayersPath)
+// instead of re-asking the model, and the layers-with-content handoff is
+// restaged for the downstream passes.
+func (p *Pipeline) restoreLayers(st stagedRun) error {
+	raw, err := os.ReadFile(filepath.Join(st.InputsDir, "layers.json"))
 	if err != nil {
 		return fmt.Errorf("read staged layers: %w", err)
 	}
@@ -1086,6 +1055,9 @@ func (p *Pipeline) restoreLayers(stagedLayersPath string) error {
 	p.mu.Lock()
 	p.layerByFile = layerByFile
 	p.mu.Unlock()
+	if err := p.stageLayerContext(st, raw); err != nil {
+		return err
+	}
 	p.republishFindingsWithLayers()
 	p.opts.progress("layers restored from the original snapshot")
 	return nil
@@ -1199,40 +1171,41 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 	return keep
 }
 
-// doSecurity runs the diff security pass in batches: per-batch candidates
-// are validated against the global evidence registry, then policy-filtered,
-// optionally corroborated, and mapped into the public concern shape by Go.
+// doSecurity runs the diff security pass in one invocation over the whole
+// bounded diff: candidates are validated against the global evidence
+// registry, then policy-filtered, optionally corroborated, and mapped into
+// the public concern shape by Go.
 func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("security pass (AI agent)")
 	p.startPass(PassSecurity)
-	var cands []Candidate
-	for i, b := range st.Batches {
-		p.opts.progress(fmt.Sprintf("security batch %d/%d (%d files)", i+1, len(st.Batches), len(b.Files)))
-		diffVal, err := promptPayload(runner, st, fmt.Sprintf("security-batch-%d.diff", i+1), []byte(b.DiffText))
-		if err != nil {
-			return "", p.failPass(PassSecurity, fmt.Errorf("stage security batch %d diff: %w", i+1, err))
-		}
-		evVal, err := promptPayload(runner, st, fmt.Sprintf("security-batch-%d.evidence.md", i+1), []byte(b.EvidenceText))
-		if err != nil {
-			return "", p.failPass(PassSecurity, fmt.Errorf("stage security batch %d evidence: %w", i+1, err))
-		}
-		prompt := withFileRefNotice(runner, renderPrompt(securityPrompt, map[string]string{
-			"__DIFF_CONTENT__":   diffVal,
-			"__EVIDENCE_TABLE__": evVal,
-		}))
-		out, err := runner.Run(ctx, prompt)
-		if err != nil {
-			return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-		}
-		raw, err := extractJSON(out)
-		if err != nil {
-			return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-		}
-		batchCands, err := DecodeCandidates(raw)
-		if err != nil {
-			return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
-		}
-		cands = append(cands, batchCands...)
+	legendVal, err := p.stageLayersLegend(runner, st, PassSecurity)
+	if err != nil {
+		return "", p.failPass(PassSecurity, err)
+	}
+	diffVal, err := promptPayload(runner, st, "security.diff", []byte(st.DiffText))
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("stage security diff: %w", err))
+	}
+	evVal, err := promptPayload(runner, st, "security.evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("stage security evidence: %w", err))
+	}
+	prompt := withFileRefNotice(runner, renderPrompt(securityPrompt, map[string]string{
+		"__DIFF_CONTENT__":   diffVal,
+		"__EVIDENCE_TABLE__": evVal,
+		"__LAYERS_CONTEXT__": legendVal,
+	}))
+	out, err := runner.Run(ctx, prompt)
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
+	}
+	raw, err := extractJSON(out)
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
+	}
+	cands, err := DecodeCandidates(raw)
+	if err != nil {
+		return "", p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
 	}
 	p.mu.Lock()
 	reg := p.reg
@@ -1271,34 +1244,34 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRun) (string, error) {
 	p.opts.progress("review pass (AI agent)")
 	p.startPass(PassReview)
-	var cands []Candidate
-	for i, b := range st.Batches {
-		p.opts.progress(fmt.Sprintf("review batch %d/%d (%d files)", i+1, len(st.Batches), len(b.Files)))
-		diffVal, err := promptPayload(runner, st, fmt.Sprintf("review-batch-%d.diff", i+1), []byte(b.DiffText))
-		if err != nil {
-			return "", p.failPass(PassReview, fmt.Errorf("stage review batch %d diff: %w", i+1, err))
-		}
-		evVal, err := promptPayload(runner, st, fmt.Sprintf("review-batch-%d.evidence.md", i+1), []byte(b.EvidenceText))
-		if err != nil {
-			return "", p.failPass(PassReview, fmt.Errorf("stage review batch %d evidence: %w", i+1, err))
-		}
-		prompt := withFileRefNotice(runner, renderPrompt(reviewPrompt, map[string]string{
-			"__DIFF_CONTENT__":   diffVal,
-			"__EVIDENCE_TABLE__": evVal,
-		}))
-		out, err := runner.Run(ctx, prompt)
-		if err != nil {
-			return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-		}
-		raw, err := extractJSON(out)
-		if err != nil {
-			return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-		}
-		batchCands, err := DecodeCandidates(raw)
-		if err != nil {
-			return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
-		}
-		cands = append(cands, batchCands...)
+	legendVal, err := p.stageLayersLegend(runner, st, PassReview)
+	if err != nil {
+		return "", p.failPass(PassReview, err)
+	}
+	diffVal, err := promptPayload(runner, st, "review.diff", []byte(st.DiffText))
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("stage review diff: %w", err))
+	}
+	evVal, err := promptPayload(runner, st, "review.evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("stage review evidence: %w", err))
+	}
+	prompt := withFileRefNotice(runner, renderPrompt(reviewPrompt, map[string]string{
+		"__DIFF_CONTENT__":   diffVal,
+		"__EVIDENCE_TABLE__": evVal,
+		"__LAYERS_CONTEXT__": legendVal,
+	}))
+	out, err := runner.Run(ctx, prompt)
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
+	}
+	raw, err := extractJSON(out)
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
+	}
+	cands, err := DecodeCandidates(raw)
+	if err != nil {
+		return "", p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
 	}
 	p.mu.Lock()
 	reg := p.reg
@@ -1498,17 +1471,10 @@ type stagedRun struct {
 	InputsDir  string
 	ScratchDir string
 	DiffPath   string
-	// Batches are the per-chunk analysis inputs (diff slice + manifest
-	// slice) shared by the security and review passes.
-	Batches []analysisBatch
-}
-
-type analysisBatch struct {
-	DiffText     string // inline unified-diff slice for the prompt
-	EvidenceText string // inline evidence index for the prompt
-	DiffPath     string // staged copy for postmortems; the model never reads it
-	ManifestPath string
-	Files        []ManifestFile
+	// The full bounded diff rides the security/review prompts as one
+	// staged file (@-reference, QALAMIO-60 delivery): each pass is a
+	// single harness invocation over the whole change — no slicing.
+	DiffText string
 }
 
 func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
@@ -1547,107 +1513,7 @@ func (p *Pipeline) stageInputsFromRaw(raw string) (stagedRun, *ReviewContext, Di
 		os.RemoveAll(runDir)
 		return stagedRun{}, nil, DiffManifest{}, err
 	}
-	batches, err := stageAnalysisBatches(inputs, string(bounded), manifest.Files, reviewCtx)
-	if err != nil {
-		os.RemoveAll(runDir)
-		return stagedRun{}, nil, DiffManifest{}, err
-	}
-	return stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, Batches: batches}, reviewCtx, manifest, nil
-}
-
-// analysisBatchBytes bounds one security/review batch by diff bytes. File
-// counts are a poor proxy — a handful of generated dumps can carry the
-// whole budget — so batches are packed by bytes with a file-count cap.
-const (
-	analysisBatchBytes = 96 << 10
-	analysisBatchFiles = 100
-)
-
-// stageAnalysisBatches slices the bounded diff and the review manifest into
-// per-batch input files shared by the security and review passes. Batches
-// follow manifest order, so evidence ids stay globally consistent; files
-// whose section was elided (budget) or that are binary get a marker line so
-// the pass knows the slice is partial rather than empty.
-func stageAnalysisBatches(inputsDir, bounded string, files []ManifestFile, ctx *ReviewContext) ([]analysisBatch, error) {
-	type section struct {
-		path string
-		text string
-	}
-	var sections []section
-	for _, raw := range splitSections([]byte(bounded)) {
-		sections = append(sections, section{path: sectionPath(raw), text: string(raw)})
-	}
-	sectionText := map[string]string{}
-	for _, s := range sections {
-		sectionText[s.path] = s.text
-	}
-
-	var out []analysisBatch
-	var batch []ManifestFile
-	var diffBuf bytes.Buffer
-	batchBytes := 0
-
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		diffPath, err := stageFile(inputsDir, fmt.Sprintf("diff-batch-%d.diff", len(out)+1), diffBuf.Bytes())
-		if err != nil {
-			return err
-		}
-		sliced := sliceReviewContext(ctx, batch)
-		manifestPath, err := stageFile(inputsDir, fmt.Sprintf("manifest-batch-%d.json", len(out)+1), sliced.JSON())
-		if err != nil {
-			return err
-		}
-		out = append(out, analysisBatch{
-			DiffText:     diffBuf.String(),
-			EvidenceText: evidenceTable(sliced.Files),
-			DiffPath:     diffPath,
-			ManifestPath: manifestPath,
-			Files:        batch,
-		})
-		batch = nil
-		diffBuf.Reset()
-		batchBytes = 0
-		return nil
-	}
-
-	for _, mf := range files {
-		sec := sectionText[mf.Path]
-		if len(batch) > 0 && (batchBytes+len(sec) > analysisBatchBytes || len(batch) >= analysisBatchFiles) {
-			if err := flush(); err != nil {
-				return nil, err
-			}
-		}
-		batch = append(batch, mf)
-		batchBytes += len(sec)
-		diffBuf.WriteString(sec)
-		if sec == "" {
-			fmt.Fprintf(&diffBuf, "[letsreview] %s %s: no diff content in this slice (binary or elided by context budget); metadata in the manifest\n", mf.ID, mf.Path)
-		}
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// sliceReviewContext returns the review context restricted to the batch's
-// files. File order and evidence ids are unchanged — they are global.
-func sliceReviewContext(ctx *ReviewContext, batch []ManifestFile) *ReviewContext {
-	inBatch := map[string]bool{}
-	for _, mf := range batch {
-		inBatch[mf.ID] = true
-	}
-	sliced := *ctx
-	sliced.Files = nil
-	for _, cf := range ctx.Files {
-		if inBatch[cf.ID] {
-			sliced.Files = append(sliced.Files, cf)
-		}
-	}
-	return &sliced
+	return stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded)}, reviewCtx, manifest, nil
 }
 
 // evidenceTable renders the compact trusted evidence index embedded in the
@@ -1685,6 +1551,70 @@ func (p *Pipeline) stageInputs(ctx context.Context) (string, stagedRun, *ReviewC
 // rather than the shared output directory.
 func stageLayersFile(st stagedRun, layersJSON []byte) (string, error) {
 	return stageFile(st.InputsDir, "layers.json", layersJSON)
+}
+
+// stageLayerContext builds the layers-with-content handoff — the
+// validated grouping with every member file's unified diff attached by
+// its manifest id — and stages it next to layers.json. Every site that
+// stages the layers copy stages the handoff too, so downstream passes
+// (diagrams, security, review) always find it in the private inputs.
+func (p *Pipeline) stageLayerContext(st stagedRun, layersRaw []byte) error {
+	bounded, err := os.ReadFile(st.DiffPath)
+	if err != nil {
+		return fmt.Errorf("read staged diff: %w", err)
+	}
+	hydrated, err := changestack.LoadLayersJSONReader(string(layersRaw))
+	if err != nil {
+		return fmt.Errorf("staged layers invalid: %w", err)
+	}
+	raw, err := json.Marshal(BuildLayerContext(string(bounded), p.manifest, hydrated))
+	if err != nil {
+		return fmt.Errorf("render layer context: %w", err)
+	}
+	if _, err := stageFile(st.InputsDir, "layers-content.json", raw); err != nil {
+		return err
+	}
+	return nil
+}
+
+// stagedLayerContextPath locates the staged layers-with-content handoff
+// for passes that render prompts from it.
+func stagedLayerContextPath(st stagedRun) (string, error) {
+	path := filepath.Join(st.InputsDir, "layers-content.json")
+	if !fileExists(path) {
+		return "", fmt.Errorf("staged layer context not found (layering must land first)")
+	}
+	return path, nil
+}
+
+// loadStagedLayerContext reads the staged handoff doc. Analysis passes
+// run only after grouping landed, so a missing or invalid doc is a
+// staging bug the caller reports, not a normal empty state.
+func loadStagedLayerContext(st stagedRun) (LayerContextDoc, error) {
+	path, err := stagedLayerContextPath(st)
+	if err != nil {
+		return LayerContextDoc{}, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return LayerContextDoc{}, fmt.Errorf("read staged layer context: %w", err)
+	}
+	var doc LayerContextDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return LayerContextDoc{}, fmt.Errorf("staged layer context invalid: %w", err)
+	}
+	return doc, nil
+}
+
+// stageLayersLegend renders the capability-grouping legend from the
+// staged handoff doc and stages it once per pass; every batch prompt of
+// the pass references the same file.
+func (p *Pipeline) stageLayersLegend(runner AgentRunner, st stagedRun, pass PassName) (string, error) {
+	doc, err := loadStagedLayerContext(st)
+	if err != nil {
+		return "", fmt.Errorf("%s pass needs the layer handoff: %w", pass, err)
+	}
+	return promptPayload(runner, st, fmt.Sprintf("%s-layers.md", pass), []byte(layersLegendText(doc)))
 }
 
 // startPass marks one pass running (new attempt) and persists the state.

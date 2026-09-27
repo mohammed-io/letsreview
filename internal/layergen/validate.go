@@ -353,13 +353,14 @@ func DecodeDiagrams(raw []byte, validLayerIDs map[int]bool) ([]changestack.Layer
 	return res, nil
 }
 
-// Test-attachment enforcement. The layering model groups bare paths in
-// independent batches, so every "e2e/*.spec.ts" looks alike and collapses
-// into one test-only bucket instead of sitting beside the behavior it
-// verifies. The prompt says to keep them together, but the model cannot
-// obey what it cannot see — so Go reattaches test files deterministically
-// after the merge, before validation. Only moves are made (never copies),
-// so exactly-once membership is preserved; layers emptied by the move are
+// Test-attachment enforcement. The layering model groups bare paths
+// without reading the diff, so every "e2e/*.spec.ts" looks alike and
+// collapses into one test-only bucket instead of sitting beside the
+// behavior it verifies. The prompt says to keep them together, but the
+// model cannot obey what it cannot see — so Go reattaches test files
+// deterministically after the merge, before validation. Only moves are
+// made (never copies), so exactly-once membership is preserved; layers
+// emptied by the move are
 // dropped, layers left with unaffined tests are kept as-is.
 func attachTestsToBehavior(m DiffManifest, g *GroupingOutput) int {
 	byID := make(map[string]string, len(m.Files))
