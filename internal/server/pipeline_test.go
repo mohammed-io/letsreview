@@ -865,7 +865,7 @@ func TestPipelineStopCancelsLiveRun(t *testing.T) {
 	if !strings.Contains(strings.ToLower(run.ErrorMessage), "cancel") {
 		t.Fatalf("expected a cancellation reason in the run error, got %q", run.ErrorMessage)
 	}
-	if _, ok := app.pipelines[projectID]; ok && app.pipelines[projectID].Running() {
+	if app.Runner.Running(projectID) {
 		t.Fatal("pipeline still running after stop")
 	}
 }

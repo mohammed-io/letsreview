@@ -36,7 +36,7 @@ func TestDelayedArtifactPersistenceCannotOverwriteCompleteFindings(t *testing.T)
 		t.Fatal(err)
 	}
 	older := make(chan struct{})
-	go func() { app.persistRunArtifact(run.ID, out, runID, store.ArtifactFindings); close(older) }()
+	go func() { app.Runner.PersistRunArtifact(run.ID, out, runID, store.ArtifactFindings); close(older) }()
 	fd := -1
 	deadline := time.Now().Add(5 * time.Second)
 	for fd < 0 {
@@ -65,7 +65,7 @@ func TestDelayedArtifactPersistenceCannotOverwriteCompleteFindings(t *testing.T)
 		t.Fatal(err)
 	}
 	newer := make(chan struct{})
-	go func() { app.persistRunArtifact(run.ID, out, runID, store.ArtifactFindings); close(newer) }()
+	go func() { app.Runner.PersistRunArtifact(run.ID, out, runID, store.ArtifactFindings); close(newer) }()
 	newerFinished := false
 	select {
 	case <-newer:

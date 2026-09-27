@@ -187,10 +187,7 @@ func sseTerminalStatus(overall layergen.PassStatus) (status string, ok bool) {
 // pipeline: a retired run's late callbacks must not feed the stream of a
 // newer run.
 func (s *Server) ssePipeIsCurrent(projectID string, pipe *layergen.Pipeline) bool {
-	s.pipelineMu.Lock()
-	cur := s.pipelines[projectID]
-	s.pipelineMu.Unlock()
-	return cur == pipe
+	return s.Runner.Live(projectID) == pipe
 }
 
 // ssePublishPassIfCurrent fans out one pass completion (called from the

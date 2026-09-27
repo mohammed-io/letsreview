@@ -321,3 +321,25 @@ func nullUnixTime(v sql.NullInt64) *time.Time {
 	t := time.Unix(v.Int64, 0).UTC()
 	return &t
 }
+
+// GetRawOutput returns the run's raw_output harness capture. Unknown run
+// rows are ErrNotFound.
+func (d *DB) GetRawOutput(runRowID int64) (string, error) {
+	var raw string
+	err := d.QueryRow(`SELECT raw_output FROM pipeline_runs WHERE id = ?`, runRowID).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("store: run row %d: %w", runRowID, ErrNotFound)
+	case err != nil:
+		return "", fmt.Errorf("store: read run %d output: %w", runRowID, err)
+	}
+	return raw, nil
+}
+
+// SetRawOutput overwrites the run's raw_output — the terminal write that
+// replaces the in-flight trailing window with its bounded durable form.
+// Unknown run rows are ErrNotFound.
+func (d *DB) SetRawOutput(runRowID int64, raw string) error {
+	return updateOne(d, "set run output",
+		`UPDATE pipeline_runs SET raw_output = ? WHERE id = ?`, raw, runRowID)
+}

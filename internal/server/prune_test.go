@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/runner"
 	"github.com/mohammed-io/letsreview/internal/store"
 )
 
@@ -306,21 +307,21 @@ func TestTerminalWritesTriggerPrune(t *testing.T) {
 		{
 			name: "successful finish",
 			finish: func(s *Server, projectID string, rowID int64, _ store.Branch) {
-				s.finishPipelineRun(projectID, rowID, nil)
+				s.Runner.FinishPipelineRun(projectID, rowID, nil)
 			},
 			wantRun: store.RunSuccessful,
 		},
 		{
 			name: "errored finish",
 			finish: func(s *Server, projectID string, rowID int64, _ store.Branch) {
-				s.finishPipelineRun(projectID, rowID, errors.New("harness exploded"))
+				s.Runner.FinishPipelineRun(projectID, rowID, errors.New("harness exploded"))
 			},
 			wantRun: store.RunErrored,
 		},
 		{
 			name: "ready skip",
 			finish: func(s *Server, projectID string, _ int64, branch store.Branch) {
-				s.recordSkippedRun(projectID, branch, layergen.Options{BaseRef: "main"})
+				s.Runner.RecordSkippedRun(projectID, branch, layergen.Options{BaseRef: "main"})
 			},
 			wantRun: store.RunReady,
 		},
@@ -397,9 +398,9 @@ func TestRawOutputBoundRoundTrips(t *testing.T) {
 	// 8 KiB + 100 KiB + 64 KiB = 172 KiB total, still under the store's
 	// 1 MiB in-flight backstop, so the head the adapter captured is the
 	// head that must survive.
-	head := strings.Repeat("H", rawOutputHeadBytes)
+	head := strings.Repeat("H", runner.RawOutputHeadBytes)
 	middle := strings.Repeat("m", 100<<10)
-	tail := strings.Repeat("T", rawOutputTailBytes)
+	tail := strings.Repeat("T", runner.RawOutputTailBytes)
 
 	rowID, err := db.CreatePipelineRun(store.PipelineRun{
 		RunID: "bound-run", ProjectID: pid, BranchID: branch.ID,
@@ -416,44 +417,22 @@ func TestRawOutputBoundRoundTrips(t *testing.T) {
 		full += chunk
 	}
 
-	app.finishPipelineRun(pid, rowID, nil)
+	app.Runner.FinishPipelineRun(pid, rowID, nil)
 
 	row, err := db.GetRunByRunID("bound-run")
 	if err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	wantMarker := rawOutputElisionMarker(len(middle))
+	wantMarker := runner.RawOutputElisionMarker(len(middle))
 	want := head + wantMarker + tail
 	if row.RawOutput != want {
 		t.Fatalf("raw_output round-trip mismatch:\n got len %d\nwant len %d", len(row.RawOutput), len(want))
 	}
 	if !strings.Contains(row.RawOutput, "[letsreview] output elided: 102400 bytes omitted") {
-		t.Fatalf("elision marker missing or wrong: %q", row.RawOutput[rawOutputHeadBytes:rawOutputHeadBytes+80])
+		t.Fatalf("elision marker missing or wrong: %q", row.RawOutput[runner.RawOutputHeadBytes:runner.RawOutputHeadBytes+80])
 	}
 	if got := sweepCount(t, db, `SELECT COUNT(*) FROM pipeline_runs WHERE project_id = ?`, pid); got != 1 {
 		t.Fatalf("run must survive its own retention pass, %d left", got)
-	}
-}
-
-// boundRawOutput itself: small output untouched, big output cut to the
-// exact head+marker+tail shape.
-func TestBoundRawOutput(t *testing.T) {
-	small := "short harness output"
-	if got := boundRawOutput(small); got != small {
-		t.Fatalf("small output changed: %q", got)
-	}
-	head := strings.Repeat("A", rawOutputHeadBytes)
-	tail := strings.Repeat("Z", rawOutputTailBytes)
-	full := head + strings.Repeat("x", 1000) + tail
-	got := boundRawOutput(full)
-	if got != head+rawOutputElisionMarker(1000)+tail {
-		t.Fatalf("bounded output = %q...%q, want head+marker(1000)+tail", got[:20], got[len(got)-20:])
-	}
-	if len(got) != rawOutputHeadBytes+len(rawOutputElisionMarker(1000))+rawOutputTailBytes {
-		t.Fatalf("bounded length = %d, want head+marker+tail", len(got))
-	}
-	if !strings.HasPrefix(got, head) || !strings.HasSuffix(got, tail) {
-		t.Fatal("bounded output must keep the exact head and tail bytes")
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
+	"github.com/mohammed-io/letsreview/internal/runner"
 	"github.com/mohammed-io/letsreview/internal/store"
 )
 
@@ -74,30 +75,15 @@ type Server struct {
 	stackMu          sync.Mutex
 	stackBuildMu     sync.Mutex
 	stackCache       map[string]*stackCacheEntry
-	// artifactMu orders file reads with DB writes across concurrent run
-	// and retry callbacks, preventing stale partial content from winning.
-	artifactMu sync.Mutex
+	// Runner owns the pipeline run lifecycle: one live pipeline per
+	// project, its cancel sets, the run-row writes, retries and
+	// shutdown. The host keeps the snapshot/restart reconstruction, SSE
+	// fan-out and content caches, wired in as callbacks (see initRunner).
 	// pipelineGenOpts templates on-demand pipeline runs (per-pass
-	// harness/model); pipelines tracks one live pipeline per project.
-	// pipelineCancels holds the context cancel func of EVERY live
-	// run/retry, keyed by
-	// project: a lone-pass retry runs next to its run's remaining passes,
-	// so one slot per project would orphan the slot's previous owner and
-	// make it uncancellable. Graceful shutdown cancels them all — that is
-	// what makes layergen kill the harness process groups.
+	// harness/model); Runner.Start fills RepoPath/BaseRef/OutDir per
+	// project.
 	pipelineGenOpts layergen.Options
-	pipelineMu      sync.Mutex
-	pipelines       map[string]*layergen.Pipeline
-	// pipelineRowIDs remembers each project's live run row so retries —
-	// which re-run against the original snapshot without creating a row —
-	// persist their refreshed content under the right run (QALAMIO-54).
-	pipelineRowIDs  map[string]int64
-	pipelineCancels map[string]map[*pipelineCancel]struct{}
-	// draining blocks new pipelines once shutdown started; pipelineWG
-	// tracks the goroutines that still write pipeline state, so store
-	// close waits for them (bounded by waitPipelines).
-	draining   bool
-	pipelineWG sync.WaitGroup
+	Runner          *runner.Manager
 	// branchSeen remembers the last diff hash seen per project; a change
 	// refreshes the project's branch row so branch switches are picked up
 	// by the polled UI without a restart.
@@ -227,15 +213,6 @@ type ReviewEvent struct {
 type eventWaiter struct {
 	afterSeq int64
 	ch       chan ReviewEvent
-}
-
-// pipelineCancel pairs one live run/retry's context cancel func with an
-// identity: funcs are not comparable, so cleanup compares these pointers
-// instead — a finishing goroutine removes exactly its own entry and never
-// a sibling's (a lone-pass retry legitimately runs next to its run's
-// remaining passes).
-type pipelineCancel struct {
-	fn context.CancelFunc
 }
 
 // NewStore opens a store for callers without their own database path
@@ -697,6 +674,7 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 		db.Close()
 		return nil, fmt.Errorf("register project: %w", err)
 	}
+	server.initRunner()
 	server.routes()
 	return server, nil
 }
@@ -705,17 +683,60 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 // NewWithStore receives one.
 func newServer(static fs.FS) *Server {
 	return &Server{
-		mux:             http.NewServeMux(),
-		static:          static,
-		staleAfter:      defaultStaleAfter,
-		sweepInterval:   defaultSweepInterval,
-		stackCache:      map[string]*stackCacheEntry{},
-		pipelines:       map[string]*layergen.Pipeline{},
-		pipelineRowIDs:  map[string]int64{},
-		pipelineCancels: map[string]map[*pipelineCancel]struct{}{},
-		branchSeen:      map[string]string{},
-		reaperStop:      make(chan struct{}),
+		mux:           http.NewServeMux(),
+		static:        static,
+		staleAfter:    defaultStaleAfter,
+		sweepInterval: defaultSweepInterval,
+		stackCache:    map[string]*stackCacheEntry{},
+		branchSeen:    map[string]string{},
+		reaperStop:    make(chan struct{}),
 	}
+}
+
+// initRunner wires the pipeline run manager to this server: store writes,
+// retention, project resolution, and the SSE/cache callbacks the run
+// lifecycle fans out to. Called once the store exists, before serving.
+func (s *Server) initRunner() {
+	s.Runner = runner.NewManager(runner.Deps{
+		Store: s.store.db,
+		Log:   Log,
+		Prune: s.pruneRunsForProject,
+		Project: func(projectID string) (string, bool) {
+			project, ok := s.project(projectID)
+			if !ok {
+				return "", false
+			}
+			return project.RepoPath, true
+		},
+		BaseRef:       s.baseRef,
+		DefaultOutDir: defaultPipelineDir,
+		// Evict the project's stack cache so the UI picks up a freshly
+		// written pass artifact without waiting for the full pipeline.
+		OnPassCurrent: func(projectID string) {
+			s.stackMu.Lock()
+			delete(s.stackCache, projectID)
+			s.stackMu.Unlock()
+		},
+		OnPass: func(projectID string, ps layergen.PassState) {
+			if pipe := s.Runner.Live(projectID); pipe != nil {
+				s.ssePublishPassIfCurrent(projectID, pipe, ps)
+			}
+		},
+		OnLogAppended: func(projectID string, pass layergen.PassName, fullLog string) {
+			s.pipelineEvents().publish(projectID, "log", sseLogPayload{Pass: string(pass), Log: fullLog})
+		},
+		OnRunDone: func(projectID string, err error) {
+			if pipe := s.Runner.Live(projectID); pipe != nil {
+				s.ssePublishRunDoneIfCurrent(projectID, pipe, err)
+			}
+		},
+		OnRetryDone: func(projectID string) {
+			if pipe := s.Runner.Live(projectID); pipe != nil {
+				s.ssePublishRetryDoneIfCurrent(projectID, pipe)
+			}
+		},
+		OnSkipped: s.ssePublishSkippedDone,
+	})
 }
 
 // WithDBPath points the server at a SQLite database file. The path is
@@ -735,6 +756,7 @@ func NewWithStore(store *Store, static fs.FS) *Server {
 	sweepGoneBranchesAtBoot(s.store.db)
 	// Nor run rows the retention policy would have pruned (same as New).
 	pruneRunsAtBoot(s.store.db)
+	s.initRunner()
 	s.routes()
 	return s
 }
@@ -795,11 +817,11 @@ func (s *Server) ServeWithShutdown(ctx context.Context, listener net.Listener) e
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		s.cancelPipelines()
+		s.Runner.CancelAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
-		s.waitPipelines(pipelineWaitTimeout)
+		s.Runner.Wait(pipelineWaitTimeout)
 		return <-errCh
 	}
 }

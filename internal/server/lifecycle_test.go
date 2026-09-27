@@ -214,11 +214,11 @@ func TestPipelineCallbacksSurviveClose(t *testing.T) {
 	// A late pass completion — with a pass error, so the AppendPipelineOutput
 	// path runs too — plus the direct record and terminal writes: each must
 	// tolerate the closed store.
-	app.onPipelinePass(projectID, rowID, pipe, layergen.PassState{
+	app.Runner.HandlePass(projectID, rowID, pipe, "", layergen.PassState{
 		Name: layergen.PassLayers, Title: "Layering", Status: layergen.PassFailed, Error: "harness died late",
 	}, nil)
-	app.recordPipelinePasses(rowID, pipe)
-	app.finishPipelineRun(projectID, rowID, errors.New("late failure"))
+	app.Runner.RecordPasses(rowID, pipe)
+	app.Runner.FinishPipelineRun(projectID, rowID, errors.New("late failure"))
 
 	// The late writes were rejected by the closed database, not half-applied:
 	// the row stays 'running' until the next boot repairs it as an orphan.
@@ -457,7 +457,7 @@ func TestShutdownCancelsLonePassRetryAndItsRun(t *testing.T) {
 	})
 
 	// SIGTERM-equivalent: cancel every live pipeline context.
-	app.cancelPipelines()
+	app.Runner.CancelAll()
 
 	// ALL harness process groups die — the original run's describe,
 	// security and review passes AND the retried layers. The old one-slot
@@ -486,10 +486,8 @@ func TestShutdownCancelsLonePassRetryAndItsRun(t *testing.T) {
 
 	// ...and both goroutines drained: shutdown could wait for them, and
 	// each removed exactly its own cancel entry.
-	app.waitPipelines(5 * time.Second)
-	app.pipelineMu.Lock()
-	remaining := len(app.pipelineCancels)
-	app.pipelineMu.Unlock()
+	app.Runner.Wait(5 * time.Second)
+	remaining := app.Runner.CancelProjects()
 	if remaining != 0 {
 		t.Fatalf("expected no live cancel entries after drain, got %d", remaining)
 	}

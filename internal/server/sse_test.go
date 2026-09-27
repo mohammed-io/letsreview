@@ -413,7 +413,7 @@ func TestPipelineStreamKeepsTransitionCommittedDuringSnapshotRead(t *testing.T) 
 	sseAfterSnapshotIDReserve = func() { close(reserved) }
 	t.Cleanup(func() { sseAfterSnapshotIDReserve = nil })
 
-	app.pipelineMu.Lock()
+	app.Runner.LockState()
 	type opened struct {
 		resp *http.Response
 		rd   *bufio.Reader
@@ -427,7 +427,7 @@ func TestPipelineStreamKeepsTransitionCommittedDuringSnapshotRead(t *testing.T) 
 	select {
 	case <-reserved:
 	case <-time.After(5 * time.Second):
-		app.pipelineMu.Unlock()
+		app.Runner.UnlockState()
 		t.Fatal("stream never reserved its snapshot id before the parked read")
 	}
 
@@ -439,7 +439,7 @@ func TestPipelineStreamKeepsTransitionCommittedDuringSnapshotRead(t *testing.T) 
 		Pass:    layergen.PassState{Name: layergen.PassLayers, Title: "Layering", Status: layergen.PassDone},
 		Overall: layergen.PassRunning,
 	})
-	app.pipelineMu.Unlock()
+	app.Runner.UnlockState()
 
 	o := <-conn
 	resp, rd := o.resp, o.rd
