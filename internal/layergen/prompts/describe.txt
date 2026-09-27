@@ -11,8 +11,6 @@ taken from these sketches — never renumber, never invent. Files with an
 empty hunks list (logs, dumps, generated, lockfile, or binary sections)
 get no summaries.
 
-__DESCRIBE_CONTEXT__
-
 Per file, write a one-line summary of the change, then summarize each
 hunk: one entry per distinct concept a hunk contains (a hunk with two
 unrelated changes gets two entries). Each entry names its new-file line
@@ -54,3 +52,7 @@ to this schema:
 
 Set top-level "empty": true only when genuinely none of the hunks need a
 digest — an unmarked output with zero hunk summaries fails the pass.
+
+The per-file sketches to summarize follow:
+
+__DESCRIBE_CONTEXT__

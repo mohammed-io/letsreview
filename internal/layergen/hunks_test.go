@@ -333,7 +333,7 @@ func TestDescribeContextJSON(t *testing.T) {
 			Lines []string `json:"lines"`
 		} `json:"hunks"`
 	}
-	if err := json.Unmarshal(describeContextJSON(raw, m, hydrated), &ctx); err != nil {
+	if err := json.Unmarshal(mustDescribeJSON(t, raw, m, hydrated), &ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(ctx) != 2 || ctx[0].ID != "file-1" || ctx[0].Layer != 1 || ctx[0].LayerTitle != "L" {

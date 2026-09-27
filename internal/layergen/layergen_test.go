@@ -167,6 +167,47 @@ func TestRenderPromptPrependsPolicyOnce(t *testing.T) {
 	}
 }
 
+// TestPromptSchemaPrecedesInjectedContext pins the QALAMIO-62 ordering
+// contract: every template carries its OUTPUT — MANDATORY FORMAT block
+// before the injected context placeholders, so a truncated prompt loses
+// evidence and never the output contract — an over-relayed prompt then
+// fails validation instead of producing wrong-shaped model output. The
+// shared policy stays first (prepended by renderPrompt, asserted by
+// TestRenderPromptPrependsPolicyOnce).
+func TestPromptSchemaPrecedesInjectedContext(t *testing.T) {
+	for name, tmpl := range map[string]string{
+		"layering": layeringPrompt,
+		"describe": describePrompt,
+		"diagrams": diagramsPrompt,
+		"security": securityPrompt,
+		"review":   reviewPrompt,
+	} {
+		schema := strings.Index(tmpl, "OUTPUT — MANDATORY FORMAT")
+		if schema < 0 {
+			t.Fatalf("%s prompt lost its mandatory output block", name)
+		}
+		for _, ph := range contextPlaceholders[name] {
+			i := strings.Index(tmpl, ph)
+			if i < 0 {
+				t.Fatalf("%s prompt lost its context placeholder %s", name, ph)
+			}
+			if i < schema {
+				t.Fatalf("%s prompt: context placeholder %s sits before the output schema (offset %d < %d)", name, ph, i, schema)
+			}
+		}
+	}
+}
+
+// contextPlaceholders names every pass's injected-context placeholders —
+// the payload slots that must trail the mandatory output schema.
+var contextPlaceholders = map[string][]string{
+	"layering": {"__FILE_INDEX__"},
+	"describe": {"__DESCRIBE_CONTEXT__"},
+	"diagrams": {"__LAYERS_JSON__"},
+	"security": {"__DIFF_CONTENT__", "__EVIDENCE_TABLE__", "__LAYERS_CONTEXT__"},
+	"review":   {"__DIFF_CONTENT__", "__EVIDENCE_TABLE__", "__LAYERS_CONTEXT__"},
+}
+
 // bypassFlags are the auto-approval/bypass options the review-only policy
 // forbids in any harness argv. Their presence in a constructed command
 // line is a security defect, not a style issue.

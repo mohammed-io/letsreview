@@ -158,6 +158,60 @@ func (o Options) progress(msg string) {
 	}
 }
 
+// emitCoverage reports one pass's input coverage on the progress channel
+// and in the pass log: how many changed files the model actually saw
+// content for versus how many the context budget elided. An empty result
+// can then never read as a clean bill of health — the log names exactly
+// what was not shown (QALAMIO-62).
+func (p *Pipeline) emitCoverage(pass PassName, withContent, elided int) {
+	msg := fmt.Sprintf("%s coverage: %d %s with content, %d elided", pass, withContent, pluralFiles(withContent), elided)
+	p.opts.progress(msg)
+	if hook := p.opts.OnPassLog; hook != nil {
+		hook(pass, msg+"\n")
+	}
+}
+
+func pluralFiles(n int) string {
+	if n == 1 {
+		return "file"
+	}
+	return "files"
+}
+
+// reviewContextCoverage splits the trusted manifest by the coverage the
+// bounded model-facing diff recorded: files whose hunks were shown (full
+// or partial) versus files whose section the budget elided entirely.
+func reviewContextCoverage(rc *ReviewContext) (withContent, elided int) {
+	if rc == nil {
+		return 0, 0
+	}
+	for i := range rc.Files {
+		switch rc.Files[i].ContentCoverage {
+		case "full", "partial":
+			withContent++
+		default:
+			elided++
+		}
+	}
+	return withContent, elided
+}
+
+// layerContextCoverage splits the layers-with-content handoff by its
+// elided flags: files whose diff section reached the prompt versus files
+// the context budget dropped (or binary sections).
+func layerContextCoverage(doc LayerContextDoc) (withContent, elided int) {
+	for _, l := range doc.Layers {
+		for _, f := range l.Files {
+			if f.Elided {
+				elided++
+			} else {
+				withContent++
+			}
+		}
+	}
+	return withContent, elided
+}
+
 func (o Options) diffRequest() gitdiff.Request {
 	if o.BaseRef != "" {
 		return gitdiff.Request{RepoPath: o.RepoPath, Mode: gitdiff.ModeRefs, BaseRef: o.BaseRef}
@@ -837,8 +891,12 @@ type sketchEntry struct {
 // file its manifest id, layer, and hunk sketch (new-file ranges plus
 // changed lines, truncated). Derived from the bounded model-facing diff,
 // so prompt size stays within the diff budget. Sketch hunks splice
-// verbatim — one serialization, no re-modeling.
-func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.LayersJSON) []byte {
+// verbatim — one serialization, no re-modeling. It also returns the input
+// coverage the rendered context implies: manifest files whose sketches
+// carry hunks versus manifest files the context elided (no entry or an
+// empty hunks list — logs, generated dumps, budget drops), so the pass can
+// report what the model actually saw (QALAMIO-62).
+func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.LayersJSON) (jsonBytes []byte, withContent, elided int) {
 	titleOf := make(map[int]string, len(hydrated.Layers))
 	descOf := make(map[int]string, len(hydrated.Layers))
 	layerOf := make(map[string]int)
@@ -879,7 +937,9 @@ func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.L
 		lid := layerOf[f.Path]
 		fmt.Fprintf(&b, `{"id":%s,"layer":%d,"layerTitle":%s,"layerDescription":%s,"hunks":`,
 			quoteJSON(mf.ID), lid, quoteJSON(titleOf[lid]), quoteJSON(descOf[lid]))
+		hunks := 0
 		if sk, ok := sketchByID[mf.ID]; ok && sk.Hunks != nil {
+			hunks = len(sk.Hunks)
 			b.WriteString("[")
 			for i, h := range sk.Hunks {
 				if i > 0 {
@@ -891,10 +951,13 @@ func describeContextJSON(bounded string, m DiffManifest, hydrated *changestack.L
 		} else {
 			b.WriteString("[]")
 		}
+		if hunks > 0 {
+			withContent++
+		}
 		b.WriteString("}")
 	}
 	b.WriteString("]")
-	return []byte(b.String())
+	return []byte(b.String()), withContent, len(m.Files) - withContent
 }
 
 // doDescribe runs the prose pass over the validated grouping: per-hunk
@@ -921,7 +984,8 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("staged layers invalid: %w", err))
 	}
-	payload, err := p.promptPayload(PassDescribe, runner, st, "describe-context.json", describeContextJSON(string(bounded), p.manifest, hydrated))
+	descJSON, describeWith, describeElided := describeContextJSON(string(bounded), p.manifest, hydrated)
+	payload, err := p.promptPayload(PassDescribe, runner, st, "describe-context.json", descJSON)
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
 	}
@@ -929,6 +993,7 @@ func (p *Pipeline) doDescribe(ctx context.Context, runner AgentRunner, st staged
 		"__DESCRIBE_CONTEXT__": payload,
 	}, promptReadFiles(runner, payload)...))
 	out, err := runner.Run(ctx, prompt)
+	p.emitCoverage(PassDescribe, describeWith, describeElided)
 	if err != nil {
 		return "", p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
 	}
@@ -1003,6 +1068,7 @@ func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st staged
 	for _, l := range doc.Layers {
 		validIDs[l.ID] = true
 	}
+	diagramsWith, diagramsElided := layerContextCoverage(doc)
 	docRaw, err := json.Marshal(doc)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, fmt.Errorf("render layer context: %w", err))
@@ -1017,6 +1083,7 @@ func (p *Pipeline) doDiagrams(ctx context.Context, runner AgentRunner, st staged
 		"__LAYERS_JSON__": layersVal,
 	}, promptReadFiles(runner, layersVal)...))
 	out, err := runner.Run(ctx, prompt)
+	p.emitCoverage(PassDiagrams, diagramsWith, diagramsElided)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
 		return
@@ -1214,7 +1281,9 @@ func (p *Pipeline) doSecurity(ctx context.Context, runner AgentRunner, st staged
 	if err != nil {
 		return "", p.failPass(PassSecurity, err)
 	}
+	securityWith, securityElided := reviewContextCoverage(p.reviewCtx)
 	out, err := runner.Run(ctx, prompt)
+	p.emitCoverage(PassSecurity, securityWith, securityElided)
 	if err != nil {
 		return "", p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
 	}
@@ -1267,7 +1336,9 @@ func (p *Pipeline) doReview(ctx context.Context, runner AgentRunner, st stagedRu
 	if err != nil {
 		return "", p.failPass(PassReview, err)
 	}
+	reviewWith, reviewElided := reviewContextCoverage(p.reviewCtx)
 	out, err := runner.Run(ctx, prompt)
+	p.emitCoverage(PassReview, reviewWith, reviewElided)
 	if err != nil {
 		return "", p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
 	}

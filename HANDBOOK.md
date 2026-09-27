@@ -298,6 +298,14 @@ testing, and building remain prohibited. Execution is the responsibility
 of other tasks outside the review. Blast graphs and diagrams come from parsed repository evidence, not
 free-form model claims.
 
+Within each pass prompt the `OUTPUT — MANDATORY FORMAT` block (schema and
+its rules) sits between the instructions and the injected context — context
+placeholders (`__DIFF_CONTENT__`, `__FILE_INDEX__`, …) come last
+(QALAMIO-62). A prompt truncated in relay then loses evidence, never the
+output contract: the failure surfaces as a validation error instead of a
+wrong-shaped answer. A test pins the ordering, and the shared policy stays
+first, prepended by code.
+
 The security pass selects checks from the application surfaces evidenced in the
 diff: web/API, Android/iOS and hybrid mobile, infrastructure/cloud, desktop/CLI,
 native code, libraries/devices, and AI/tool integrations. It checks common attack
@@ -334,6 +342,15 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   `contentCoverage` (`full`, `partial`, or `omitted`), and the security/review
   evidence index repeats it. Progress reports partial coverage; an empty
   finding list does not establish that omitted code was reviewed
+- every content-injecting pass reports its input coverage (QALAMIO-62):
+  when the prompt is rendered, the pass logs `<pass> coverage: N files
+  with content, M elided` — describe counts hunk sketches, diagrams the
+  layers-with-content `elided` flags, security/review the bounded diff's
+  per-file coverage. The line rides the progress log and the pass's
+  agent-output log; the UI repeats it in the zero-findings hint ("No
+  findings were generated … Coverage: N files with content, M elided"),
+  so an empty result against an elided diff can never read as a clean
+  bill of health
 - runs each pass through its agent harness CLI: `--bin`/`--model` are the
   shared defaults (`LAYER_BIN`/`LAYER_MODEL` env), with per-pass overrides
   `--layers-bin`, `--layers-model` (`LAYERS_BIN`/`LAYERS_MODEL`),
@@ -418,7 +435,9 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   Digest ranges are new-file line numbers from the bounded hunk sketch
   (changed lines only, truncated in place); logs, dumps, and
   generated/lockfile sections carry no sketch and get no digests. The run
-  logs how many summarizable files actually got digests.
+  logs how many summarizable files actually got digests, alongside the
+  pass's `describe coverage: N files with content, M elided` input line
+  (QALAMIO-62).
 - diagrams is a separate parallel pass. It receives validated layers with
   each member file's bounded unified diff content attached, and draws
   observable flows between components. Its failures are optional: the
@@ -492,7 +511,10 @@ Pass instructions and the output schema always ride inline in the harness
 invocation, but bulky payloads (diff slices, evidence tables, describe
 context, file index) ride staged `0600` files on harnesses that cannot
 relay huge arguments — currently agy, whose `-p` relay truncates past
-~192KB and silently drops the schema sitting after the context. On agy
+~192KB. Because the mandatory output schema sits before the context
+placeholders (QALAMIO-62), a silently truncated relay loses evidence and
+never the contract; the wrong-shaped answers this bug produced are what
+motivated both the file staging and the schema-first ordering. On agy
 the prompt carries `@inputs/<name>` references that the agent reads using
 file-reading tools. The shared policy contains a `__READ_FILE_EXCEPTIONS__`
 placeholder, filled separately for every invocation with its exact staged

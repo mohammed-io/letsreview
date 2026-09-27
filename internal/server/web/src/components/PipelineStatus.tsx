@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatDuration, passElapsed, retryPipeline, usePipeline, usePipelineStreamLive } from "../lib/pipeline";
+import { formatDuration, passElapsed, retryPipeline, usePassLog, usePipeline, usePipelineStreamLive } from "../lib/pipeline";
 import { navigate } from "../router";
 import { routeToHash, type PipelinePass } from "../types";
 import { Chip, Dot } from "../ui/kit";
@@ -141,6 +141,18 @@ export function PipelineBanner({ passName, what }: { passName: PipelinePass["nam
 }
 
 /**
+ * Extracts a pass's input coverage from its log (QALAMIO-62): the host logs
+ * "<pass> coverage: N files with content, M elided" when the prompt is
+ * rendered. Surfaced wherever zero-findings states render, so an empty
+ * result never reads as a clean bill of health when the context budget
+ * elided most of the diff.
+ */
+function passCoverage(log: string | undefined): string | null {
+  const m = log?.match(/(\w+) coverage: (\d+) files? with content, (\d+) elided/);
+  return m ? `${m[2]} ${m[2] === "1" ? "file" : "files"} with content, ${m[3]} elided in the prompt context` : null;
+}
+
+/**
  * Inline hint for a pass that completed but produced nothing for this view
  * (the model returned empty output — the pass never failed, so the regular
  * banner stays hidden). Offers a lone-pass regenerate against the same
@@ -148,15 +160,20 @@ export function PipelineBanner({ passName, what }: { passName: PipelinePass["nam
  */
 export function EmptyPassHint({ passName, what, label }: { passName: PipelinePass["name"]; what: string; label: string }) {
   const entry = usePipeline();
+  const passLog = usePassLog(entry.status === "ready" ? entry.projectID : "", passName, false, entry.status === "ready");
   if (entry.status !== "ready") return null;
   const pass = entry.snapshot.passes.find((p) => p.name === passName);
   if (!pass || pass.status !== "done" || entry.snapshot.stale) return null;
+  const coverage = passCoverage(passLog?.log);
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-ink-600 bg-ink-850/60 px-3 py-2.5">
       <IconRefresh size={14} className="shrink-0 text-txt-lo" />
       <p className="min-w-0 flex-1 text-xs text-txt-mid">
         <span className="font-medium text-txt-hi">No {what} were generated.</span>{" "}
         The {pass.title.toLowerCase()} pass finished without any — regenerate it against the same diff.
+        {coverage ? (
+          <span className="mt-0.5 block font-mono text-[10px] text-txt-faint">Coverage: {coverage}.</span>
+        ) : null}
       </p>
       <RetryButton projectID={entry.projectID} pass={pass.name} label={label} />
     </div>

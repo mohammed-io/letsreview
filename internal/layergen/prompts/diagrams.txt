@@ -22,8 +22,6 @@ statement each ("Persist the segment", "Return 403 for foreign ids"),
 ordered as they happen. from/to are zero-based indexes into the layer's
 own participants list. Use only layer ids present in the JSON.
 
-__LAYERS_JSON__
-
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
 text after the fence. Conform EXACTLY to this schema:
@@ -51,3 +49,7 @@ Layers with no drawable flow are simply absent from the output — never emit
 an empty diagrams array for a layerId. If — and only if — NO layer has a
 drawable flow, return an empty diagrams array with top-level "empty": true;
 an unmarked empty result is treated as a failure.
+
+The capability layers with their per-file diff content follow:
+
+__LAYERS_JSON__

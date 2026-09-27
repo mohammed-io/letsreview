@@ -12,8 +12,6 @@ never invent ids. You do not compute counts, statuses, or totals — the host
 hydrates them and overwrites any duplicated value. A later pass describes
 each change; keep this response minimal so it stays fast on large diffs.
 
-__FILE_INDEX__
-
 Each changed file belongs to exactly one layer, and the grouping must
 cover the whole index: place every file in the layer it belongs to —
 including generated-looking files (never treat a file as safe or
@@ -50,3 +48,7 @@ EXACTLY to this schema:
   ]
 }
 ```
+
+The file index follows:
+
+__FILE_INDEX__

@@ -32,7 +32,7 @@ func TestStagedArtifactHeavyDiffKeepsSourceSketchAndReportsPartialCoverage(t *te
 		ID    string            `json:"id"`
 		Hunks []json.RawMessage `json:"hunks"`
 	}
-	if err := json.Unmarshal(describeContextJSON(st.DiffText, manifest, hydrated), &entries); err != nil {
+	if err := json.Unmarshal(mustDescribeJSON(t, st.DiffText, manifest, hydrated), &entries); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range entries {

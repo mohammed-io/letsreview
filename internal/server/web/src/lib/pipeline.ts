@@ -27,12 +27,13 @@ async function fetchPassLog(
 /**
  * Captured agent stdout for one pass of the current run. While the pass is
  * running the query tails the endpoint every 2s; when idle it fetches once
- * per open.
+ * per open. Pass `enabled: false` to defer the fetch (no project yet).
  */
 export function usePassLog(
   projectID: string,
   pass: string,
   running: boolean,
+  enabled = true,
 ): PipelinePassLog | undefined {
   const live = usePipelineStreamLive(projectID);
   const query = useQuery({
@@ -41,6 +42,7 @@ export function usePassLog(
     // SSE log frames update the cache while the stream is open; the poll
     // is only the fallback for a closed stream.
     refetchInterval: running && !live ? 2_000 : false,
+    enabled: enabled && !!projectID,
   });
   return query.data;
 }
