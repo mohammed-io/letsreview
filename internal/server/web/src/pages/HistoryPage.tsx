@@ -24,8 +24,9 @@ interface ReviewRecord {
   comments: HistoryComment[];
 }
 
-// Review history, persisted per project under <repo>/.git/letsreview/ so it
-// survives restarts. One entry per submitted review, newest first.
+// Review history, persisted per project in the review database
+// (~/.letsreview/letsreview.db) so it survives restarts. One entry per
+// submitted review, newest first.
 export default function HistoryPage() {
   const projectID = useProjectID();
   const [open, setOpen] = useState<string | null>(null);
@@ -52,7 +53,7 @@ export default function HistoryPage() {
           {records ? <Chip tone="neutral">{records.length}</Chip> : null}
         </div>
         <div className="mt-1 text-2xs text-txt-faint">
-          Saved per project in .git/letsreview/reviews.json
+          Saved per project in the review database
         </div>
 
         {records === null && !error ? (

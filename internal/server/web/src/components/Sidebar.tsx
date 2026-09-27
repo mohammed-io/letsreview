@@ -461,7 +461,7 @@ export default function Sidebar() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] text-txt-hi">Review history</span>
-              <span className="block text-2xs text-txt-faint">Saved in .git/letsreview</span>
+              <span className="block text-2xs text-txt-faint">Saved in the review database</span>
             </span>
             <IconChevronRight size={12} className="shrink-0 text-txt-faint" />
           </button>

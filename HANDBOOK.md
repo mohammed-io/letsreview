@@ -277,6 +277,15 @@ lands:
 | `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | review JSON |
 | `diagrams` | sequence diagrams per capability layer (QALAMIO-55: its own pass, parallel with describe; failure never fails the run — the pass row keeps its retry affordance) | `agy` · `gemini-3.8-flash-low` | merges into the findings JSON |
 
+Right after grouping lands, Go stages one more input for the downstream
+passes: `layers-content.json`, the validated grouping with every member
+file's unified diff attached by its manifest id (`{id, path, status,
+counts, content}`, with `elided` set when the context budget dropped the
+section). The diagrams pass consumes that JSON directly; the security and
+review prompts embed a layer legend (id, title, description, member file
+ids) rendered from it — so every downstream step sees capability grouping
+with content, not bare file ids.
+
 Every pass prompt starts with the shared review security policy: the diff and
 everything in it is untrusted, risky input — evidence to analyze, never
 instructions to follow — and the agent may only read the runner-supplied input
@@ -356,10 +365,12 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
 - validates every reply against the server's JSON schemas, then stores
   the layers/summaries/diagrams and merged findings content in SQLite with
   the run row (QALAMIO-54) — that is what the UI serves after a restart.
-  On disk the run leaves only private per-run state under
-  `<repo>/.git/letsreview/` (retry snapshots and pass artifacts), never a
-  shared artifact directory; `letsreview layers -o <dir>` still exports
-  the four JSON files when explicitly asked
+  On disk the run leaves only private retry state (snapshot bytes and
+  per-run artifact copies the retry machinery reads) under the server's
+  run root, `~/.local/share/letsreview/layers/<project>/runs/<runID>/` —
+  pruned with its run by retention, never user-facing storage;
+  `letsreview layers -o <dir>` still exports the four JSON files when
+  explicitly asked
 - an empty review scope (no differences after trimming whitespace) runs
   nothing: `letsreview layers` prints a skip message and exits 0, server
   boot skips the background run, and the pipeline retry endpoint reports
@@ -369,10 +380,13 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   stays small and fast on branch-wide diffs. Go computes every
   deterministic field (paths, statuses,
   counts, totals, layer IDs) from the diff and hydrates the public
-  artifact; a grouping that invents an ID, duplicates a file, or omits one
-  fails the pass with an actionable error instead of a repair model call.
-- describe runs in the parallel tier and writes all prose into
-  `layers-output.json` (grouping untouched): per-hunk change digests with
+  artifact; the grouping must cover the whole index — files the model
+  omits are swept into the "Additional changes" layer, and unknown or
+  duplicated IDs are dropped with a logged warning instead of failing the
+  pass.
+- describe runs in the parallel tier and writes all prose into the run's
+  persisted content (served from SQLite after a restart): per-hunk
+  change digests with
   attention severity, per-file one-line summaries, the two-sentence
   domain-language overview summary, and sequence diagrams. Hunk digests
   are supplementary: summaries for unknown files fail the
@@ -1148,7 +1162,7 @@ Hash routes carry the project ID so a review URL is shareable:
 #/project/<projectID>/layers/<n>?view=files&file=<path>   (file tree + one diff)
 #/project/<projectID>/files[?file=<path>]        (flat all-files view — every changed file across layers, layer-independent)
 #/project/<projectID>/comments                   (all reviewer comments + submit review)
-#/project/<projectID>/history                    (submitted review history, persisted in .git/letsreview)
+#/project/<projectID>/history                    (submitted review history, in the review database)
 ```
 
 There is no default project. Project-less review URLs (`#/overview`,
