@@ -241,16 +241,16 @@ func TestSubmitReviewStoresComments(t *testing.T) {
 	}
 }
 
-func TestProjectRegistrationUsesMD5PathIDAndReusesDuplicates(t *testing.T) {
+func TestProjectRegistrationUsesPathPlusBranchIDAndReusesDuplicates(t *testing.T) {
 	repo := makeRepo(t)
 	app := newTestServer(t, repo)
 
 	first := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
 	second := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
-	expected := md5Hex(repo)
+	expected := mustProjectID(t, repo) // md5(path + NUL + current branch)
 
 	if first.ID != expected {
-		t.Fatalf("expected md5 project id %q, got %q", expected, first.ID)
+		t.Fatalf("expected path+branch project id %q, got %q", expected, first.ID)
 	}
 	if second.ID != first.ID {
 		t.Fatalf("expected duplicate repo registration to reuse project id, got %q and %q", first.ID, second.ID)
@@ -261,6 +261,44 @@ func TestProjectRegistrationUsesMD5PathIDAndReusesDuplicates(t *testing.T) {
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("heartbeat returned %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestProjectIdentityFollowsBranch pins the QALAMIO-50 semantics: the same
+// repo checked out on another branch registers a DISTINCT project, and
+// switching back reuses the first branch's project.
+func TestProjectIdentityFollowsBranch(t *testing.T) {
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
+	idOnDefault := mustProjectID(t, repo)
+
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v", args, out)
+		}
+	}
+	git("checkout", "-q", "-b", "feature")
+
+	registered := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
+	idOnFeature := mustProjectID(t, repo)
+	if registered.ID != idOnFeature {
+		t.Fatalf("expected feature-branch project id %q, got %q", idOnFeature, registered.ID)
+	}
+	if idOnFeature == idOnDefault {
+		t.Fatal("a branch switch must produce a distinct project")
+	}
+
+	projects := getJSON[[]Project](t, app.Handler(), "/api/projects")
+	if len(projects) != 2 {
+		t.Fatalf("expected two branch projects, got %d", len(projects))
+	}
+
+	git("checkout", "-q", "-")
+	again := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repo})
+	if again.ID != idOnDefault {
+		t.Fatalf("switching back must reuse the original project id, got %q want %q", again.ID, idOnDefault)
 	}
 }
 
@@ -362,12 +400,12 @@ func TestPruneStaleMarksOnlyStaleUnpinned(t *testing.T) {
 	freshID := onlyProjectID(t, app)
 
 	// stale but pinned: survives (MCP-owned projects never expire).
-	pinnedID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-pinned", store.ProjectPinned)
+	pinnedID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-pinned", "main", store.ProjectPinned)
 	if err != nil {
 		t.Fatalf("seed pinned project: %v", err)
 	}
 	// stale and unpinned: marked stale by the reaper.
-	staleID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-stale", store.ProjectActive)
+	staleID, _, err := app.store.db.UpsertProject("/tmp/letsreview-test-stale", "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("seed stale project: %v", err)
 	}

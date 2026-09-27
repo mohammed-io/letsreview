@@ -115,15 +115,16 @@ func (s *Server) StartPipeline(ctx context.Context, projectID string, opts layer
 	now := time.Now().UTC()
 	diffHash := diffHashFor(ctx, opts)
 	rowID, err := s.store.db.CreatePipelineRun(store.PipelineRun{
-		RunID:     newID(),
-		ProjectID: projectID,
-		BranchID:  branch.ID,
-		State:     store.RunRunning,
-		PID:       os.Getpid(),
-		DiffHash:  diffHash,
-		BaseRef:   opts.BaseRef,
-		CreatedAt: now,
-		StartedAt: &now,
+		RunID:      newID(),
+		ProjectID:  projectID,
+		BranchID:   branch.ID,
+		State:      store.RunRunning,
+		PID:        os.Getpid(),
+		DiffHash:   diffHash,
+		BaseRef:    opts.BaseRef,
+		HeadCommit: gitdiff.HeadCommit(ctx, project.RepoPath),
+		CreatedAt:  now,
+		StartedAt:  &now,
 	})
 	if err != nil {
 		// Persistence never breaks a running review pipeline; the run still
@@ -649,10 +650,22 @@ func (s *Server) pipelineFor(w http.ResponseWriter, r *http.Request, projectID s
 	snapshot := s.pipelineSnapshot(projectID)
 	// Provenance: when the snapshot records the diff it was generated from,
 	// compare against the live diff so the UI can say "from a previous run"
-	// instead of presenting stale layers as current.
+	// instead of presenting stale layers as current. A moved HEAD commit
+	// (rebase, amend) invalidates too, even when the diff hash survived.
 	if current, ok := s.currentDiffHash(r, projectID); ok && snapshot.DiffHash != "" {
 		stale := current != snapshot.DiffHash
 		snapshot.Stale = &stale
+	}
+	if snapshot.Stale == nil || !*snapshot.Stale {
+		if project, ok := s.project(projectID); ok {
+			run, _, err := s.store.db.LatestRunArtifact(projectID, store.ArtifactLayers)
+			if err == nil && run.HeadCommit != "" {
+				if head := gitdiff.HeadCommit(r.Context(), project.RepoPath); head != "" && head != run.HeadCommit {
+					stale := true
+					snapshot.Stale = &stale
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, snapshot)
 }

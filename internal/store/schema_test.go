@@ -1,8 +1,6 @@
 package store
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +32,7 @@ func openStores(t *testing.T) []struct {
 
 func seedProjectBranch(t *testing.T, db *DB, path, branch string) (string, int64) {
 	t.Helper()
-	projectID, _, err := db.UpsertProject(path, ProjectActive)
+	projectID, _, err := db.UpsertProject(path, "main", ProjectActive)
 	if err != nil {
 		t.Fatalf("seed project %s: %v", path, err)
 	}
@@ -76,8 +74,8 @@ func seedRunWithState(t *testing.T, db *DB, projectID string, branchID int64, ru
 func TestSchemaAppliedFromEmbeddedFS(t *testing.T) {
 	db := openAt(t, ":memory:", nil)
 
-	if got := mustVersion(t, db); got != 4 {
-		t.Fatalf("Version() = %d, want 4 (0001 + v2 column ensure + v3 pass logs + v4 run content)", got)
+	if got := mustVersion(t, db); got != 5 {
+		t.Fatalf("Version() = %d, want 5 (0001 + v2 ensure + v3 pass logs + v4 run content + v5 identity)", got)
 	}
 	var name string
 	if err := db.QueryRow(`SELECT name FROM migrations WHERE version = 1`).Scan(&name); err != nil {
@@ -412,10 +410,9 @@ func TestUpsertProjectIdempotent(t *testing.T) {
 			db := tt.db
 			repo := filepath.Join(t.TempDir(), "repo")
 
-			sum := md5.Sum([]byte(repo))
-			wantID := hex.EncodeToString(sum[:])
+			wantID := projectIdentity(repo, "main")
 
-			id, existed, err := db.UpsertProject(repo, ProjectActive)
+			id, existed, err := db.UpsertProject(repo, "main", ProjectActive)
 			if err != nil {
 				t.Fatalf("first UpsertProject: %v", err)
 			}
@@ -426,7 +423,7 @@ func TestUpsertProjectIdempotent(t *testing.T) {
 				t.Fatalf("project id = %s, want md5 hex %s", id, wantID)
 			}
 
-			id2, existed, err := db.UpsertProject(repo, ProjectPinned)
+			id2, existed, err := db.UpsertProject(repo, "main", ProjectPinned)
 			if err != nil {
 				t.Fatalf("second UpsertProject: %v", err)
 			}
@@ -463,21 +460,26 @@ func TestUpsertProjectIdempotent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Rel: %v", err)
 			}
-			if _, _, err := db.UpsertProject(rel, ProjectActive); err != nil {
+			if _, _, err := db.UpsertProject(rel, "main", ProjectActive); err != nil {
 				t.Fatalf("UpsertProject(%q): %v", rel, err)
 			}
 			if got := mustCount(t, db, `SELECT COUNT(*) FROM projects`); got != 1 {
 				t.Fatalf("projects rows = %d, want 1 (relative spelling must dedupe)", got)
 			}
 
-			if _, _, err := db.UpsertProject(repo, "chaotic"); err == nil {
+			if _, _, err := db.UpsertProject(repo, "main", "chaotic"); err == nil {
 				t.Fatal("UpsertProject with a state outside the CHECK list must fail")
 			}
 			if _, err := db.GetProject("ghost"); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("GetProject(ghost) = %v, want ErrNotFound", err)
 			}
-			if _, err := db.GetProjectByPath(repo); err != nil {
-				t.Fatalf("GetProjectByPath: %v", err)
+			// Same derivation as the registration: the derived id resolves.
+			derived, err := ProjectID(repo, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.GetProject(derived); err != nil {
+				t.Fatalf("GetProject(derived): %v", err)
 			}
 		})
 	}
@@ -487,7 +489,7 @@ func TestUpsertBranchIdempotent(t *testing.T) {
 	for _, tt := range openStores(t) {
 		t.Run(tt.name, func(t *testing.T) {
 			db := tt.db
-			pid, _, err := db.UpsertProject("/repos/branches", ProjectActive)
+			pid, _, err := db.UpsertProject("/repos/branches", "main", ProjectActive)
 			if err != nil {
 				t.Fatalf("UpsertProject: %v", err)
 			}
@@ -541,11 +543,11 @@ func TestUpsertBranchIdempotent(t *testing.T) {
 func TestProjectTouchAndState(t *testing.T) {
 	db := openAt(t, ":memory:", nil)
 
-	p1, _, err := db.UpsertProject("/repos/a", ProjectActive)
+	p1, _, err := db.UpsertProject("/repos/a", "main", ProjectActive)
 	if err != nil {
 		t.Fatalf("UpsertProject a: %v", err)
 	}
-	p2, _, err := db.UpsertProject("/repos/b", ProjectPinned)
+	p2, _, err := db.UpsertProject("/repos/b", "main", ProjectPinned)
 	if err != nil {
 		t.Fatalf("UpsertProject b: %v", err)
 	}

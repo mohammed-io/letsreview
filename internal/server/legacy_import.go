@@ -72,7 +72,7 @@ func importLegacyRepo(db *store.DB, repoPath string, explicitFindings string) {
 	if version, err := db.Version(); err != nil || version < 1 {
 		return // schema not ready (or unreadable): skip silently
 	}
-	projectID, err := store.ProjectID(repoPath)
+	projectID, err := store.ProjectID(repoPath, gitdiff.Branch(context.Background(), repoPath))
 	if err != nil {
 		return
 	}
@@ -84,7 +84,7 @@ func importLegacyRepo(db *store.DB, repoPath string, explicitFindings string) {
 	// runs before the server registers the owner (the empty check above
 	// needs zero projects), so it seeds the row itself. The owner
 	// registration afterwards just refreshes it.
-	if _, _, err := db.UpsertProject(repoPath, store.ProjectActive); err != nil {
+	if _, _, err := db.UpsertProject(repoPath, gitdiff.Branch(context.Background(), repoPath), store.ProjectActive); err != nil {
 		Log.Error("legacy import: seed project", "err", err)
 		return
 	}

@@ -52,7 +52,7 @@ type sweepSeed struct {
 // it — everything a branch delete must cascade (or detach) away.
 func seedSweepBranch(t *testing.T, db *store.DB, projectPath, name string) sweepSeed {
 	t.Helper()
-	pid, _, err := db.UpsertProject(projectPath, store.ProjectActive)
+	pid, _, err := db.UpsertProject(projectPath, "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("upsert project %s: %v", projectPath, err)
 	}

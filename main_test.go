@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,11 +109,41 @@ func TestStopWithNoServerReportsNotRunning(t *testing.T) {
 	}
 }
 
-func TestProjectIDUsesMD5OfAbsolutePath(t *testing.T) {
-	got := projectID("/tmp/example")
-	want := "89a35363ec8de7131a16c2ed7419999a"
-	if got != want {
-		t.Fatalf("expected md5 project id %q, got %q", want, got)
+func TestProjectIDIsPathPlusBranch(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v", args, out)
+		}
+	}
+	runGit("init", "-q", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-q", "-m", "init")
+
+	abs, err := filepath.Abs(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onMain := projectID(abs)
+	if onMain != projectID(abs) {
+		t.Fatal("same repo must derive a stable id")
+	}
+	sum := md5.Sum([]byte(abs + "\x00main"))
+	if onMain != hex.EncodeToString(sum[:]) {
+		t.Fatalf("expected md5(path + NUL + branch), got %q", onMain)
+	}
+
+	// A different branch is a different project.
+	runGit("checkout", "-q", "-b", "feature")
+	if projectID(abs) == onMain {
+		t.Fatal("a branch switch must change the project identity")
 	}
 }
 
@@ -1010,7 +1042,7 @@ func seedSweepProject(t *testing.T, dbPath, repo string) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer db.Close()
-	pid, _, err := db.UpsertProject(repo, store.ProjectActive)
+	pid, _, err := db.UpsertProject(repo, "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("upsert project: %v", err)
 	}
@@ -1151,7 +1183,7 @@ func seedPruneRuns(t *testing.T, dbPath, projectPath string, n, newestAge, rawPe
 		t.Fatalf("open store: %v", err)
 	}
 	defer db.Close()
-	pid, _, err := db.UpsertProject(projectPath, store.ProjectActive)
+	pid, _, err := db.UpsertProject(projectPath, "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("upsert project: %v", err)
 	}

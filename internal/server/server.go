@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/md5"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -83,9 +82,9 @@ type Server struct {
 	// so one slot per project would orphan the slot's previous owner and
 	// make it uncancellable. Graceful shutdown cancels them all — that is
 	// what makes layergen kill the harness process groups.
-	pipelineGenOpts   layergen.Options
-	pipelineMu        sync.Mutex
-	pipelines         map[string]*layergen.Pipeline
+	pipelineGenOpts layergen.Options
+	pipelineMu      sync.Mutex
+	pipelines       map[string]*layergen.Pipeline
 	// pipelineRowIDs remembers each project's live run row so retries —
 	// which re-run against the original snapshot without creating a row —
 	// persist their refreshed content under the right run (QALAMIO-54).
@@ -444,12 +443,13 @@ func decodeStoreEvent(row store.ReviewEvent) ReviewEvent {
 // heartbeating them, so they are pinned (projects.state 'pinned'): the
 // stale reaper never expires them.
 func (s *Store) RegisterProject(project Project) {
-	id, _, err := s.db.UpsertProject(project.RepoPath, store.ProjectPinned)
+	branch := gitdiff.Branch(context.Background(), project.RepoPath)
+	id, _, err := s.db.UpsertProject(project.RepoPath, branch, store.ProjectPinned)
 	if err != nil {
 		Log.Error("register project", "path", project.RepoPath, "err", err)
 		return
 	}
-	if branch := gitdiff.Branch(context.Background(), project.RepoPath); branch != "" {
+	if branch != "" {
 		if _, err := s.db.UpsertBranch(id, branch); err != nil {
 			Log.Error("register branch", "branch", branch, "path", project.RepoPath, "err", err)
 		}
@@ -702,16 +702,16 @@ func New(repoPath string, opts ...Option) (*Server, error) {
 // NewWithStore receives one.
 func newServer(static fs.FS) *Server {
 	return &Server{
-		mux:               http.NewServeMux(),
-		static:            static,
-		staleAfter:        defaultStaleAfter,
-		sweepInterval:     defaultSweepInterval,
-		stackCache:        map[string]*stackCacheEntry{},
-		pipelines:         map[string]*layergen.Pipeline{},
-		pipelineRowIDs:    map[string]int64{},
-		pipelineCancels:   map[string]map[*pipelineCancel]struct{}{},
-		branchSeen:        map[string]string{},
-		reaperStop:        make(chan struct{}),
+		mux:             http.NewServeMux(),
+		static:          static,
+		staleAfter:      defaultStaleAfter,
+		sweepInterval:   defaultSweepInterval,
+		stackCache:      map[string]*stackCacheEntry{},
+		pipelines:       map[string]*layergen.Pipeline{},
+		pipelineRowIDs:  map[string]int64{},
+		pipelineCancels: map[string]map[*pipelineCancel]struct{}{},
+		branchSeen:      map[string]string{},
+		reaperStop:      make(chan struct{}),
 	}
 }
 
@@ -965,15 +965,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// registerProjectRow upserts the project row (abs path + md5 id are
-// derived by the store) and refreshes the repo's current branch row, so
-// registration is idempotent per repo spelling.
+// registerProjectRow upserts the project row (id = path + current branch,
+// QALAMIO-50) and refreshes the repo's current branch row, so registration
+// is idempotent per repo spelling and per branch.
 func (s *Server) registerProjectRow(ctx context.Context, repoPath string, projectState string) (store.Project, error) {
-	id, _, err := s.store.db.UpsertProject(repoPath, projectState)
+	branch := gitdiff.Branch(ctx, repoPath)
+	id, _, err := s.store.db.UpsertProject(repoPath, branch, projectState)
 	if err != nil {
 		return store.Project{}, err
 	}
-	if branch := gitdiff.Branch(ctx, repoPath); branch != "" {
+	if branch != "" {
 		if _, err := s.store.db.UpsertBranch(id, branch); err != nil {
 			Log.Error("register branch", "path", repoPath, "err", err)
 		}
@@ -1916,8 +1917,12 @@ func NewProject(repoPath string) (Project, error) {
 		return Project{}, err
 	}
 	now := time.Now().UTC()
+	id, err := store.ProjectID(absRepo, gitdiff.Branch(context.Background(), absRepo))
+	if err != nil {
+		return Project{}, err
+	}
 	return Project{
-		ID:        projectID(absRepo),
+		ID:        id,
 		RepoPath:  absRepo,
 		Repo:      filepath.Base(absRepo),
 		CreatedAt: now,
@@ -1937,20 +1942,20 @@ func contextLinesFromQuery(r *http.Request) int {
 	return lines
 }
 
-func projectID(absRepo string) string {
-	sum := md5.Sum([]byte(absRepo))
-	return hex.EncodeToString(sum[:])
-}
-
-// defaultPipelineDir mirrors the CLI's artifact directory so server-started
-// and CLI-started runs land in the same place:
-// ~/.local/share/letsreview/layers/<projectID>.
+// defaultPipelineDir is the LEGACY shared artifact directory root
+// (pre-QALAMIO-50 layout, keyed by the old md5(path) id). Runs land in
+// runs/<snapshotID>/ under it (QALAMIO-54) and content serves from the
+// DB; the legacy root only keeps pre-DB imports and retry state findable.
 func defaultPipelineDir(absRepo string) string {
+	legacy, err := store.LegacyProjectID(absRepo)
+	if err != nil {
+		return ""
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".local", "share", "letsreview", "layers", projectID(absRepo))
+	return filepath.Join(home, ".local", "share", "letsreview", "layers", legacy)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

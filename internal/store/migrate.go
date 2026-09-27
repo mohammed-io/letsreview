@@ -48,6 +48,14 @@ type migration struct {
 	// A version with only fn ships no .sql file; it is registered in
 	// goMigrations below.
 	fn func(tx *sql.Tx) error
+	// noTxFn runs WITHOUT the transaction wrapper, on the raw connection.
+	// It exists for migrations that must flip connection pragmas
+	// (foreign_keys is a no-op inside a transaction) — e.g. table
+	// rebuilds that alter parent keys children reference. The
+	// pre-migration VACUUM INTO backup is the safety net for this window:
+	// a failure aborts Open and the operator restores the backup.
+	noTxFn func(db *sql.DB) error
+	noTx   bool
 }
 
 // goMigrations registers the Go-only migration steps by version. Each runs
@@ -55,8 +63,9 @@ type migration struct {
 // a SQL script. They may interleave with SQL scripts by version — apply
 // order is the sorted version sequence, and the applied check skips
 // whatever a database already has.
-var goMigrations = map[int64]func(*sql.Tx) error{
-	2: ensureSchemaColumns,
+var goMigrations = map[int64]migration{
+	2: {fn: ensureSchemaColumns},
+	5: {noTxFn: remapProjectIdentity, noTx: true},
 }
 
 // migrate brings the database up to date. Before anything is written it
@@ -103,14 +112,17 @@ func (d *DB) migrate() error {
 // scripts.
 func goMigrationScripts(scripts []migration, applied map[int64]string) []migration {
 	var out []migration
-	for version, fn := range goMigrations {
-		if fn == nil {
+	for version, m := range goMigrations {
+		if m.fn == nil && m.noTxFn == nil {
 			continue
 		}
 		if _, ok := applied[version]; ok {
 			continue
 		}
-		out = append(out, migration{version: version, name: fmt.Sprintf("%04d_go", version), fn: fn})
+		entry := m
+		entry.version = version
+		entry.name = fmt.Sprintf("%04d_go", version)
+		out = append(out, entry)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
 	return out
@@ -185,6 +197,26 @@ func (d *DB) appliedVersions() (map[int64]string, error) {
 // transaction. Scripts must not contain their own transaction control;
 // statements run sequentially on the transaction's connection.
 func (d *DB) apply(m migration) error {
+	if m.noTx {
+		// Deliberately outside any transaction: this migration type must
+		// flip connection pragmas (foreign_keys is a no-op in-tx). The
+		// VACUUM INTO backup taken before pending migrations is the
+		// safety net; a failure here fails Open with the backup on disk.
+		if m.script != "" {
+			if _, err := d.Exec(m.script); err != nil {
+				return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+			}
+		}
+		if m.noTxFn != nil {
+			if err := m.noTxFn(d.DB); err != nil {
+				return fmt.Errorf("store: apply migration %s: %w", m.name, err)
+			}
+		}
+		if _, err := d.Exec(`INSERT INTO migrations (version, name) VALUES (?, ?)`, m.version, m.name); err != nil {
+			return fmt.Errorf("store: record migration %s: %w", m.name, err)
+		}
+		return nil
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return fmt.Errorf("store: begin migration %s: %w", m.name, err)

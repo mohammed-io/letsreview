@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mohammed-io/letsreview/internal/config"
+	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/layergen"
 	"github.com/mohammed-io/letsreview/internal/mcp"
 	"github.com/mohammed-io/letsreview/internal/server"
@@ -1002,7 +1003,7 @@ func printPassTimings(stdout io.Writer, passes []layergen.PassState) {
 // defaultLayersDir keeps generated review artifacts out of the repo they
 // describe (a layers-output.json inside the repo would join its own diff).
 func defaultLayersDir(absRepo string) string {
-	return filepath.Join(homeDataDir(), "letsreview", "layers", projectID(absRepo))
+	return filepath.Join(homeDataDir(), "letsreview", "layers", legacyProjectID(absRepo))
 }
 
 // clearReviewCache deletes the cached review artifacts for a repo: the
@@ -1291,7 +1292,18 @@ var openBrowser = func(url string) {
 	cmd.Start()
 }
 
+// projectID mirrors the server's identity derivation (QALAMIO-50): a
+// project is a repo path plus its current git branch, md5(path + NUL +
+// branch).
 func projectID(absRepo string) string {
+	branch := gitdiff.Branch(context.Background(), absRepo)
+	sum := md5.Sum([]byte(absRepo + "\x00" + branch))
+	return hex.EncodeToString(sum[:])
+}
+
+// legacyProjectID is the pre-QALAMIO-50 md5(path) identity — the legacy
+// shared artifact directory key only.
+func legacyProjectID(absRepo string) string {
 	sum := md5.Sum([]byte(absRepo))
 	return hex.EncodeToString(sum[:])
 }

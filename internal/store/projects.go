@@ -32,15 +32,28 @@ var (
 type Project struct {
 	ID        string
 	Path      string
+	Branch    string
 	State     string
 	CreatedAt time.Time
 	LastPing  time.Time
 }
 
 // ProjectID derives a project's stable primary key: the md5 hex of the
-// absolute repo path. This is the same derivation the in-memory server uses
-// today (projectID(absRepo)), so ids survive the move to SQLite unchanged.
-func ProjectID(path string) (string, error) {
+// absolute repo path + NUL + branch (QALAMIO-50 — a project is a path plus
+// a git branch, so the same repo on two branches is two projects). NUL
+// cannot appear in a filesystem path, so the derivation is unambiguous.
+func ProjectID(path, branch string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("store: resolve project path %q: %w", path, err)
+	}
+	return projectIdentity(abs, branch), nil
+}
+
+// LegacyProjectID is the pre-QALAMIO-50 identity (md5 of the abs path).
+// It keys the legacy shared artifact directory layout only — new content
+// lives in the DB (QALAMIO-54), so nothing else may derive ids from it.
+func LegacyProjectID(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("store: resolve project path %q: %w", path, err)
@@ -49,20 +62,20 @@ func ProjectID(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// UpsertProject registers the repo at path with the given state and returns
-// its id plus whether the row already existed. The path is absolutized
-// before hashing, so every spelling of the same repo (relative, dotted)
-// maps to one row and the call is idempotent per path. An existing row has
-// its state and last_ping refreshed to the call's arguments: state changes
-// are explicit here. Heartbeats that must leave the state alone (e.g. not
-// clobber ProjectPinned set by the MCP registration) use TouchProject.
-func (d *DB) UpsertProject(path, state string) (string, bool, error) {
+// UpsertProject registers the repo at path checked out on branch with the
+// given state and returns its id plus whether the row already existed.
+// Path and branch are absolutized/derived by the store, so every spelling
+// of the same repo maps to the same id and the call is idempotent. An
+// existing row has its state and last_ping refreshed to the call's
+// arguments: state changes are explicit here. Heartbeats that must leave
+// the state alone (e.g. not clobber ProjectPinned set by the MCP
+// registration) use TouchProject.
+func (d *DB) UpsertProject(path, branch, state string) (string, bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", false, fmt.Errorf("store: resolve project path %q: %w", path, err)
 	}
-	sum := md5.Sum([]byte(abs))
-	id := hex.EncodeToString(sum[:])
+	id := projectIdentity(abs, branch)
 
 	var existed bool
 	var one int
@@ -77,12 +90,12 @@ func (d *DB) UpsertProject(path, state string) (string, bool, error) {
 	}
 
 	if _, err := d.Exec(`
-		INSERT INTO projects (id, path, state)
-		VALUES (?, ?, ?)
-		ON CONFLICT (path) DO UPDATE SET
+		INSERT INTO projects (id, path, branch, state)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
 			state = excluded.state,
 			last_ping = unixepoch()
-	`, id, abs, state); err != nil {
+	`, id, abs, branch, state); err != nil {
 		return "", false, fmt.Errorf("store: upsert project %s: %w", abs, err)
 	}
 	return id, existed, nil
@@ -91,19 +104,9 @@ func (d *DB) UpsertProject(path, state string) (string, bool, error) {
 // GetProject returns the project with id, or ErrNotFound.
 func (d *DB) GetProject(id string) (Project, error) {
 	return scanProject(d.QueryRow(`
-		SELECT id, path, state, created_at, last_ping
+		SELECT id, path, branch, state, created_at, last_ping
 		FROM projects WHERE id = ?
 	`, id))
-}
-
-// GetProjectByPath returns the project for path (absolutized and hashed the
-// same way UpsertProject does), or ErrNotFound.
-func (d *DB) GetProjectByPath(path string) (Project, error) {
-	id, err := ProjectID(path)
-	if err != nil {
-		return Project{}, err
-	}
-	return d.GetProject(id)
 }
 
 // ListProjects returns all projects in registration order (oldest first,
@@ -111,7 +114,7 @@ func (d *DB) GetProjectByPath(path string) (Project, error) {
 // of the server adapter.
 func (d *DB) ListProjects() ([]Project, error) {
 	rows, err := d.Query(`
-		SELECT id, path, state, created_at, last_ping
+		SELECT id, path, branch, state, created_at, last_ping
 		FROM projects
 		ORDER BY created_at, id
 	`)
@@ -161,7 +164,7 @@ func updateOne(d *DB, what, query string, args ...any) error {
 func scanProject(row *sql.Row) (Project, error) {
 	var p Project
 	var created, ping int64
-	err := row.Scan(&p.ID, &p.Path, &p.State, &created, &ping)
+	err := row.Scan(&p.ID, &p.Path, &p.Branch, &p.State, &created, &ping)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Project{}, fmt.Errorf("store: %w", ErrNotFound)
@@ -176,7 +179,7 @@ func scanProject(row *sql.Row) (Project, error) {
 func scanProjectRow(row *sql.Rows) (Project, error) {
 	var p Project
 	var created, ping int64
-	if err := row.Scan(&p.ID, &p.Path, &p.State, &created, &ping); err != nil {
+	if err := row.Scan(&p.ID, &p.Path, &p.Branch, &p.State, &created, &ping); err != nil {
 		return Project{}, fmt.Errorf("store: scan project: %w", err)
 	}
 	p.CreatedAt = time.Unix(created, 0).UTC()

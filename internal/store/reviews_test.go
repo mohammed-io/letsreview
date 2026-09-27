@@ -260,7 +260,7 @@ func TestListCommentsByProjectNewestFirst(t *testing.T) {
 	}
 
 	// Another project sees nothing.
-	otherID, _, err := db.UpsertProject("/repos/other", ProjectActive)
+	otherID, _, err := db.UpsertProject("/repos/other", "main", ProjectActive)
 	if err != nil {
 		t.Fatalf("seed other project: %v", err)
 	}

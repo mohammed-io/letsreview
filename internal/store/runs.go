@@ -53,6 +53,7 @@ type PipelineRun struct {
 	PID          int
 	DiffHash     string
 	BaseRef      string
+	HeadCommit   string
 	Passes       json.RawMessage
 	CreatedAt    time.Time
 	StartedAt    *time.Time
@@ -78,7 +79,7 @@ func WithErrorMessage(msg string) RunStateOption {
 
 // runColumns lists pipeline_runs columns in scan order.
 const runColumns = `id, run_id, project_id, branch_id, state, error_message,` +
-	` raw_output, pid, diff_hash, base_ref, passes, created_at,` +
+	` raw_output, pid, diff_hash, base_ref, head_commit, passes, created_at,` +
 	` started_at, errored_at, success_at`
 
 // CreatePipelineRun inserts run and returns its row id. Empty State defaults
@@ -107,10 +108,10 @@ func (d *DB) CreatePipelineRun(run PipelineRun) (int64, error) {
 	res, err := d.Exec(`
 		INSERT INTO pipeline_runs
 			(run_id, project_id, branch_id, state, error_message, raw_output,
-			 pid, diff_hash, base_ref, passes, created_at, started_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 pid, diff_hash, base_ref, head_commit, passes, created_at, started_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, run.RunID, run.ProjectID, run.BranchID, state, run.ErrorMessage, run.RawOutput,
-		run.PID, run.DiffHash, run.BaseRef, []byte(passes), createdAt.Unix(), started)
+		run.PID, run.DiffHash, run.BaseRef, run.HeadCommit, []byte(passes), createdAt.Unix(), started)
 	if err != nil {
 		return 0, fmt.Errorf("store: create run %s: %w", run.RunID, err)
 	}
@@ -301,7 +302,7 @@ func runScanTargets(r *PipelineRun) ([]any, func()) {
 	var created int64
 	var started, errored, success sql.NullInt64
 	targets := []any{&r.ID, &r.RunID, &r.ProjectID, &r.BranchID, &r.State, &r.ErrorMessage,
-		&r.RawOutput, &r.PID, &r.DiffHash, &r.BaseRef, &r.Passes, &created,
+		&r.RawOutput, &r.PID, &r.DiffHash, &r.BaseRef, &r.HeadCommit, &r.Passes, &created,
 		&started, &errored, &success}
 	return targets, func() {
 		r.CreatedAt = time.Unix(created, 0).UTC()

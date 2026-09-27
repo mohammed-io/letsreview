@@ -227,6 +227,44 @@ func TestStackServesFromStoreAfterRunAndRestart(t *testing.T) {
 	}
 }
 
+// TestCommitChangeMarksStaleWithoutDiffChange pins the QALAMIO-50 commit
+// invalidation: amending HEAD (same tree, new sha) keeps the diff hash
+// untouched but still marks the served pipeline stale — regenerate
+// affordances must appear.
+func TestCommitChangeMarksStaleWithoutDiffChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake harness and git amend semantics")
+	}
+	repo := makeRepo(t)
+	app := newTestServer(t, repo)
+	projectID := onlyProjectID(t, app)
+
+	out := filepath.Join(t.TempDir(), "pipe")
+	app.StartPipeline(context.Background(), projectID, layergen.Options{
+		OutDir:  out,
+		Bin:     cannedAgent(t),
+		Timeout: 30 * time.Second,
+	})
+	waitForOverall(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"), "done", 30*time.Second)
+
+	staleAt := func() bool {
+		status := pipelineStatus(t, app.Handler(), scopedPath(projectID, "/change-stack/pipeline"))
+		stale, _ := status["stale"].(bool)
+		return stale
+	}
+	if staleAt() {
+		t.Fatal("expected fresh results after the run, got stale=true")
+	}
+
+	// Amend HEAD: new commit sha, identical tree — the working-tree diff
+	// (and its hash) is unchanged; only the commit identity moved.
+	run(t, repo, "git", "commit", "--amend", "--no-edit", "-q")
+
+	if !staleAt() {
+		t.Fatal("expected stale=true after the amend")
+	}
+}
+
 func TestPipelineFailureAndRetry(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("relies on /bin/false")

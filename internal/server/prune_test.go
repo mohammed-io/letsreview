@@ -22,7 +22,7 @@ import (
 // The path needs no backing directory: pruning never probes the repo.
 func seedPruneProject(t *testing.T, db *store.DB, path string) (string, int64) {
 	t.Helper()
-	pid, _, err := db.UpsertProject(path, store.ProjectActive)
+	pid, _, err := db.UpsertProject(path, "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("upsert project %s: %v", path, err)
 	}
@@ -332,7 +332,7 @@ func TestTerminalWritesTriggerPrune(t *testing.T) {
 			defer app.Close()
 			db := app.store.db
 
-			pid, _, err := db.UpsertProject(repo, store.ProjectActive)
+			pid, _, err := db.UpsertProject(repo, "main", store.ProjectActive)
 			if err != nil {
 				t.Fatalf("upsert project: %v", err)
 			}
@@ -385,7 +385,7 @@ func TestRawOutputBoundRoundTrips(t *testing.T) {
 	defer app.Close()
 	db := app.store.db
 
-	pid, _, err := db.UpsertProject(repo, store.ProjectActive)
+	pid, _, err := db.UpsertProject(repo, "main", store.ProjectActive)
 	if err != nil {
 		t.Fatalf("upsert project: %v", err)
 	}

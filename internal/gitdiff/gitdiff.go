@@ -172,6 +172,22 @@ func Branch(ctx context.Context, repoPath string) string {
 	return strings.TrimSpace(branch)
 }
 
+// HeadCommit returns the repository's current HEAD sha, or "" when git
+// cannot answer (unborn HEAD, missing repo). QALAMIO-50 records it per run
+// so an amended or rebased HEAD invalidates results even when the diff
+// hash is unchanged.
+func HeadCommit(ctx context.Context, repoPath string) string {
+	repo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return ""
+	}
+	sha, err := runGit(ctx, repo, "rev-parse", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sha)
+}
+
 func Summary(files []File) string {
 	if len(files) == 0 {
 		return "No diff lines found for this comparison."

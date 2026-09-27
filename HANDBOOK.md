@@ -16,6 +16,21 @@ There are two review surfaces:
 
 The app never initializes Git repos. It accepts a path, but diff loading expects that path to already be a Git repository. Non-Git paths fail when Live or Sessions diff data is requested.
 
+### Project identity and staleness
+
+A **project is a repo path plus its current git branch** (QALAMIO-50): the
+id is `md5(abs path + NUL + branch)`, so the same repo on two branches is
+two projects with separate pipeline histories, and switching a repo's
+branch and re-registering lands on that branch's existing project. Old
+bookmarks with pre-v5 ids stop resolving — the projects list is the
+recovery path.
+
+A completed run's results are **stale** when either the live diff hash
+differs from the run's, or the branch's HEAD commit moved (rebase, amend)
+without changing the diff. The UI flags stale results as "from a previous
+run" with regenerate affordances; retries re-run against a fresh
+snapshot.
+
 ## Build
 
 From repo root:

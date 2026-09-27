@@ -183,7 +183,7 @@ func TestChangeStackProjectScopedEndpoints(t *testing.T) {
 	repo := makeRepo(t)
 	app := newTestServer(t, repo)
 
-	projectID := projectID(repo)
+	projectID := mustProjectID(t, repo)
 
 	overview := getStack[map[string]any](t, app.Handler(), "/api/projects/"+projectID+"/change-stack/overview")
 	if overview["pr"] == nil {

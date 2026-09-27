@@ -7,6 +7,7 @@ package server
 // artifact on first open of an empty database.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mohammed-io/letsreview/internal/gitdiff"
 	"github.com/mohammed-io/letsreview/internal/store"
 )
 
@@ -111,8 +113,8 @@ func TestRestartSurvivalRestoresCommentsAndReviews(t *testing.T) {
 	}
 
 	// The owning project came back with the same md5 identity.
-	if got := onlyProjectIDForRepo(t, reopened, repo); got != projectID(repo) {
-		t.Fatalf("expected project id %s after restart, got %s", projectID(repo), got)
+	if got := onlyProjectIDForRepo(t, reopened, repo); got != mustProjectID(t, repo) {
+		t.Fatalf("expected project id %s after restart, got %s", mustProjectID(t, repo), got)
 	}
 
 	// Branch rows: the repo's current branch was registered in both cycles.
@@ -248,7 +250,7 @@ func TestJoiningProcessSharesServerDB(t *testing.T) {
 	app := newTestServer(t, repoA)
 
 	registered := postJSON[Project](t, app.Handler(), "/api/projects", map[string]string{"repoPath": repoB})
-	if registered.ID != projectID(repoB) {
+	if registered.ID != mustProjectID(t, repoB) {
 		t.Fatalf("expected md5 id for repo B, got %s", registered.ID)
 	}
 	session := postJSON[Session](t, app.Handler(), "/api/projects/"+registered.ID+"/sessions", map[string]string{"mode": "working"})
@@ -280,3 +282,13 @@ func timeAt(t *testing.T, value string) time.Time {
 }
 
 func ptrTime(ts time.Time) *time.Time { return &ts }
+
+// mustProjectID derives the identity the same way the server does.
+func mustProjectID(t *testing.T, repo string) string {
+	t.Helper()
+	id, err := store.ProjectID(repo, gitdiff.Branch(context.Background(), repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
