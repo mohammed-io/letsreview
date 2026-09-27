@@ -252,3 +252,52 @@ func TestCaptureInvocationResolvesCommandLine(t *testing.T) {
 		t.Fatalf("argv lost the review-only sandbox flag: %v", inv.Args)
 	}
 }
+
+// Attach delivery (opencode): the capture records the staged prompt file
+// — it is what the harness actually receives — and the recorded argv
+// carries the -f path instead of the prompt bytes. Stdin delivery (codex)
+// needs no file entry: the prompt bytes themselves are inv.Prompt.
+func TestCaptureInvocationRecordsAttachedPromptFile(t *testing.T) {
+	p := NewPipeline(Options{})
+	runDir := t.TempDir()
+	base := RunnerConfig{
+		DiffPath:     filepath.Join(runDir, "inputs", "review.diff"),
+		WorkspaceDir: filepath.Join(runDir, "inputs"),
+		ScratchDir:   filepath.Join(runDir, "scratch"),
+		Model:        "m",
+	}
+	opencode := base
+	opencode.Bin = "opencode"
+	opencode.pass = PassDescribe
+	inv := p.captureInvocation(PassDescribe, &opencode, "RENDERED PROMPT")
+	var file *PassInputFile
+	for i := range inv.Files {
+		if inv.Files[i].Name == "prompt-describe.txt" {
+			file = &inv.Files[i]
+		}
+	}
+	if file == nil {
+		t.Fatalf("capture must record the staged prompt file, got %v", inv.Files)
+	}
+	if file.Content != "RENDERED PROMPT" || file.Size != len("RENDERED PROMPT") {
+		t.Fatalf("captured prompt file = %+v", file)
+	}
+	joined := strings.Join(inv.Args, " ")
+	if !strings.Contains(joined, "-f") || !strings.Contains(joined, filepath.Join(runDir, "inputs", "prompt-describe.txt")) {
+		t.Fatalf("argv lost the staged prompt file: %v", inv.Args)
+	}
+	if strings.Contains(joined, "RENDERED PROMPT") {
+		t.Fatalf("argv must stay prompt-free for attach delivery: %v", inv.Args)
+	}
+
+	codex := base
+	codex.Bin = "codex"
+	codex.pass = PassReview
+	inv = p.captureInvocation(PassReview, &codex, "RENDERED PROMPT")
+	if len(inv.Files) != 0 {
+		t.Fatalf("stdin delivery must not record a prompt file, got %v", inv.Files)
+	}
+	if inv.Prompt != "RENDERED PROMPT" {
+		t.Fatalf("stdin delivery must keep the prompt bytes on the invocation, got %q", inv.Prompt)
+	}
+}

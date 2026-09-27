@@ -264,13 +264,15 @@ func TestRunnerArgsMatchHarnessShapes(t *testing.T) {
 		wantErr  bool
 		wantNone []string
 	}{
-		{"codex", "", []string{"exec", "-s", "read-only", "--ephemeral", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp/x/inputs", "-m", "m", "PROMPT"}, false, nil},
-		{"/opt/codex", "", []string{"exec", "-s", "read-only"}, false, nil},
+		// codex: the prompt rides stdin, never argv (QALAMIO-61).
+		{"codex", "", []string{"exec", "-s", "read-only", "--ephemeral", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp/x/inputs", "-m", "m"}, false, []string{"PROMPT"}},
+		{"/opt/codex", "", []string{"exec", "-s", "read-only"}, false, []string{"PROMPT"}},
 		{"codex", "low", []string{"-c", "model_reasoning_effort=low"}, false, nil}, // codex effort rides config
 		{"codex", "turbo", nil, true, nil},                        // unknown effort rejected
 		{"agy", "high", []string{"--effort", "high"}, false, nil}, // agy reasoning plumbed
 		{"agy", "bogus", nil, true, nil},                          // unknown effort rejected
-		{"opencode", "", []string{"run", "-m", "m", "--format", "json", "PROMPT"}, false, nil},
+		// opencode: the prompt rides one staged -f file plus a tiny pointer.
+		{"opencode", "", []string{"run", "-m", "m", "--format", "json", "-f", "/tmp/x/inputs/prompt.txt", attachPromptPointer}, false, []string{"PROMPT"}},
 		{"pi", "", nil, true, nil}, // no enforcement facility
 		{"/usr/local/bin/pi", "", nil, true, nil},
 		{"opencode", "low", []string{"-m", "m#low"}, false, nil}, // effort rides #variant
@@ -347,6 +349,11 @@ func TestHarnessErrorCarriesStdoutTail(t *testing.T) {
 	bin := filepath.Join(dir, "opencode-fake")
 	script := "#!/bin/sh\nprintf '%s' '{\"type\":\"error\",\"error\":{\"type\":\"provider.quota\",\"message\":\"limit: 20\"}}'\nexit 1\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// run() stages the attach prompt file into the inputs directory, as a
+	// real pipeline run always has it staged.
+	if err := os.MkdirAll(filepath.Join(dir, "inputs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cfg := RunnerConfig{

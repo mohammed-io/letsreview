@@ -1432,7 +1432,9 @@ func (p *Pipeline) execFor(name PassName, cfg RunnerConfig) AgentRunner {
 		}
 	}
 	if inner == nil {
-		// Addressable so the StreamedRunner sink reaches the adapter.
+		// Addressable so the StreamedRunner sink reaches the adapter. The
+		// pass name scopes the staged prompt file for attach delivery.
+		cfg.pass = name
 		inner = &cfg
 	}
 	if p.opts.OnPassLog == nil && p.opts.OnPassInputs == nil {

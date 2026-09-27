@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Bootstrap: file-based prompt delivery (QALAMIO-60).
+// Bootstrap: per-harness prompt delivery (QALAMIO-60, QALAMIO-61).
 //
 // Large review passes silently degraded because the full prompt (template +
 // diff context) rode inline as a CLI argument: measured Sep 2026, agy
@@ -21,39 +21,68 @@ import (
 // substitutes an @inputs/<name> reference where the content used to ride
 // inline. Instructions and the output schema stay inline; only bulk moves.
 //
-// Non-agy harnesses keep today's inline delivery (generalized in
-// QALAMIO-61).
+// The other harnesses receive the whole rendered prompt directly, so their
+// payload slots ride inline inside it: codex pipes the prompt to stdin
+// (exec appends it as a <stdin> block) and opencode reads it from one
+// staged file attached via run -f. The transport is per harness
+// (HarnessCaps.PromptDelivery); the slot decision below is the one place
+// that branches on it.
 
-// maxAgyInlinePromptBytes caps the final inline prompt for agy. Anything
-// bigger risks silent relay truncation with the schema lost, so exceeding
-// it fails the launch loudly instead of producing a wrong-shaped answer.
+// maxAgyInlinePromptBytes caps the final inline prompt for argv delivery
+// (inline/fileRef). Anything bigger risks silent relay truncation with the
+// schema lost, so exceeding it fails the launch loudly instead of
+// producing a wrong-shaped answer.
 const maxAgyInlinePromptBytes = 32 << 10
+
+// maxStdinPromptBytes bounds the stdin delivery (codex). A pipe has no
+// ARG_MAX, so this is a runaway guard — 32x the argv budget — not a relay
+// limit; payloads are bounded at staging time anyway.
+const maxStdinPromptBytes = 32 * maxAgyInlinePromptBytes
+
+// maxInlineSlotBytes bounds one payload slot that may ride inline in the
+// rendered prompt regardless of delivery mode: on fileRef harnesses (agy)
+// slots past it stage as @-referenced files, on direct-delivery harnesses
+// (codex, opencode) every slot rides the prompt anyway. The value leaves
+// generous headroom under maxAgyInlinePromptBytes for the policy,
+// instructions, and output schema (the largest frame is ~7KB), so an
+// inlined slot can never push a fileRef prompt past the final budget —
+// and small payloads (the layering index) skip staging and the model's
+// file-read round trip entirely.
+const maxInlineSlotBytes = 16 << 10
 
 // fileRefNotice explains file-based delivery without promising expansion.
 const fileRefNotice = "\n\nRead the @-referenced payload files using file-reading tools, limited to the exact paths in the policy's file-read exceptions. You may also read the project Markdown snapshots listed in that policy. Do not run commands or read other files."
 
-// isAgyRunner reports whether r is a live agy harness invocation, seeing
-// through wrappers such as loggedRunner. Test fakes (any AgentRunner
-// that is not a RunnerConfig underneath) never take the file-ref path,
-// so existing prompt-content assertions keep passing.
-func isAgyRunner(r AgentRunner) bool {
+// runnerCaps resolves the harness capabilities behind r, seeing through
+// wrappers such as loggedRunner. ok is false for test fakes (any
+// AgentRunner that is not a RunnerConfig underneath) and unknown binaries;
+// those never take a harness-specific delivery path.
+func runnerCaps(r AgentRunner) (caps HarnessCaps, ok bool) {
 	var cfg RunnerConfig
 	switch c := innerRunner(r).(type) {
 	case RunnerConfig:
 		cfg = c
 	case *RunnerConfig:
 		if c == nil {
-			return false
+			return HarnessCaps{}, false
 		}
 		cfg = *c
 	default:
-		return false
+		return HarnessCaps{}, false
 	}
 	caps, err := harnessCaps(cfg.Bin)
 	if err != nil {
-		return false
+		return HarnessCaps{}, false
 	}
-	return caps.Name == "agy"
+	return caps, true
+}
+
+// isAgyRunner reports whether r is a live agy harness invocation (fileRef
+// delivery). Test fakes never take the file-ref path, so existing
+// prompt-content assertions keep passing.
+func isAgyRunner(r AgentRunner) bool {
+	caps, ok := runnerCaps(r)
+	return ok && caps.PromptDelivery == PromptFileRef
 }
 
 // innerRunner unwraps runners that decorate another runner (loggedRunner
@@ -85,30 +114,39 @@ func stagePromptPayload(st stagedRun, name string, content []byte) (string, erro
 	return "@" + filepath.ToSlash(rel), nil
 }
 
-// promptPayload returns the placeholder value for one bulky prompt slot:
-// an @-reference to a freshly staged payload file for agy, or the raw
-// content for every other harness (QALAMIO-61 puts those on files too).
+// promptPayload returns the placeholder value for one bulky prompt slot —
+// the single place that branches on delivery (QALAMIO-61):
+//
+//   - fileRef harnesses (agy) stage slots past maxInlineSlotBytes as 0600
+//     files and get an @inputs/<name> reference back; smaller slots ride
+//     inline because staging (and the model's file-read round trip) buys
+//     nothing for a small payload;
+//   - stdin (codex) and attach (opencode) harnesses receive the whole
+//     rendered prompt directly, so every slot rides inline inside it.
+//
 // Either way the payload registers under the calling pass (QALAMIO-65) so
 // the pass's next harness invocation captures it in the input inspector —
 // an inlined payload never touches the filesystem, yet the model saw it.
 func (p *Pipeline) promptPayload(pass PassName, r AgentRunner, st stagedRun, name string, content []byte) (string, error) {
-	if !isAgyRunner(r) {
+	if caps, ok := runnerCaps(r); ok && caps.PromptDelivery == PromptFileRef && len(content) > maxInlineSlotBytes {
+		ref, err := stagePromptPayload(st, name, content)
+		if err != nil {
+			return "", err
+		}
 		p.notePromptPayload(pass, name, content)
-		return string(content), nil
-	}
-	ref, err := stagePromptPayload(st, name, content)
-	if err != nil {
-		return "", err
+		return ref, nil
 	}
 	p.notePromptPayload(pass, name, content)
-	return ref, nil
+	return string(content), nil
 }
 
 // promptReadFiles receives only host-generated payload references from this
 // invocation. Never discover permissions by scanning source or rendered text.
-// Inline delivery grants no file reads, even if source contains @references.
+// Direct delivery (stdin, attach) grants no file reads, even if source
+// contains @references: the harness received the bytes themselves.
 func promptReadFiles(r AgentRunner, refs ...string) []string {
-	if !isAgyRunner(r) {
+	caps, ok := runnerCaps(r)
+	if !ok || caps.PromptDelivery != PromptFileRef {
 		return nil
 	}
 	var files []string
@@ -121,9 +159,12 @@ func promptReadFiles(r AgentRunner, refs ...string) []string {
 }
 
 // withFileRefNotice appends the file-read notice when the prompt's
-// payloads ride @-references (agy only).
+// payloads ride @-references (fileRef delivery, agy). Stdin and attach
+// deliveries receive the content directly, so they need no notice — and
+// none may claim otherwise.
 func withFileRefNotice(r AgentRunner, prompt string) string {
-	if !isAgyRunner(r) {
+	caps, ok := runnerCaps(r)
+	if !ok || caps.PromptDelivery != PromptFileRef {
 		return prompt
 	}
 	return prompt + fileRefNotice

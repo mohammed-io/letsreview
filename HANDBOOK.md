@@ -505,20 +505,34 @@ size-bounded, and error messages are secret-redacted before display. The
 prompt-level policy (untrusted diff, scoped file reads, no commands) is defense in
 depth — never a claim of a sandbox.
 
-### Prompt delivery (inline vs staged files)
+### Prompt delivery (per-harness modes)
 
-Pass instructions and the output schema always ride inline in the harness
-invocation, but bulky payloads (diff slices, evidence tables, describe
-context, file index) ride staged `0600` files on harnesses that cannot
-relay huge arguments — currently agy, whose `-p` relay truncates past
-~192KB. Because the mandatory output schema sits before the context
-placeholders (QALAMIO-62), a silently truncated relay loses evidence and
-never the contract; the wrong-shaped answers this bug produced are what
-motivated both the file staging and the schema-first ordering. On agy
-the prompt carries `@inputs/<name>` references that the agent reads using
-file-reading tools. The shared policy contains a `__READ_FILE_EXCEPTIONS__`
-placeholder, filled separately for every invocation with its exact staged
-paths. Each invocation also receives readable snapshots of Git-visible
+Every pass's prompt carries the policy, instructions, and output schema;
+the bulky payloads (diff slices, evidence tables, describe context, layers
+documents, file index) reach the model through one of four delivery modes,
+declared per harness in `HarnessCaps.PromptDelivery` (QALAMIO-61):
+
+| Harness | Delivery | Mechanism |
+|---------|----------|-----------|
+| agy | `fileRef` | Bulky payloads stage as `0600` files under `inputs/`; the prompt carries `@inputs/<name>` references the agent reads with file tools (`--add-dir` scopes it). The assembled prompt rides `-p` inline. |
+| codex | `stdin` | The full rendered prompt pipes to the child's stdin — `codex exec` appends it as a `<stdin>` block — and the command line never carries prompt bytes. |
+| opencode | `attach` | The full rendered prompt stages as one `0600` file (`inputs/prompt-<pass>.txt`); argv is `run -m <model> --format json -f <file> "<tiny pointer>"`. |
+| (any, small) | `inline` | A payload slot that fits the inline slot budget (16KB) rides the prompt on every harness — staging (and the model's file-read round trip) buys nothing for a small file index. |
+
+The budget rules bound the bytes that actually carry the prompt: an
+inline/fileRef prompt past 32KB fails loudly at launch (agy's `-p` relay
+truncates past ~192KB and the schema silently falls off — the
+wrong-shaped answers this produced motivated the file staging,
+QALAMIO-60), and the stdin transport carries a 1MB runaway guard instead
+of ARG_MAX. Because the mandatory output schema sits before the context
+placeholders (QALAMIO-62), a silently truncated relay would lose evidence
+and never the contract.
+
+The shared policy contains a `__READ_FILE_EXCEPTIONS__` placeholder,
+filled separately for every invocation with its exact staged paths — for
+`fileRef` only: stdin and attach deliveries hand the model the bytes
+directly, so their policy grants no payload file reads. Each `fileRef`
+invocation also receives readable snapshots of Git-visible
 Markdown files under `inputs/documents/`, preserving repository paths.
 Document paths are relative to the harness working directory
 (`inputs/documents/` on agy/opencode; `documents/` on codex).
@@ -528,13 +542,13 @@ the run snapshot; retries restore the original documents even if the
 working tree changes. Documentation cannot authorize commands or override
 the policy or output contract. Layers receives its file index; Describe receives its context;
 Diagrams receives its layers with diff content; Security and Review each
-receive their own diff, evidence table, and layers legend. Second opinions
-receive their own three staged files. References inside untrusted inputs
-never add permissions. Other harnesses keep inline delivery, whose policy
-grants no payload file reads; project documentation snapshots remain readable
-when a repository is supplied. An agy
-prompt past the 32KB inline budget fails loudly at launch instead of
-producing a wrong-shaped answer.
+receive their own diff, evidence table, and layers legend; second opinions
+receive their own three. References inside untrusted inputs
+never add permissions. Project documentation snapshots remain readable
+when a repository is supplied. The input inspector (QALAMIO-65) records
+what each harness actually received per mode: staged payload files for
+`fileRef`, the attached prompt file for `attach`, and the prompt bytes
+themselves for `stdin`.
 
 ### `letsreview findings`
 

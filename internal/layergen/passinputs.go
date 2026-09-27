@@ -45,11 +45,9 @@ type PassInvocation struct {
 	Files      []PassInputFile
 }
 
-// notePromptPayload registers one staged (or inlined) payload in the
-// pass's registry so the next invocation of that pass captures it. The
-// same slot name registered twice within one invocation keeps the latest
-// content; content is capped at maxInputFileBytes with a truncated flag.
-func (p *Pipeline) notePromptPayload(pass PassName, name string, content []byte) {
+// cappedPassInputFile builds one captured payload file entry, capping the
+// stored content at maxInputFileBytes on a rune boundary.
+func cappedPassInputFile(name string, content []byte) PassInputFile {
 	captured := string(content)
 	truncated := false
 	if len(captured) > maxInputFileBytes {
@@ -61,16 +59,25 @@ func (p *Pipeline) notePromptPayload(pass PassName, name string, content []byte)
 		captured = cut
 		truncated = true
 	}
+	return PassInputFile{Name: name, Size: len(content), Truncated: truncated, Content: captured}
+}
+
+// notePromptPayload registers one staged (or inlined) payload in the
+// pass's registry so the next invocation of that pass captures it. The
+// same slot name registered twice within one invocation keeps the latest
+// content; content is capped at maxInputFileBytes with a truncated flag.
+func (p *Pipeline) notePromptPayload(pass PassName, name string, content []byte) {
+	entry := cappedPassInputFile(name, content)
 	p.inputsMu.Lock()
 	defer p.inputsMu.Unlock()
 	files := p.stagedInputs[pass]
 	for i := range files {
 		if files[i].Name == name {
-			files[i] = PassInputFile{Name: name, Size: len(content), Truncated: truncated, Content: captured}
+			files[i] = entry
 			return
 		}
 	}
-	p.stagedInputs[pass] = append(files, PassInputFile{Name: name, Size: len(content), Truncated: truncated, Content: captured})
+	p.stagedInputs[pass] = append(files, entry)
 }
 
 // isRuneStart reports whether b begins a UTF-8 rune (or is raw ASCII).
@@ -102,6 +109,13 @@ func (p *Pipeline) captureInvocation(pass PassName, inner AgentRunner, prompt st
 			inv.Args = args
 		}
 		inv.Dir = filepath.Dir(c.WorkspaceDir)
+		if caps, err := harnessCaps(c.Bin); err == nil && caps.PromptDelivery == PromptAttach {
+			// Attach delivery (opencode): the staged prompt file is what
+			// the harness actually received — capture it alongside the
+			// payload files. Stdin delivery needs no entry: the prompt
+			// bytes themselves are inv.Prompt.
+			inv.Files = append(inv.Files, cappedPassInputFile(c.stagedPromptName(), []byte(prompt)))
+		}
 	}
 	return inv
 }

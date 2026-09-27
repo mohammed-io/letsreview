@@ -216,7 +216,7 @@ func TestExecBoundedGracefulCancel(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		out, err := execBounded(ctx, "sh", []string{script}, dir, sw)
+		out, err := execBounded(ctx, "sh", []string{script}, dir, sw, nil)
 		done <- result{out, err}
 	}()
 	select {
@@ -239,6 +239,82 @@ func TestExecBoundedGracefulCancel(t *testing.T) {
 		}
 		if !strings.Contains(sw.String(), "caught-term") {
 			t.Fatalf("trap output never streamed to the sink: %q", sw.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("execBounded did not return after cancel")
+	}
+}
+
+// execBounded pipes stdin to the child (QALAMIO-61 stdin delivery) while
+// the streaming sink keeps working: a sh script reading stdin captures the
+// prompt bytes exactly, and its stdout still reaches the sink.
+func TestExecBoundedPipesStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake harness")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "harness.sh")
+	body := "#!/bin/sh\ncat > captured.txt\necho stdin-done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var sink bytes.Buffer
+	out, err := execBounded(context.Background(), "sh", []string{script}, dir, &sink, strings.NewReader("STDIN-PAYLOAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "stdin-done") {
+		t.Fatalf("stdout lost the marker: %q", out)
+	}
+	if sink.Len() == 0 || !strings.Contains(sink.String(), "stdin-done") {
+		t.Fatalf("streaming sink lost the stdout: %q", sink.String())
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "captured.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "STDIN-PAYLOAD" {
+		t.Fatalf("child stdin = %q, want the piped prompt", got)
+	}
+}
+
+// Cancelling a pass whose child holds an open stdin pipe still lands the
+// graceful SIGTERM path (the stdin copy never blocks the cancel).
+func TestExecBoundedCancelWithOpenStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake harness")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "harness.sh")
+	body := "#!/bin/sh\ntrap 'echo caught-term; exit 143' TERM\necho started\nwhile :; do sleep 0.1; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sw := &signalWriter{seen: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := execBounded(ctx, "sh", []string{script}, dir, sw, strings.NewReader("never-read"))
+		done <- result{out, err}
+	}()
+	select {
+	case <-sw.seen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("harness stdout never reached the sink while running")
+	}
+	cancel()
+	select {
+	case res := <-done:
+		if res.err == nil || !strings.Contains(res.err.Error(), "canceled") {
+			t.Fatalf("expected a canceled cause, got %v", res.err)
+		}
+		if !strings.Contains(res.err.Error(), "caught-term") {
+			t.Fatalf("SIGTERM trap did not run with an open stdin pipe: %v", res.err)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("execBounded did not return after cancel")

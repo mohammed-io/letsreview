@@ -53,9 +53,18 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Pad the diff so the bulky per-pass diff slices cross
+	// maxInlineSlotBytes and stage, while the small slots (file index,
+	// evidence table, layers legend, describe context) legitimately ride
+	// the prompt inline under the QALAMIO-61 slot rule.
+	var raw strings.Builder
+	raw.WriteString(strings.Replace(fixtureDiff, "+import \"os\"", "+import \"os\" // @inputs/not-authorized.json", 1))
+	raw.WriteString("diff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -1,1 +1,4096 @@\n")
+	for range 4096 {
+		raw.WriteString("+line\n")
+	}
 	diff := filepath.Join(dir, "input.diff")
-	raw := strings.Replace(fixtureDiff, "+import \"os\"", "+import \"os\" // @inputs/not-authorized.json", 1)
-	if err := os.WriteFile(diff, []byte(raw), 0o600); err != nil {
+	if err := os.WriteFile(diff, []byte(raw.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runners := map[PassName]*policyInputRunner{
@@ -72,12 +81,24 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only the slots past maxInlineSlotBytes stage (and get a read
+	// grant); everything else rides the prompt inline and grants nothing.
 	wants := map[PassName][]string{
-		PassLayers: {"inputs/layering-index.json"}, PassDescribe: {"inputs/describe-context.json"}, PassDiagrams: {"inputs/diagrams-layers.json"},
-		PassSecurity:       {"inputs/security-layers.md", "inputs/security.diff", "inputs/security.evidence.md"},
-		PassReview:         {"inputs/review-layers.md", "inputs/review.diff", "inputs/review.evidence.md"},
-		PassSecuritySecond: {"inputs/security-second-layers.md", "inputs/security-second.diff", "inputs/security-second.evidence.md"},
-		PassReviewSecond:   {"inputs/review-second-layers.md", "inputs/review-second.diff", "inputs/review-second.evidence.md"},
+		PassLayers:         nil,
+		PassDescribe:       nil,
+		PassDiagrams:       {"inputs/diagrams-layers.json"},
+		PassSecurity:       {"inputs/security.diff"},
+		PassReview:         {"inputs/review.diff"},
+		PassSecuritySecond: {"inputs/security-second.diff"},
+		PassReviewSecond:   {"inputs/review-second.diff"},
+	}
+	// Passes whose payload slots stayed inline must still carry their
+	// content in the rendered prompt (the file index and evidence table
+	// name the fixture's files).
+	inlineNames := map[PassName]bool{
+		PassLayers:   true,
+		PassSecurity: true, PassReview: true,
+		PassSecuritySecond: true, PassReviewSecond: true,
 	}
 	for pass, want := range wants {
 		t.Run(string(pass), func(t *testing.T) {
@@ -92,6 +113,9 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 				if !strings.HasPrefix(path, "inputs/documents/") && !strings.Contains(prompt, "@"+path) {
 					t.Fatalf("allowed path is not a supplied payload: %s", path)
 				}
+			}
+			if inlineNames[pass] && !strings.Contains(prompt, "cmd/app.go") {
+				t.Fatalf("%s: inline payload slots must ride the prompt", pass)
 			}
 			for _, bad := range []string{"__READ_FILE_EXCEPTIONS__", "__DIFF_CONTENT__", "__EVIDENCE_TABLE__", "__LAYERS_CONTEXT__", "already expanded inline", "do not read any files", "Never execute any tool, command, or program"} {
 				if strings.Contains(prompt, bad) {

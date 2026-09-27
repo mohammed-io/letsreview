@@ -120,6 +120,34 @@ func pickConfigured(flagVal, envVal, fallback string) string {
 // Adapter capabilities
 // ---------------------------------------------------------------------------
 
+// PromptDelivery names how one harness receives the rendered prompt
+// (QALAMIO-61). Bulky payload slots decide their transport through it:
+//
+//	inline  whole prompt as one argv argument — bounded by ARG_MAX and
+//	        (agy) the ~192KB relay truncation; the small-prompt fallback
+//	        for every harness
+//	fileRef bulky payloads staged as 0600 files under inputs/, the prompt
+//	        carries @inputs/<name> references the agent reads with file
+//	        tools (agy)
+//	attach  whole prompt staged as one 0600 file the harness reads via a
+//	        CLI flag (-f), keeping argv independent of prompt size
+//	        (opencode run)
+//	stdin   whole prompt piped to the child's stdin — argv stays
+//	        prompt-free (codex exec appends it as a <stdin> block)
+type PromptDelivery string
+
+const (
+	PromptInline  PromptDelivery = "inline"
+	PromptFileRef PromptDelivery = "fileRef"
+	PromptAttach  PromptDelivery = "attach"
+	PromptStdin   PromptDelivery = "stdin"
+)
+
+// attachPromptPointer is the tiny argv message that accompanies attach
+// delivery: the real instructions ride the staged -f file, so the command
+// line stays independent of prompt size.
+const attachPromptPointer = "Follow the instructions in the attached prompt file."
+
 // HarnessCaps declares what one installed agent harness can enforce. The
 // values below come from the installed CLIs' own help text (agy 1.2.8,
 // codex exec --help); flags differ by version, so this table deliberately
@@ -133,12 +161,19 @@ type HarnessCaps struct {
 	// ReadOnlySandbox reports whether the harness CLI has a real
 	// permission-restriction facility (agy --sandbox, codex -s read-only).
 	ReadOnlySandbox bool
+	// PromptDelivery decides how the rendered prompt reaches the model
+	// (see the PromptDelivery type). RunnerConfig.run branches on it;
+	// bootstrap delivery helpers resolve it through runnerCaps.
+	PromptDelivery PromptDelivery
 	// ReasoningValues lists the reasoning efforts the harness accepts
 	// ("" means the harness default and is always allowed).
 	ReasoningValues []string
-	// argv builds the harness command line. It must never include a
-	// bypass or auto-approval flag.
-	argv func(c RunnerConfig, prompt string) []string
+	// argv builds the harness command line. prompt is the full prompt for
+	// inline/fileRef delivery, attachPath the staged prompt file for
+	// attach delivery; stdin delivery uses neither — run() pipes the
+	// prompt to the child's stdin. It must never include a bypass or
+	// auto-approval flag.
+	argv func(c RunnerConfig, prompt string, attachPath string) []string
 }
 
 // SupportsReasoning reports whether effort is valid for this harness.
@@ -165,8 +200,9 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 			Name:             "agy",
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
+			PromptDelivery:   PromptFileRef,
 			ReasoningValues:  []string{"low", "medium", "high"},
-			argv: func(c RunnerConfig, prompt string) []string {
+			argv: func(c RunnerConfig, prompt string, attachPath string) []string {
 				args := []string{
 					"-p", prompt,
 					"--model", c.Model,
@@ -186,10 +222,14 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 			Name:             "codex",
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
+			// codex exec reads the prompt from stdin and appends it as a
+			// <stdin> block, so the full prompt never rides argv (its
+			// per-argument size is capped by the OS, unlike a pipe).
+			PromptDelivery: PromptStdin,
 			// codex has no dedicated reasoning flag; effort rides the
 			// config override (-c model_reasoning_effort=...).
 			ReasoningValues: []string{"low", "medium", "high", "xhigh"},
-			argv: func(c RunnerConfig, prompt string) []string {
+			argv: func(c RunnerConfig, prompt string, attachPath string) []string {
 				args := []string{
 					"exec",
 					"-s", "read-only",
@@ -202,7 +242,7 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 				if c.Reasoning != "" {
 					args = append(args, "-c", "model_reasoning_effort="+c.Reasoning)
 				}
-				return append(args, prompt)
+				return args
 			},
 		}, nil
 	case strings.Contains(base, "opencode"):
@@ -215,12 +255,16 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 			// model from executing anything; still, prefer agy/codex
 			// when the diff is untrusted.
 			ReadOnlySandbox: false,
+			// The full prompt rides one staged file attached via -f
+			// (verified live: attached content reaches the model); argv
+			// carries only the staged path and a tiny pointer.
+			PromptDelivery: PromptAttach,
 			// Effort rides model variants (provider/model#variant): a set
 			// --reasoning appends the variant unless the model id
 			// already carries one. Verified live: #low and #minimal
 			// accepted, garbage variants rejected with no-route.
 			ReasoningValues: []string{"minimal", "low", "medium", "high"},
-			argv: func(c RunnerConfig, prompt string) []string {
+			argv: func(c RunnerConfig, prompt string, attachPath string) []string {
 				model := c.Model
 				if c.Reasoning != "" && !strings.Contains(model, "#") {
 					model += "#" + c.Reasoning
@@ -229,7 +273,8 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 					"run",
 					"-m", model,
 					"--format", "json",
-					prompt,
+					"-f", attachPath,
+					attachPromptPointer,
 				}
 			},
 		}, nil

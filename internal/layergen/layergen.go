@@ -90,6 +90,13 @@ type RunnerConfig struct {
 	// Timeout bounds the agent run. Default 30m.
 	Timeout time.Duration
 
+	// pass names the pipeline pass this runner serves. It scopes the
+	// staged prompt filename for attach delivery (opencode): the parallel
+	// tier shares one inputs directory, so two passes must never stage
+	// the same file. Set by execFor; zero-value runners fall back to a
+	// generic name (test/display configs only).
+	pass PassName
+
 	// sink receives raw stdout while the subprocess runs (live pass
 	// logs). Set via SetOutputSink; value semantics keep it out of
 	// comparisons and copies never share it across invocations.
@@ -124,27 +131,73 @@ func (c RunnerConfig) withDefaults() RunnerConfig {
 // argsFor builds the review-only CLI invocation for the configured
 // harness. The harness must be explicitly supported (see harnessCaps);
 // unsupported or unknown harnesses return an error instead of falling back
-// to a guessed invocation shape. The returned argv never contains a bypass
-// or auto-approval flag:
+// to a guessed invocation shape. The prompt rides per the harness's
+// PromptDelivery — inline in argv for fileRef (agy), piped to stdin for
+// codex, staged into a file for opencode — so the returned argv never
+// contains a bypass or auto-approval flag:
 //
-//	agy    -p <prompt> --model <m> --sandbox --disable-slash-commands --add-dir <staged> [--effort <e>] --print-timeout <Nm>
-//	codex  exec -s read-only --ephemeral --ignore-rules --skip-git-repo-check -C <staged> -m <m> <prompt>
+//	agy       -p <prompt> --model <m> --sandbox --disable-slash-commands --add-dir <staged> [--effort <e>] --print-timeout <Nm>
+//	codex     exec -s read-only --ephemeral --ignore-rules --skip-git-repo-check -C <staged> -m <m>   (prompt rides stdin)
+//	opencode  run -m <m[#variant]> --format json -f <staged prompt> <pointer>   (prompt rides the staged file)
 func (c RunnerConfig) argsFor(prompt string) ([]string, error) {
 	caps, err := harnessCaps(c.Bin)
 	if err != nil {
 		return nil, err
 	}
+	args, _, _, err := c.deliveryPlan(caps, prompt)
+	return args, err
+}
+
+// deliveryPlan resolves one rendered prompt's transport (QALAMIO-61): the
+// argv, the bytes to pipe to the child's stdin (nil when unused), and for
+// attach delivery the absolute staged prompt file that run() writes before
+// launch. The budget checks bound the bytes that actually carry the
+// prompt — argv for inline/fileRef, stdin for stdin — never a transport
+// that no longer sees them.
+func (c RunnerConfig) deliveryPlan(caps HarnessCaps, prompt string) (args []string, stdin io.Reader, attachPath string, err error) {
 	if !caps.SupportsReasoning(c.Reasoning) {
-		return nil, fmt.Errorf("harness %s does not support reasoning %q", caps.Name, c.Reasoning)
+		return nil, nil, "", fmt.Errorf("harness %s does not support reasoning %q", caps.Name, c.Reasoning)
 	}
-	if caps.Name == "agy" && len(prompt) > maxAgyInlinePromptBytes {
-		// agy relays only ~192KB of -p to the model (measured); past the
-		// budget the output schema silently falls off and the model
-		// improvises a wrong-shaped answer. Bulky payloads must ride
-		// staged @-references (see bootstrap.go), never inline.
-		return nil, fmt.Errorf("agy inline prompt is %d bytes (budget %d): stage bulky payloads as files instead", len(prompt), maxAgyInlinePromptBytes)
+	switch caps.PromptDelivery {
+	case PromptInline, PromptFileRef:
+		// The prompt rides argv, so its size is bounded twice: ARG_MAX
+		// and (agy) the ~192KB relay truncation. Past the budget the
+		// output schema silently falls off and the model improvises a
+		// wrong-shaped answer — fail loudly instead. Bulky payloads must
+		// ride staged @-references (see bootstrap.go), never inline.
+		if len(prompt) > maxAgyInlinePromptBytes {
+			return nil, nil, "", fmt.Errorf("%s inline prompt is %d bytes (budget %d): stage bulky payloads as files instead", caps.Name, len(prompt), maxAgyInlinePromptBytes)
+		}
+		return caps.argv(c, prompt, ""), nil, "", nil
+	case PromptStdin:
+		// Stdin bypasses ARG_MAX entirely, so this bound is a runaway
+		// guard (32x the argv budget), not a relay limit: a prompt past
+		// it means payload bounding upstream failed.
+		if len(prompt) > maxStdinPromptBytes {
+			return nil, nil, "", fmt.Errorf("%s stdin prompt is %d bytes (budget %d): trim the staged payloads", caps.Name, len(prompt), maxStdinPromptBytes)
+		}
+		// The prompt never touches argv; run() pipes it to the child's
+		// stdin, where codex exec appends it as a <stdin> block.
+		return caps.argv(c, "", ""), strings.NewReader(prompt), "", nil
+	case PromptAttach:
+		// run() stages the full prompt as one 0600 file under the inputs
+		// directory (the same dir agy's @refs live in); argv carries only
+		// the staged path and a tiny pointer.
+		path := filepath.Join(c.withDefaults().WorkspaceDir, c.stagedPromptName())
+		return caps.argv(c, "", path), nil, path, nil
+	default:
+		return nil, nil, "", fmt.Errorf("harness %s declares unknown prompt delivery %q", caps.Name, caps.PromptDelivery)
 	}
-	return caps.argv(c, prompt), nil
+}
+
+// stagedPromptName is the inputs/ filename attach delivery stages the full
+// rendered prompt under. It is pass-scoped because the parallel tier's
+// passes share one inputs directory and stage concurrently.
+func (c RunnerConfig) stagedPromptName() string {
+	if c.pass == "" {
+		return "prompt.txt"
+	}
+	return "prompt-" + string(c.pass) + ".txt"
 }
 
 // Run implements AgentRunner.
@@ -214,15 +267,22 @@ func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 	if err := rejectRepoRelativeBin(c.Bin, c.RepoPath); err != nil {
 		return "", err
 	}
-	args, err := c.argsFor(prompt)
+	args, stdin, attachPath, err := c.deliveryPlan(caps, prompt)
 	if err != nil {
 		return "", err
+	}
+	if attachPath != "" {
+		// Attach delivery: the full rendered prompt rides one staged 0600
+		// file under the inputs directory; the argv pointer stays tiny.
+		if _, err := stageFile(c.WorkspaceDir, filepath.Base(attachPath), []byte(prompt)); err != nil {
+			return "", fmt.Errorf("stage prompt file: %w", err)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout+10*time.Second)
 	defer cancel()
 
-	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir), c.sink)
+	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir), c.sink, stdin)
 	if err != nil {
 		return "", err
 	}
@@ -237,8 +297,10 @@ func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
 // context completion (SIGTERM first via cmd.Cancel, SIGKILL after
 // cmd.WaitDelay — a cancelled pass lets the harness flush before it dies),
 // and error tails are secret-redacted. stream, when non-nil, receives raw
-// stdout chunks while the subprocess runs (live pass logs).
-func execBounded(ctx context.Context, bin string, args []string, dir string, stream io.Writer) (string, error) {
+// stdout chunks while the subprocess runs (live pass logs). stdin, when
+// non-nil, is piped to the child's standard input (stdin prompt delivery);
+// the copy is bounded by the reader, never by argv.
+func execBounded(ctx context.Context, bin string, args []string, dir string, stream io.Writer, stdin io.Reader) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	sys := &syscall.SysProcAttr{}
 	setProcessGroup(sys)
@@ -247,6 +309,9 @@ func execBounded(ctx context.Context, bin string, args []string, dir string, str
 	// harness project-config discovery (AGENTS.md, .mcp.json, hooks in the
 	// working directory) cannot pick up untrusted repo files.
 	cmd.Dir = dir
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
 	var stdout, stderr limitedBuffer
 	stdout.limit = maxStdoutBytes
 	stderr.limit = maxStderrBytes
