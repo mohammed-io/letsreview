@@ -205,7 +205,7 @@ func TestOnPassInputsCapturesSecondOpinion(t *testing.T) {
 		// The corroboration prompt renders the pass's template (placeholders
 		// included); assert a distinctive marker per template instead of
 		// byte-identity, which placeholder substitution would break.
-		want := "Find actionable correctness and performance defects"
+		want := "Find correctness and performance defects"
 		if pass == PassSecuritySecond {
 			want = "Review every change for security impact"
 		}

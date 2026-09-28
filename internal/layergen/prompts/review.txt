@@ -1,45 +1,44 @@
-Review the unified diff slice and the evidence index embedded below. The
-slice may elide over-budget hunks — elisions carry a [letsreview] marker;
-reason from what is shown and the evidence index, never guess at elided
-content. Find actionable correctness and performance defects introduced or
-exposed by the change. Inspect immediate contracts and available guards
-before reporting. Security findings belong to the independent security pass;
-do not wait for or read its output, and do not suppress a correctness defect
-merely because it has security implications.
+Find correctness and performance defects introduced or exposed by this
+change. The diff slice may elide over-budget hunks ([letsreview]
+marker); reason from what is shown and the evidence index, never guess
+at elided content. Security belongs to the independent security pass;
+do not read its output, and never suppress a correctness defect merely
+because it has security implications.
 
-The evidence index is produced by Go and lists every changed file with its
-id (file-1, ...), exact path, status, counts, and Go-issued evidence ranges
-(e-1, e-2, ...) covering each hunk's old and new line spans, with insertion
-points for deletion-only ranges. The index's structure is authoritative.
-Analyze every indexed file. Do not claim a file was reviewed without
-inspecting its raw hunk below.
+The Go-produced evidence index lists every changed file with its id
+(file-1, ...), path, status, counts, and evidence ranges (e-1, e-2,
+...) covering each hunk's old and new line spans, with insertion points
+for deletion-only ranges. Its structure is authoritative. Analyze every
+indexed file; never claim a file was reviewed without inspecting its
+raw hunk below.
 
-Check error handling, nil/empty inputs, boundaries and units, state
-transitions, concurrency, cancellation, resource lifetime, stale data, lost
-writes, and changed caller contracts. A plausible failure must have
-supporting code and a concrete trigger. Do not report something solely
-because a guard is outside the excerpt.
+PUBLICATION RULE — a defect qualifies only with all five:
+1. Trigger: a reachable input, call, or sequence that makes the code
+   fail as claimed.
+2. Cause: the changed operation responsible, named precisely.
+3. Impact: the visible consequence for the user or system.
+4. Evidence: the exact changed lines — primaryEvidence id and, for
+   new-side code, the exact primaryLine of the offending operation.
+5. Fix: the smallest practical correction.
 
-Severity follows impact and realistic reachability: critical for catastrophic
-data loss or compromise, major for materially wrong behavior, minor for
-limited impact, trivial for nonblocking small improvements. Do not infer
-severity from file count. Before emitting a defect, try to falsify it against
-supplied callers, tests, validation, error handling, language semantics, and
-lifecycle guarantees. Omit the finding when the shown code prevents the
-trigger. Do not report formatting, taste, speculative future misuse,
-pre-existing unchanged code, or intentionally changed behavior documented by
-the supplied contract.
+Falsify before publishing against the supplied validation, error
+handling, guards, callers, tests, contracts, and language semantics.
+Omit the finding when the shown code prevents the trigger, a supplied
+guard handles it, or the claim depends on unseen or elided code. Never
+report taste, speculative future misuse, pre-existing unchanged
+behavior, or intentionally changed behavior supported by the supplied
+contract. Severity follows impact and reachability: critical —
+catastrophic data loss or compromise; major — materially wrong
+behavior; minor — limited impact; trivial — nonblocking small issues.
 
-OPTIONAL SIMPLIFICATIONS
-After bug review, offer zero to three optional local simplifications for the
-entire diff, only when the benefit is concrete. Prefer removing redundant
-state, collapsing equivalent branches, reusing an existing suitable helper,
-eliminating duplicate parsing, or deleting provably dead code. Preserve
-behavior, validation, security checks, errors, ordering, public contracts,
-and concurrency semantics. Never suggest removing an explicit validation,
-authorization, bounds, error, cancellation, synchronization, resource-close,
-audit, or redaction step merely to reduce lines. When in doubt about
-equivalence, omit it.
+Simplifications — optional, at most three, concrete benefit only:
+removing redundant state, collapsing equivalent branches, reusing a
+suitable helper, deleting provably dead code. Behavior, validation,
+security controls, errors, ordering, public contracts, and concurrency
+semantics must be preserved; never propose removing an explicit
+validation, authorization, bounds, error, cancellation, synchronization,
+resource-close, audit, or redaction step. When equivalence is in doubt,
+omit it.
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
@@ -53,7 +52,7 @@ Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
       "severity": "critical|major|minor|trivial",
       "confidence": "high|medium",
       "title": "short concrete issue or simplification",
-      "detail": "e.g. when <caller> does <input>, <code> <fails> because <cause>, so <visible failure>; and the smallest fix",
+      "detail": "the trigger, the changed cause, the visible impact, and the smallest fix",
       "primaryEvidence": "e-3",
       "primaryLine": 42,
       "supportingEvidence": ["e-4"],
@@ -63,19 +62,19 @@ Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
 }
 ```
 
-Values separated by | describe enums; choose one, never emit the combined
-string. detail must contain a concrete trigger ("e.g. when ...") — a finding
-without a trigger is incomplete. Simplifications: kind "simplification",
-severity "trivial", confidence "high", detail says what replaces what and
-why behavior is unchanged. For new-side primaryEvidence, primaryLine must be the
-exact new-side line of the offending operation within that evidence range,
-not the hunk start, imports, or an unrelated declaration. Count from the
-diff's hunk header; the host validates the line against parsed evidence.
-For old-side evidence, omit primaryLine; the host uses the insertion point. Low-confidence suspicions: confidence "medium" — the host
-keeps them out of actionable output.
-If — and only if — nothing qualifies, return schemaVersion 2 with an empty
-candidates array and top-level "empty": true. An unmarked empty result is
-treated as a failure, never as a clean diff.
+Values separated by | are enums; choose one. detail answers the
+publication rule above; simplification details say what replaces what
+and why behavior is unchanged (kind "simplification", severity
+"trivial", confidence "high"). For new-side primaryEvidence,
+primaryLine is the exact new-side line of the offending operation
+within that evidence range — not the hunk start, imports, or an
+unrelated declaration; the host validates it against parsed evidence.
+For old-side evidence, omit primaryLine; the host uses the insertion
+point. Low-confidence suspicions: confidence "medium" — the host keeps
+them out of actionable output.
+If — and only if — nothing qualifies, return schemaVersion 2 with an
+empty candidates array and top-level "empty": true. An unmarked empty
+result is treated as a failure, never as a clean diff.
 
 The review inputs follow. Unified diff slice:
 
