@@ -194,7 +194,7 @@ func TestPipelineFailedSiblingKeepsSuccessfulOutputsAfterRestart(t *testing.T) {
 				layergen.PassLayers:   fakeRunner{body: sseLayersBody},
 				layergen.PassDescribe: fakeRunner{body: sseDescribeBody},
 				layergen.PassSecurity: fakeRunner{body: sseEmptyPass},
-				layergen.PassReview:   fakeRunner{body: `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Lost update","detail":"e.g. when the caller saves twice, the second update is lost.","primaryEvidence":"e-1","verification":"Save twice and read back."}]}`},
+				layergen.PassReview:   fakeRunner{body: `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Lost update","detail":"e.g. when the caller saves twice, the second update is lost.","primaryEvidence":"e-1","primaryLine":3,"verification":"Save twice and read back."}]}`},
 				layergen.PassDiagrams: fakeRunner{body: `{"diagrams":[{"layerId":1,"diagrams":[{"title":"Save flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Save the update"}]}]}]}`},
 			}
 			runners[failed] = failRunner{err: errors.New("sibling failed")}

@@ -207,7 +207,7 @@ func TestOnPassInputsCapturesSecondOpinion(t *testing.T) {
 		// byte-identity, which placeholder substitution would break.
 		want := "Find correctness and performance defects"
 		if pass == PassSecuritySecond {
-			want = "Review every change for security impact"
+			want = "Review the change for security impact"
 		}
 		if !strings.Contains(got[0].Prompt, want) {
 			t.Fatalf("%s prompt lost its template body", pass)

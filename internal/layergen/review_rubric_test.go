@@ -15,7 +15,9 @@ import (
 )
 
 // The rendered review-pass input must carry the publication rubric and the
-// output contract; losing any part silently weakens the review.
+// output contract; losing any part silently weakens the review. The
+// security prompt shares the attacker-path rubric shape and must not
+// regress into a vulnerability catalogue.
 func TestReviewPromptCarriesPublicationRubric(t *testing.T) {
 	prompt := renderPrompt(reviewPrompt, nil)
 	for _, marker := range []string{
@@ -30,12 +32,29 @@ func TestReviewPromptCarriesPublicationRubric(t *testing.T) {
 			t.Fatalf("review prompt lost rubric/contract marker %q", marker)
 		}
 	}
-	// The rubric must not regress into a defect-type catalogue: the old
-	// checklist enumerated failure classes instead of demanding evidence.
-	for _, catalogue := range []string{"Check error handling", "Check authentication"} {
-		if strings.Contains(prompt, catalogue) {
-			t.Fatalf("review prompt regressed to catalogue style (%q)", catalogue)
+	// The rubrics must not regress into a defect/vulnerability catalogue:
+	// the old checklists enumerated classes instead of demanding evidence
+	// of a reachable path.
+	for _, p := range []string{prompt, renderPrompt(securityPrompt, nil)} {
+		for _, catalogue := range []string{"Check error handling", "Check authentication", "For a local app"} {
+			if strings.Contains(p, catalogue) {
+				t.Fatalf("pass prompt regressed to catalogue style (%q)", catalogue)
+			}
 		}
+	}
+	// The security rubric demands the full attacker path before
+	// publication.
+	sec := renderPrompt(securityPrompt, nil)
+	for _, marker := range []string{
+		"trust boundary", "attacker-controlled inputs", "Missing defense",
+		"Falsify before publishing", `"empty": true`,
+	} {
+		if !strings.Contains(sec, marker) {
+			t.Fatalf("security prompt lost attacker-path marker %q", marker)
+		}
+	}
+	if !strings.Contains(sec, "Do not assume a local app") {
+		t.Fatal("security prompt must not assume an architecture the evidence does not establish")
 	}
 }
 

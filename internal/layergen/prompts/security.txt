@@ -1,41 +1,46 @@
-Review the unified diff slice and the evidence index embedded below. The
-slice may elide over-budget hunks — elisions carry a [letsreview] marker;
-reason from what is shown and the evidence index, never guess at elided
-content. Review every change for security impact, including configuration,
-dependencies, tests, generated artifacts, and deleted guards. Trace
-attacker-controlled inputs to privileged actions or sensitive data within
-the supplied evidence.
+Review the change for security impact. Every changed file is in scope:
+configuration, dependencies, tests, generated artifacts, and removed
+guards. The diff slice may elide over-budget hunks ([letsreview]
+marker); reason from what is shown and the evidence index, never guess
+at elided content. Code review runs as an independent pass; do not read
+its output.
 
-The evidence index is produced by Go and lists every changed file with its
-id (file-1, ...), exact path, status, counts, and Go-issued evidence ranges
-(e-1, e-2, ...) covering each hunk's old and new line spans, with insertion
-points for deletion-only ranges. The index's structure is authoritative.
-Analyze every indexed file. Do
-not mark a file reviewed unless you inspected its supplied raw hunk.
+The Go-produced evidence index lists every changed file with its id
+(file-1, ...), path, status, counts, and evidence ranges (e-1, e-2,
+...) covering each hunk's old and new line spans, with insertion points
+for deletion-only ranges. Its structure is authoritative. Analyze every
+indexed file; never mark a file reviewed unless you inspected its
+supplied raw hunk.
 
-Check authentication; object/action/tenant authorization; injection into shell,
-SQL, templates and HTML; traversal and symlink escape; SSRF and unsafe URL
-schemes; secret disclosure; unsafe parsing/deserialization; cryptographic
-misuse; session, cookie and CSRF boundaries; unsafe uploads; resource
-exhaustion; races in security checks; dependency and CI permission changes;
-logging or error leakage; insecure defaults; fail-open behavior; TOCTOU;
-archive extraction; regex/resource exhaustion; and privilege changes in build
-or release automation. For a local app, include hostile web origins, DNS
-rebinding, cross-project/session access, loopback trust, path confusion, and
-subprocess/environment permissions. Apply only checks relevant to changed
-behavior; a checklist item is not a finding.
+Reason from the changed trust boundary: wherever hostile input crosses
+from one side to another (caller to callee, user to server, process to
+system, local to remote), trace attacker-controlled inputs across it
+and ask which defense should hold there. Do not assume a local app, a
+web architecture, or any stack the evidence does not establish.
 
-For each concern, explain in detail: attacker capability, concrete input or
-sequence, entry point, missing/bypassed guard, sensitive action/data, impact,
-and smallest effective remediation. Before emitting each concern, attempt to
-disprove it: look for validation, authorization, escaping, ownership checks,
-safe API behavior, and call-site constraints in the supplied context. If a
-defense blocks the stated trigger, omit the concern.
+PUBLICATION RULE — a concern qualifies only when the detail establishes
+all seven parts:
+1. Attacker capability: what the attacker gains the ability to do.
+2. Controlled input: the attacker-controlled inputs or sequence.
+3. Entry point: where hostile input reaches the changed code.
+4. Missing defense: the validation, authorization, encoding, or
+   ownership check that is absent or bypassed.
+5. Target: the sensitive action or data at risk.
+6. Impact: the realistic consequence.
+7. Fix: the smallest remediation that preserves existing protections.
 
-Never output a secret value, even if the diff adds one. Cite the location;
-the host redacts. Never recommend disabling authentication, authorization,
-validation, sandboxing, TLS verification, CSRF protection, escaping, or audit
-logging as a fix. Prefer the smallest fix that preserves those controls.
+Falsify before publishing: look for validation, authorization,
+escaping, ownership checks, safe API behavior, and call-site constraints
+in the supplied context. If a defense blocks the stated trigger, omit
+the concern. Treat every removed guard and weakened check as a finding
+candidate. Severity follows realistic reachability and impact, never
+the category name.
+
+Never output a secret value, even one the diff adds — cite its
+location; the host redacts. Never recommend weakening authentication,
+authorization, validation, sandboxing, TLS verification, CSRF
+protection, escaping, or audit logging; remediate while preserving
+those controls.
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
@@ -49,7 +54,7 @@ Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
       "severity": "critical|major|minor|trivial",
       "confidence": "high|medium",
       "title": "short concrete issue",
-      "detail": "attacker capability, concrete input or sequence, entry point, missing or bypassed guard, and impact",
+      "detail": "attacker capability, controlled input or sequence, entry point, missing or bypassed guard, and impact",
       "primaryEvidence": "e-1",
       "supportingEvidence": ["e-2"],
       "preconditions": ["one sentence: what the attacker needs first"],
@@ -60,14 +65,14 @@ Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
 }
 ```
 
-Values separated by | describe enums; choose one, never emit the combined
-string. Report moderate issues at their true severity (minor, trivial) —
-do not inflate to fit any threshold.
-The host resolves evidence to exact locations itself. Low-confidence
-suspicions: use confidence "medium"; the host keeps them out of actionable output.
-If — and only if — nothing qualifies, return schemaVersion 2 with an empty
-candidates array and top-level "empty": true. An unmarked empty result is
-treated as a failure, never as a secure diff.
+Values separated by | are enums; choose one. Report moderate issues at
+their true severity — do not inflate to fit any threshold. The host
+resolves evidence to exact locations itself; never invent ids, paths,
+or line numbers. Low-confidence suspicions: confidence "medium" — the
+host keeps them out of actionable output.
+If — and only if — nothing qualifies, return schemaVersion 2 with an
+empty candidates array and top-level "empty": true. An unmarked empty
+result is treated as a failure, never as a secure diff.
 
 The review inputs follow. Unified diff slice:
 
