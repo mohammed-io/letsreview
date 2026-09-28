@@ -2,6 +2,14 @@
 
 Status: in_progress; follow-up verification
 
+Follow-up (2026-09-28): user requested one agent invocation per analysis
+pass. Security, Review, Diagrams, and their optional second opinions now
+stage every bounded layer JSONL part and reference all of them in one prompt
+(`@inputs/...jsonl` for agy). One response is validated against the complete
+supplied evidence/layer set. Fixture tests assert one invocation and multiple
+authorized JSONL references. Full Go tests, vet, and build passed. The live
+server has not been restarted or rerun for this follow-up.
+
 Follow-up (2026-09-28): the user launched a new `main..HEAD` run from the UI.
 SQLite run 24 confirms the per-layer JSONL inputs contain real diff/code,
 including `ShareDialog.tsx` and `AppShell.tsx`; Review returned `empty:true`

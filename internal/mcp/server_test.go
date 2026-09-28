@@ -419,6 +419,27 @@ func TestMCPGetReviewResultNotSubmitted(t *testing.T) {
 	}
 }
 
+func TestMCPCancelReviewDeletesSession(t *testing.T) {
+	repo := makeMCPRepo(t)
+	srv := newTestMCPServer(t, "127.0.0.1:0")
+	sessionID, _ := startSession(t, srv, repo)
+
+	out, err := srv.doCancelReview(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("cancel review: %v", err)
+	}
+	m, ok := out.(map[string]string)
+	if !ok || m["status"] != "cancelled" {
+		t.Fatalf("expected cancelled status, got %#v", out)
+	}
+
+	// The cancel must have reached the server: the session is gone, so a
+	// second cancel resolves no owning project and fails cleanly.
+	if _, err := srv.doCancelReview(context.Background(), sessionID); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected clean not-found error after cancel, got %v", err)
+	}
+}
+
 func TestMCPResolveFeedbackUnknown(t *testing.T) {
 	srv := newTestMCPServer(t, "127.0.0.1:0")
 	if _, err := srv.doResolveFeedback(context.Background(), "nonexistent", "abc"); err == nil {

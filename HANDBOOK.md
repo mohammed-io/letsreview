@@ -286,15 +286,16 @@ Each JSONL line carries `layerId`, title, `fileId`, path, status, stable
 `content`, and exact unified `diff` text. Long hunks are split at line
 boundaries into numbered parts without dropping bytes; exceptional oversized
 lines carry a `lineContinuation` marker with their original diff prefix.
-Each model invocation sees one layer batch
-(up to 128 KiB); the host validates and merges the replies. An invalid
-batch fails its pass visibly while valid sibling results remain available.
+Each JSONL part is at most 128 KiB. The agy harness receives all of a
+pass's parts as `@inputs/...jsonl` references in one invocation and returns
+one response for the whole pass. The host validates cited evidence against
+the complete supplied input set. A failed invocation fails that pass;
+completed sibling passes remain available.
 The Layers artifact is published when Layers finishes and updated again as
 soon as Describe finishes, so hunk summaries appear while the parallel
 Security, Review, and Diagrams passes are still running.
 Each of those three passes also publishes its validated findings merge when
-it finishes, even if another pass is still running; completed batches remain
-visible when a later batch of that pass fails.
+it finishes, even if another pass is still running.
 Describe still uses the global bounded diff: files whose hunk sketches are
 elided cannot receive a model-written hunk summary in that run. Summary
 cards attach to a file by new-side line range and appear in its Summaries
@@ -348,14 +349,14 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   a private per-run staging directory
 - Describe uses a 512 KiB bounded diff with source/configuration priority,
   per-file caps, and explicit omission markers. Security, Review, and
-  Diagrams use the full snapshot through per-layer JSONL batches instead
-  of sharing that global content budget. Their coverage logs count files
-  whose batches completed; failures remain visible and retain successful
-  sibling findings/diagrams
+  Diagrams use the full snapshot through per-layer JSONL parts instead
+  of sharing that global content budget. Each pass invokes its agent once
+  with all parts. A failed pass remains visible and successful sibling
+  findings/diagrams remain available
 - every content-injecting pass reports its input coverage (QALAMIO-62):
   the pass logs `<pass> coverage: N files with content, M elided` —
-  Describe counts hunk sketches; Security/Review/Diagrams count files whose
-  JSONL batches completed, with failed batches in the unreviewed count. The line rides the progress log and the pass's
+  Describe counts hunk sketches; Security/Review/Diagrams count files in
+  the complete validated response, or zero when the invocation fails. The line rides the progress log and the pass's
   agent-output log; the UI repeats it in the zero-findings hint ("No
   findings were generated … Coverage: N files with content, M elided"),
   so an empty result against an elided diff can never read as a clean
@@ -556,7 +557,7 @@ the run snapshot; retries restore the original documents even if the
 working tree changes. Documentation cannot authorize commands or override
 the policy or output contract. Layers receives its file index; Describe receives its context;
 Diagrams, Security, Review, and second opinions receive their own
-per-layer JSONL inputs, one bounded batch per invocation. References inside untrusted inputs
+per-layer JSONL inputs, all referenced in one invocation per pass. References inside untrusted inputs
 never add permissions. Project documentation snapshots remain readable
 when a repository is supplied. The input inspector (QALAMIO-65) records
 what each harness actually received per mode: staged payload files for
@@ -1721,7 +1722,7 @@ Input:
 }
 ```
 
-Current behavior returns cancelled status. It does not remove server state.
+Deletes the session on the server (`DELETE /api/projects/{projectID}/sessions/{id}`): its events, explanation requests, and explanations are removed. Reviewer comment history survives — rows detach from the session (linkage NULLed) and stay visible in the UI. Returns `cancelled` status; unknown sessions return an error.
 
 ### `resolve_feedback`
 

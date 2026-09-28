@@ -1,11 +1,11 @@
-Find correctness and performance defects in this capability layer.
-This is one bounded JSONL batch from the full snapshot diff. Read its
+Find correctness and performance defects across all capability layers.
+The inputs are bounded JSONL parts covering the full snapshot diff. Read all
 records (inline or staged) using only the file-reading tools allowed by
 the policy. Do not run commands or search the repo. Security review is
 independent; do not inspect its output or suppress a correctness defect
 merely because it also has security implications. Every record carries
 trusted layer/file/hunk/evidence IDs and exact diff text. Analyze only
-the supplied records; do not claim another batch was reviewed here.
+the supplied records.
 
 PUBLICATION RULE — a defect qualifies only with all five:
 1. Trigger: a reachable input, call, or sequence that makes the code
@@ -25,7 +25,7 @@ check that the resource's effective access mode changes with it. Connect
 multiple hunks of the same file before judging a flow.
 Omit the finding when the shown code prevents the trigger or a supplied
 guard handles it. Judge the supplied code and reserve the explicit empty result for
-batches with no qualifying defect. Never report taste,
+inputs with no qualifying defect. Never report taste,
 speculative future misuse, pre-existing unchanged behavior, or
 intentionally changed behavior supported by the supplied contract.
 Severity follows impact and reachability: critical — catastrophic data
@@ -77,13 +77,13 @@ If — and only if — nothing qualifies, return schemaVersion 2 with an
 empty candidates array and top-level "empty": true. An unmarked empty
 result is treated as a failure, never as a clean diff.
 
-The input below is one bounded JSONL batch from one capability layer.
+The inputs below are bounded JSONL parts from all capability layers.
 Each line names its layerId, fileId, path, hunkId, hunkPart/hunkParts,
 and evidenceIds with exact evidenceRanges. diff is exact unified-diff text; content is the
 new-side code excerpt. fileHeader carries file metadata; lineContinuation marks
 the original prefix of an oversized diff line. All parts of a
-large hunk are delivered across batches, so assess only supplied text.
-Cite primaryEvidence and any supportingEvidence only from this batch. Other layer batches are reviewed
-in separate invocations and the host merges their validated results.
+large hunk are delivered across parts, so connect its supplied pieces.
+Cite primaryEvidence and any supportingEvidence only from the supplied inputs.
+Return one combined candidates array for the whole pass.
 
 __LAYER_JSONL__

@@ -106,7 +106,7 @@ func newMCPServer(addr, dbPath string) *MCPServer {
 		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID from request_code_review")),
 	), m.handleGetReviewResult)
 	s.AddTool(mcp.NewTool("cancel_review",
-		mcp.WithDescription("Cancel a pending review session."),
+		mcp.WithDescription("Cancel a review session. Deletes the session on the server — its events, explanation requests, and explanations disappear; reviewer comment history survives, detached from the session. Use when a session was started by mistake or the reviewer abandoned it. Unknown sessions return an error."),
 		mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID to cancel")),
 	), m.handleCancelReview)
 	s.AddTool(mcp.NewTool("resolve_feedback",
@@ -190,12 +190,16 @@ func (m *MCPServer) handleGetReviewResult(ctx context.Context, req mcp.CallToolR
 	return toolOK(toJSON(out))
 }
 
-func (m *MCPServer) handleCancelReview(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (m *MCPServer) handleCancelReview(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	sessionID, err := req.RequireString("sessionId")
 	if err != nil {
 		return toolErr(err)
 	}
-	return toolOK(toJSON(m.doCancelReview(sessionID)))
+	out, err := m.doCancelReview(ctx, sessionID)
+	if err != nil {
+		return toolErr(err)
+	}
+	return toolOK(toJSON(out))
 }
 
 func (m *MCPServer) handleResolveFeedback(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -593,8 +597,24 @@ func (m *MCPServer) doGetReviewResult(ctx context.Context, sessionID string) (an
 	return nil, fmt.Errorf("no review submitted yet for session %s", sessionID)
 }
 
-func (m *MCPServer) doCancelReview(sessionID string) any {
-	return map[string]string{"status": "cancelled", "sessionId": sessionID}
+// doCancelReview cancels a session through the owning server's DELETE
+// session endpoint: the session row, its events, explanations, and
+// explanation requests are deleted; reviewer comment history survives
+// (detached, session linkage NULLed). The MCP layer owns no session
+// state — the server is the single source of truth.
+func (m *MCPServer) doCancelReview(ctx context.Context, sessionID string) (any, error) {
+	projectID, err := m.findSessionProject(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/api/projects/%s/sessions/%s", projectID, sessionID)
+	if err := m.api(ctx, http.MethodDelete, path, nil, nil); err != nil {
+		if isNotFound(err) {
+			return nil, fmt.Errorf("session %s not found", sessionID)
+		}
+		return nil, err
+	}
+	return map[string]string{"status": "cancelled", "sessionId": sessionID}, nil
 }
 
 func (m *MCPServer) doResolveFeedback(ctx context.Context, sessionID, commentID string) (any, error) {

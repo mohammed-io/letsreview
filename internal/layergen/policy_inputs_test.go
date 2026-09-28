@@ -97,6 +97,21 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 			if len(r.prompts) == 0 {
 				t.Fatal("pass had no invocation")
 			}
+			if len(r.prompts) != 1 {
+				t.Fatalf("%s made %d invocations, want one", pass, len(r.prompts))
+			}
+			if pass == PassSecurity || pass == PassReview || pass == PassDiagrams || pass == PassSecuritySecond || pass == PassReviewSecond {
+				refs := policyReadPaths(t, r.prompts[0])
+				jsonl := 0
+				for _, path := range refs {
+					if strings.HasSuffix(path, ".jsonl") {
+						jsonl++
+					}
+				}
+				if jsonl < 2 {
+					t.Fatalf("%s single invocation listed %d JSONL files, want multiple", pass, jsonl)
+				}
+			}
 			for _, prompt := range r.prompts {
 				got := policyReadPaths(t, prompt)
 				for _, doc := range []string{"inputs/documents/AGENTS.md", "inputs/documents/docs/standards.md"} {

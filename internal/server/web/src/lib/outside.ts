@@ -1,6 +1,3 @@
-import { useSyncExternalStore } from "react";
-import { bus } from "./bus";
-
 /**
  * Outside-click detection without React effects.
  * A single document-level pointerdown listener is registered lazily the first
@@ -37,31 +34,3 @@ export function registerOutsideClick(el: HTMLElement | null, cb: () => void) {
   };
 }
 
-/** Escape-key subscription, effect-free. */
-const escCallbacks = new Set<() => void>();
-let escAttached = false;
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === "Escape") escCallbacks.forEach((cb) => cb());
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    bus.emit("open-search");
-  }
-}
-
-export function useEscape(cb: () => void) {
-  return useSyncExternalStore(
-    (notify) => {
-      if (!escAttached) {
-        document.addEventListener("keydown", onKey);
-        escAttached = true;
-      }
-      escCallbacks.add(cb);
-      // re-notify on keydown is handled by components via store; keep simple:
-      void notify;
-      return () => escCallbacks.delete(cb);
-    },
-    () => escCallbacks.size,
-    () => escCallbacks.size,
-  );
-}

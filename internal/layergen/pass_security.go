@@ -11,8 +11,8 @@ import (
 //go:embed prompts/security.txt
 var securityPrompt string
 
-// SecurityPass runs the diff security pass in one invocation over the
-// whole bounded diff: candidates are validated against the global
+// SecurityPass runs the diff security pass in one invocation over all
+// staged JSONL parts: candidates are validated against the global
 // evidence registry, then policy-filtered, optionally corroborated by a
 // second opinion, and mapped into the public concern shape by Go.
 type SecurityPass struct{}

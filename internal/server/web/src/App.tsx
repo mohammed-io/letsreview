@@ -24,6 +24,18 @@ export default function App() {
     () => bus.on("open-search", () => setUi({ searchOpen: true })),
     [],
   );
+  // Global ⌘K / Ctrl+K opens search from anywhere. SearchModal handles its
+  // own Escape close locally, so this listener only carries the shortcut.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        bus.emit("open-search");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   // There is no default project: a project-less route only makes sense in
   // static demo preview. With a server, every project-less URL lands on the

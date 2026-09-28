@@ -102,7 +102,7 @@ letsreview <repo>
 --version               print version, stamped commit and Go version, then exit
 ```
 
-`letsreview layers` runs five passes (lean layering, then summaries, diagrams, security, and strict review in parallel — all on agy/gemini by default), Security, Review, and Diagrams read bounded per-layer JSONL from the full diff, each with its own `--<pass>-bin` / `--<pass>-model` harness and model overrides plus `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they may read only designated staged inputs and project Markdown documentation (including `AGENTS.md` and standards), and never run commands, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
+`letsreview layers` runs five passes (lean layering, then summaries, diagrams, security, and strict review in parallel — all on agy/gemini by default). Security, Review, and Diagrams each read bounded per-layer JSONL files from the full diff in one agent invocation per pass, with their own `--<pass>-bin` / `--<pass>-model` overrides and `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they may read only designated staged inputs and project Markdown documentation (including `AGENTS.md` and standards), and never run commands, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
 
 Harness, model, server address, and second-opinion settings can also live in TOML config files (`~/.letsreview/config.toml`, `<repo>/.letsreview/config.toml`); explicit flags win over config, config wins over environment variables — the full key reference is in the [HANDBOOK](./HANDBOOK.md#configuration). `letsreview init` writes a starter config (`letsreview init -g` for the global one); an existing file is never overwritten without `--force`.
 
@@ -141,7 +141,7 @@ The MCP server talks to your review server over HTTP: if one already listens on 
 | `mark_feedback_applied` | Closes a sent comment after applying it: resolves it and records the agent's note for the reviewer |
 | `resolve_feedback` | Marks a comment as resolved after agent applies the change |
 | `submit_explanation` | Responds to an explanation request from the reviewer |
-| `cancel_review` | Cancels a review session |
+| `cancel_review` | Cancels a review session (deletes it server-side; comment history survives) |
 
 Events you can receive from `get_pending_events`:
 

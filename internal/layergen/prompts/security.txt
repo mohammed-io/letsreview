@@ -1,12 +1,11 @@
-Review this capability layer for security impact. This is one of the
-bounded JSONL batches that together cover the full snapshot diff,
+Review all capability layers for security impact. The supplied bounded
+JSONL parts together cover the full snapshot diff,
 including configuration, dependencies, generated files, and removed
 guards. Read the supplied JSONL (inline or staged) with the file-reading
 tools allowed by the policy. Do not run commands or search the repo.
 Security and code review are independent; do not inspect review output.
 Every JSONL record carries trusted layer/file/hunk/evidence IDs and the
-exact diff text for that hunk or part. Analyze only the supplied records;
-do not claim that another batch was reviewed in this invocation.
+exact diff text for that hunk or part. Analyze all supplied records.
 
 Reason from the changed trust boundary: wherever hostile input crosses
 from one side to another (caller to callee, user to server, process to
@@ -75,13 +74,13 @@ If — and only if — nothing qualifies, return schemaVersion 2 with an
 empty candidates array and top-level "empty": true. An unmarked empty
 result is treated as a failure, never as a secure diff.
 
-The input below is one bounded JSONL batch from one capability layer.
+The inputs below are bounded JSONL parts from all capability layers.
 Each line names its layerId, fileId, path, hunkId, hunkPart/hunkParts,
 and evidenceIds with exact evidenceRanges. diff is exact unified-diff text; content is the
 new-side code excerpt. fileHeader carries file metadata; lineContinuation marks
 the original prefix of an oversized diff line. All parts of a
-large hunk are delivered across batches, so assess only supplied text.
-Cite primaryEvidence and any supportingEvidence only from this batch. Other layer batches are reviewed
-in separate invocations and the host merges their validated results.
+large hunk are delivered across parts, so connect its supplied pieces.
+Cite primaryEvidence and any supportingEvidence only from the supplied inputs.
+Return one combined candidates array for the whole pass.
 
 __LAYER_JSONL__
