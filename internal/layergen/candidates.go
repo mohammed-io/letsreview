@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
@@ -134,11 +135,11 @@ func ValidateCandidatesForPass(pass string, cands []Candidate, reg *evidenceRegi
 		if err := checkText("remediation", c.Remediation, maxTextLen); err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
-		fp := fingerprint(c)
-		if seen[fp] {
+		id := identity(c)
+		if seen[id] {
 			return nil, fmt.Errorf("%s: duplicate candidate", label)
 		}
-		seen[fp] = true
+		seen[id] = true
 		kept = append(kept, c)
 	}
 	return kept, nil
@@ -173,8 +174,12 @@ func applyPolicyFilters(cands []Candidate, reg *evidenceRegistry, diag func(stri
 				continue
 			}
 		case "correctness", "performance":
-			if !strings.Contains(c.Detail, "e.g.") && !strings.Contains(c.Detail, "when ") {
-				drop("no concrete trigger in detail")
+			// QALAMIO-72: completeness is judged on structured fields, not
+			// phrasing. A defect claim must carry its confirmation path;
+			// the trigger/cause/impact judgment stays with the model and
+			// the human reviewer.
+			if strings.TrimSpace(c.Verification) == "" {
+				drop("defect claim without a verification step")
 				continue
 			}
 		case "simplification":
@@ -202,6 +207,12 @@ var protectedControl = regexp.MustCompile(`(?i)remove|delete|drop|skip|bypass`)
 // protectedControlRemoved rejects simplifications whose detail proposes
 // removing a validation, authorization, bounds, error, cancellation,
 // synchronization, audit, or redaction step.
+//
+// Kept as a wording scan by design (QALAMIO-72): whether a simplification
+// weakens a protective control is semantic, so the host cannot decide it
+// from structured fields — this is a deliberately conservative safety net.
+// A false positive only costs optional advice; a false negative would cost
+// a real control. It never touches defect or security candidates.
 func protectedControlRemoved(detail string) bool {
 	if !protectedControl.MatchString(detail) {
 		return false
@@ -261,34 +272,46 @@ func NeedsReviewSecondOpinion(rc *ReviewContext, cands []Candidate) bool {
 
 // ---------------------------------------------------------------------------
 // Reconciliation: corroborators never veto, inflate, or manufacture
-// consensus. Same kind + intersecting evidence + equivalent root-cause
-// fingerprint merge (marked corroborated, primary severity kept);
-// disagreements and unique findings from either side stay.
+// consensus. Same root cause (kind, file, and changed line) merges —
+// marked corroborated, primary severity kept; disagreements and unique
+// findings from either side stay.
 // ---------------------------------------------------------------------------
 
-var stopWords = map[string]bool{
-	"the": true, "a": true, "an": true, "of": true, "in": true, "on": true,
-	"to": true, "is": true, "are": true, "for": true, "and": true, "or": true,
-	"with": true, "when": true, "that": true, "this": true, "it": true, "not": true,
+// normalizedTitle collapses case and whitespace for exact-agreement
+// checks.
+func normalizedTitle(t string) string {
+	return strings.Join(strings.Fields(strings.ToLower(t)), " ")
 }
 
-// fingerprint is the normalized root-cause identity of a candidate: kind,
-// primary evidence, and the first significant title words.
-func fingerprint(c Candidate) string {
-	words := strings.FieldsFunc(strings.ToLower(c.Title), func(r rune) bool {
-		return !('a' <= r && r <= 'z' || '0' <= r && r <= '9')
-	})
-	sig := make([]string, 0, 5)
-	for _, w := range words {
-		if stopWords[w] {
-			continue
-		}
-		sig = append(sig, w)
-		if len(sig) == 5 {
-			break
-		}
+// identity is the within-output duplicate identity (QALAMIO-72):
+// line-carrying candidates dedupe on their verified anchor — the same
+// defect at the same changed line is one problem regardless of phrasing.
+// Candidates without a line (security, old-side) have no structured field
+// that distinguishes two real problems in one hunk, so they dedupe on
+// verbatim title agreement only.
+func identity(c Candidate) string {
+	if c.PrimaryLine != 0 {
+		return c.Kind + "|" + c.PrimaryEvidence + "|" + strconv.Itoa(c.PrimaryLine)
 	}
-	return c.Kind + "|" + c.PrimaryEvidence + "|" + strings.Join(sig, " ")
+	return c.Kind + "|" + c.PrimaryEvidence + "|" + normalizedTitle(c.Title)
+}
+
+// sameRootCause reports whether two candidates describe one problem: same
+// kind, in the same changed file, and — for line-carrying candidates — at
+// the same changed line. New-side lines are global new-file line numbers,
+// so the comparison spans evidence ranges. Candidates without a line
+// corroborate only on identical evidence and verbatim title agreement;
+// differently phrased findings stay distinct (QALAMIO-72).
+func sameRootCause(p, s Candidate, reg *evidenceRegistry) bool {
+	if p.Kind != s.Kind || !reg.sameFile(p.PrimaryEvidence, s.PrimaryEvidence) {
+		return false
+	}
+	if p.PrimaryLine != 0 && s.PrimaryLine != 0 {
+		return p.PrimaryLine == s.PrimaryLine
+	}
+	return p.PrimaryEvidence == s.PrimaryEvidence &&
+		p.PrimaryLine == s.PrimaryLine &&
+		normalizedTitle(p.Title) == normalizedTitle(s.Title)
 }
 
 // reconcile merges corroborated candidates and annotates provenance.
@@ -296,34 +319,24 @@ func fingerprint(c Candidate) string {
 // the Corroborated label. Distinct second-opinion candidates are appended
 // with their own identity.
 func reconcile(primary, second []Candidate, reg *evidenceRegistry, diag func(string)) []Candidate {
-	secondByFP := map[string][]Candidate{}
-	for _, c := range second {
-		secondByFP[fingerprint(c)] = append(secondByFP[fingerprint(c)], c)
-	}
-	used := map[string]bool{}
+	used := make([]bool, len(second))
 	out := make([]Candidate, 0, len(primary)+len(second))
 	for _, p := range primary {
-		fp := fingerprint(p)
-		matches := secondByFP[fp]
 		corroborated := false
-		for _, s := range matches {
-			if used[fingerprint(s)+s.Title] {
+		for i, s := range second {
+			if used[i] || !sameRootCause(p, s, reg) {
 				continue
 			}
-			if reg.sameFile(p.PrimaryEvidence, s.PrimaryEvidence) {
-				used[fingerprint(s)+s.Title] = true
-				corroborated = true
-			} else {
-				diag(fmt.Sprintf("second-opinion candidate %q agrees on wording but not evidence; kept distinct", s.Title))
-			}
+			used[i] = true
+			corroborated = true
 		}
 		if corroborated {
 			p.Verification = strings.TrimSpace(p.Verification + " Corroborated by an independent second-opinion model.")
 		}
 		out = append(out, p)
 	}
-	for _, s := range second {
-		if !used[fingerprint(s)+s.Title] {
+	for i, s := range second {
+		if !used[i] {
 			out = append(out, s)
 			diag(fmt.Sprintf("second-opinion-only candidate kept: %q", s.Title))
 		}

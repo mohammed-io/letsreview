@@ -155,12 +155,22 @@ func TestApplyPolicyFilters(t *testing.T) {
 		t.Fatalf("security candidate without precondition/remediation must drop: %v", drops)
 	}
 
-	// Correctness without a concrete trigger is dropped.
-	noTrigger := revCandidate()
-	noTrigger.Detail = "something is probably wrong here"
-	kept = applyPolicyFilters([]Candidate{noTrigger}, reg, diag)
-	if len(kept) != 0 {
-		t.Fatal("correctness candidate without a trigger must drop")
+	// A defect claim without a verification step is dropped (QALAMIO-72:
+	// completeness on structured fields, never phrasing).
+	noVerif := revCandidate()
+	noVerif.Verification = ""
+	kept = applyPolicyFilters([]Candidate{noVerif}, reg, diag)
+	if len(kept) != 0 || !strings.Contains(drops[len(drops)-1], "verification") {
+		t.Fatalf("defect without verification must drop: %v", drops)
+	}
+
+	// Concise writing survives: no formulaic trigger phrase is required.
+	terse := revCandidate()
+	terse.Title = "Dropped first error"
+	terse.Detail = "run() drops the first error when it fails twice in a row; append under the lock instead."
+	kept = applyPolicyFilters([]Candidate{terse}, reg, diag)
+	if len(kept) != 1 {
+		t.Fatalf("concise defect with verification must survive: %v", drops)
 	}
 
 	// A simplification that would remove a protected control is dropped.
@@ -294,6 +304,34 @@ func TestReconcile(t *testing.T) {
 	merged = reconcile(primary, []Candidate{other}, reg, diag)
 	if len(merged) != 2 {
 		t.Fatalf("different-evidence agreement must stay distinct: %d", len(merged))
+	}
+
+	// Line-carrying candidates merge across evidence spans at the same
+	// changed line: primaryLine values are global new-file line numbers.
+	anchored := revCandidate() // e-1, line 6
+	corro := revCandidate()
+	corro.PrimaryEvidence = "e-2" // same file, different evidence range
+	corro.Title = "Update lost on double failure"
+	merged = reconcile([]Candidate{anchored}, []Candidate{corro}, reg, diag)
+	if len(merged) != 1 || !strings.Contains(merged[0].Verification, "Corroborated") {
+		t.Fatalf("same-line candidates must merge across evidence spans: %+v", merged)
+	}
+
+	// Different changed lines in one file stay distinct problems.
+	elsewhere := revCandidate()
+	elsewhere.PrimaryLine = 3
+	merged = reconcile([]Candidate{anchored}, []Candidate{elsewhere}, reg, diag)
+	if len(merged) != 2 {
+		t.Fatalf("different lines must stay distinct: %d", len(merged))
+	}
+
+	// Line-less candidates corroborate on exact title agreement after
+	// case/whitespace normalization — not a word-prefix heuristic.
+	shouty := secCandidate("e-1")
+	shouty.Title = "  CROSS-PROJECT   review READ "
+	merged = reconcile(primary, []Candidate{shouty}, reg, diag)
+	if len(merged) != 1 {
+		t.Fatalf("normalized verbatim title agreement must corroborate: %d", len(merged))
 	}
 }
 
