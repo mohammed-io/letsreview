@@ -425,7 +425,12 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   artifact; the grouping must cover the whole index — files the model
   omits are swept into the "Additional changes" layer, and unknown or
   duplicated IDs are dropped with a logged warning instead of failing the
-  pass.
+  pass. The host owns the "Additional changes" section (QALAMIO-74): stack
+  assembly normalizes whatever layering data arrives to exactly one
+  host-titled catch-all — model catch-all variants merged in with
+  uncovered files, deduplicated by path — placed dead last below the
+  git-ignored alert, and only when it holds files; a fully categorized
+  diff shows no hollow bucket.
 - describe runs in the parallel tier and writes all prose into the run's
   persisted content (served from SQLite after a restart): per-hunk
   change digests with

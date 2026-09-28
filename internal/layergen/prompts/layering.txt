@@ -17,14 +17,13 @@ ignorable). Keep tests beside the behavior they verify — infer it from
 path and name affinity (same directory, same feature words); never emit a
 layer whose files are all or nearly all tests. Keep distinct capabilities
 distinct without imposing a layer quota. Order foundations before
-dependent capabilities. Emit an Additional changes layer only for
-housekeeping files that fit no capability. If you are unsure where a file
-belongs, still list it — a
-wrong-but-listed placement is cheap to fix, while anything you leave out
-is swept into the host's "Additional changes" layer and loses its
-capability context. The host tolerates mistakes: unknown or duplicated
-ids are ignored with a warning, and omitted files land in Additional
-changes — but aim for complete, correct coverage on the first try.
+dependent capabilities. Route housekeeping files that fit no capability
+into the Additional changes layer — the host owns that section and
+sweeps anything you leave out into it, but files you place keep their
+capability context, so a wrong-but-listed placement is cheap to fix.
+The host tolerates mistakes: unknown or duplicated ids are ignored with
+a warning, and omitted files land in Additional changes — but aim for
+complete, correct coverage on the first try.
 
 Use short concrete titles in domain language. Accurate technical words are
 allowed when the product is a developer tool. Describe observed changes, not

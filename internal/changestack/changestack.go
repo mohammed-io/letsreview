@@ -897,19 +897,43 @@ func extractGitIgnoredLayer(layers []Layer, ignored map[string]bool, ai map[stri
 	return append(out, alert)
 }
 
-// sinkCatchAllLayers orders layers for display: capability layers first
-// (model order kept), then the "Should be git ignored" alert, then the
-// "Additional changes" catch-all dead last. The model places its own
-// catch-all wherever it wants, so without this the junk buckets shuffle
-// through the real layers run to run.
-func sinkCatchAllLayers(layers []Layer) []Layer {
-	var main, ignored, extra []Layer
+// normalizeAdditionalLayers owns the "Additional changes" section
+// (QALAMIO-74): whatever the layering data contains, the assembled stack
+// carries at most one catch-all, host-titled, holding every file the model
+// routed to a catch-all variant plus everything uncovered, deduplicated by
+// path. It sits dead last, directly below the "Should be git ignored"
+// alert, and disappears entirely when it holds no files — a fully
+// categorized diff shows no hollow bucket. The layering prompt keeps
+// routing housekeeping files there; the section's existence and contents
+// no longer depend on model compliance.
+func normalizeAdditionalLayers(layers []Layer) []Layer {
+	var main, ignored []Layer
+	var extra *Layer
 	for _, l := range layers {
 		switch strings.ToLower(strings.TrimSpace(l.Title)) {
 		case "should be git ignored":
 			ignored = append(ignored, l)
 		case "additional changes":
-			extra = append(extra, l)
+			if extra == nil {
+				l.Title = "Additional changes"
+				l.ShortTitle = "Additional changes"
+				if strings.TrimSpace(l.Description) == "" {
+					l.Description = "Changed files not covered by the capability layers."
+				}
+				hosted := l
+				extra = &hosted
+				continue
+			}
+			seen := make(map[string]bool, len(extra.Files))
+			for _, f := range extra.Files {
+				seen[f.Path] = true
+			}
+			for _, f := range l.Files {
+				if !seen[f.Path] {
+					extra.Files = append(extra.Files, f)
+					seen[f.Path] = true
+				}
+			}
 		default:
 			main = append(main, l)
 		}
@@ -917,7 +941,9 @@ func sinkCatchAllLayers(layers []Layer) []Layer {
 	out := make([]Layer, 0, len(layers))
 	out = append(out, main...)
 	out = append(out, ignored...)
-	out = append(out, extra...)
+	if extra != nil && len(extra.Files) > 0 {
+		out = append(out, *extra)
+	}
 	return out
 }
 
@@ -1233,7 +1259,7 @@ func Build(raw string, layers *LayersJSON, findings *FindingsJSON, meta RepoMeta
 		}
 	}
 	stack.Layers = extractGitIgnoredLayer(stack.Layers, meta.Ignored, aiIgnored)
-	stack.Layers = sinkCatchAllLayers(stack.Layers)
+	stack.Layers = normalizeAdditionalLayers(stack.Layers)
 	if len(stack.Layers) == 0 {
 		// No layers JSON and an empty diff: one empty placeholder layer keeps
 		// the UI shape stable.

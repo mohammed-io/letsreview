@@ -1,8 +1,10 @@
 package changestack
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -684,37 +686,109 @@ func TestBuildAiFlaggedGitIgnored(t *testing.T) {
 	}
 }
 
-func TestSinkCatchAllLayers(t *testing.T) {
-	mk := func(title string) Layer { return Layer{ID: 1, Title: title, Files: []File{{Path: "x"}}} }
-	tests := []struct {
-		name string
-		in   []string
-		want []string
-	}{
-		{"catch-all first sinks last", []string{"Additional changes", "Real work"}, []string{"Real work", "Additional changes"}},
-		{"gitignored above additional", []string{"Additional changes", "Should be git ignored", "Real work"}, []string{"Real work", "Should be git ignored", "Additional changes"}},
-		{"case and space tolerant", []string{"  additional CHANGES ", "Real work"}, []string{"Real work", "  additional CHANGES "}},
-		{"no catch-alls keeps order", []string{"B work", "A work"}, []string{"B work", "A work"}},
-		{"all changes single layer stays", []string{"All changes"}, []string{"All changes"}},
-		{"empty stays empty", nil, nil},
+// QALAMIO-74: the host owns the "Additional changes" section. Whatever the
+// layering data contains — a catch-all, none, several case/space variants,
+// empty or populated — Build assembles at most one host-titled catch-all,
+// dead last below the git-ignored alert, holding every catch-all file plus
+// everything uncovered (deduplicated by path), and drops the section when
+// it holds no files.
+func TestBuildNormalizesAdditionalChanges(t *testing.T) {
+	yFile := "diff --git a/y.ts b/y.ts\nnew file mode 100644\n--- /dev/null\n+++ b/y.ts\n@@ -0,0 +1,1 @@\n+const y = 1\n"
+	extraFile := "diff --git a/extra.ts b/extra.ts\nnew file mode 100644\n--- /dev/null\n+++ b/extra.ts\n@@ -0,0 +1,1 @@\n+export const x = 1\n"
+
+	layersJSONWith := func(t *testing.T, catchAlls ...string) *LayersJSON {
+		t.Helper()
+		layers := `{"id": 1, "title": "Real feature", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]}`
+		for i, ca := range catchAlls {
+			files := `[{"path": "x.ts", "status": "added", "added": 1, "deleted": 0, "summary": "s"}]`
+			if i == 1 {
+				files = `[{"path": "x.ts", "status": "added", "added": 1, "deleted": 0, "summary": "s"},{"path": "y.ts", "status": "added", "added": 1, "deleted": 0, "summary": "s"}]`
+			}
+			layers += fmt.Sprintf(`,{"id": %d, "title": %q, "description": "Catch-all.", "files": %s}`, i+2, ca, files)
+		}
+		return testLayersJSON(t, fmt.Sprintf(`{"layers": [%s], "overview": {"totals": {"files": 1, "added": 4, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}}`, layers))
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var in []Layer
-			for _, title := range tt.in {
-				in = append(in, mk(title))
-			}
-			got := sinkCatchAllLayers(in)
-			if len(got) != len(tt.want) {
-				t.Fatalf("got %d layers, want %d", len(got), len(tt.want))
-			}
-			for i, want := range tt.want {
-				if got[i].Title != want {
-					t.Fatalf("position %d: got %q, want %q", i, got[i].Title, want)
-				}
-			}
-		})
-	}
+
+	xDiff := "diff --git a/x.ts b/x.ts\nnew file mode 100644\n--- /dev/null\n+++ b/x.ts\n@@ -0,0 +1,1 @@\n+const x = 1\n"
+
+	t.Run("variant catch-all plus uncovered merges into one host layer, last", func(t *testing.T) {
+		raw := twoHunkDiff + xDiff + extraFile
+		stack := Build(raw, layersJSONWith(t, "  additional CHANGES "), nil, RepoMeta{Repo: "demo"})
+		if len(stack.Layers) != 2 {
+			t.Fatalf("expected 2 layers, got %d (%v)", len(stack.Layers), stack.Layers)
+		}
+		last := stack.Layers[1]
+		if last.Title != "Additional changes" || last.ShortTitle != "Additional changes" {
+			t.Fatalf("catch-all must be host-titled: %+v", last)
+		}
+		var paths []string
+		for _, f := range last.Files {
+			paths = append(paths, f.Path)
+		}
+		want := []string{"x.ts", "extra.ts"} // model-routed file, then uncovered sweep
+		if !slices.Equal(paths, want) {
+			t.Fatalf("merged catch-all files = %v, want %v", paths, want)
+		}
+	})
+
+	t.Run("missing catch-all is created from uncovered files", func(t *testing.T) {
+		raw := twoHunkDiff + extraFile
+		stack := Build(raw, layersJSONWith(t), nil, RepoMeta{Repo: "demo"})
+		if len(stack.Layers) != 2 || stack.Layers[1].Title != "Additional changes" {
+			t.Fatalf("uncovered file must surface in a host-created catch-all: %+v", stack.Layers)
+		}
+		if len(stack.Layers[1].Files) != 1 || stack.Layers[1].Files[0].Path != "extra.ts" {
+			t.Fatalf("created catch-all must hold the uncovered file: %+v", stack.Layers[1].Files)
+		}
+	})
+
+	t.Run("empty catch-all shows no section", func(t *testing.T) {
+		stack := Build(twoHunkDiff, layersJSONWith(t, "Additional changes"), nil, RepoMeta{Repo: "demo"})
+		if len(stack.Layers) != 1 || stack.Layers[0].Title != "Real feature" {
+			t.Fatalf("fully categorized diff must show no hollow bucket: %+v", stack.Layers)
+		}
+	})
+
+	t.Run("multiple variants merge deduplicated", func(t *testing.T) {
+		raw := twoHunkDiff + xDiff + yFile
+		stack := Build(raw, layersJSONWith(t, "Additional changes", "  additional CHANGES "), nil, RepoMeta{Repo: "demo"})
+		if len(stack.Layers) != 2 {
+			t.Fatalf("variants must collapse into one layer, got %d (%v)", len(stack.Layers), stack.Layers)
+		}
+		last := stack.Layers[1]
+		if last.Title != "Additional changes" {
+			t.Fatalf("merged layer must carry the host title: %+v", last)
+		}
+		var paths []string
+		for _, f := range last.Files {
+			paths = append(paths, f.Path)
+		}
+		want := []string{"x.ts", "y.ts"}
+		if !slices.Equal(paths, want) {
+			t.Fatalf("merged files = %v, want %v (deduplicated)", paths, want)
+		}
+	})
+
+	t.Run("git-ignored alert stays above the catch-all", func(t *testing.T) {
+		raw := twoHunkDiff + xDiff +
+			"diff --git a/debug.log b/debug.log\nnew file mode 100644\n--- /dev/null\n+++ b/debug.log\n@@ -0,0 +1,1 @@\n+noise\n"
+		layersJSON := testLayersJSON(t, `{
+			"layers": [
+				{"id": 1, "title": "Real feature", "description": "d", "files": [{"path": "src/a.ts", "status": "modified", "added": 4, "deleted": 2, "summary": "s"}]},
+				{"id": 2, "title": "additional changes", "description": "Catch-all.", "files": [{"path": "x.ts", "status": "added", "added": 1, "deleted": 0, "summary": "s"}]}
+			],
+			"overview": {"totals": {"files": 2, "added": 5, "removed": 2}, "summary": {"whatChanged": "w", "whyItMatters": "m", "risk": "Low risk"}}
+		}`)
+		stack := Build(raw, layersJSON, nil, RepoMeta{Repo: "demo", Ignored: map[string]bool{"debug.log": true}})
+		var titles []string
+		for _, l := range stack.Layers {
+			titles = append(titles, l.Title)
+		}
+		want := []string{"Real feature", "Should be git ignored", "Additional changes"}
+		if !slices.Equal(titles, want) {
+			t.Fatalf("layer order = %v, want %v", titles, want)
+		}
+	})
 }
 
 func TestBuildOrdersCatchAllLayersLast(t *testing.T) {
