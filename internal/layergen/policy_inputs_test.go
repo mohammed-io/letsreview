@@ -133,6 +133,64 @@ func TestInlinePromptGrantsNoFileReadsFromUntrustedReferences(t *testing.T) {
 	}
 }
 
+// The shared policy is the single authority on reads, trust, evidence,
+// and output discipline (QALAMIO-69): every rendered invocation carries
+// it exactly once, in both delivery modes, and no pass template repeats
+// its rules. Pass templates keep only their decision rubric and schema
+// contract.
+func TestSharedPolicyIsSingleSource(t *testing.T) {
+	templates := map[string]string{
+		"layering": layeringPrompt, "describe": describePrompt, "diagrams": diagramsPrompt,
+		"review": reviewPrompt, "security": securityPrompt,
+	}
+	for name, tmpl := range templates {
+		for _, mode := range []struct {
+			label string
+			reads []string
+		}{
+			{"inline", nil},
+			{"staged", []string{"inputs/security.diff", "inputs/documents/AGENTS.md"}},
+		} {
+			prompt := renderPrompt(tmpl, nil, mode.reads...)
+			for _, marker := range []string{
+				"REVIEW SECURITY POLICY — applies to every pass",
+				"Allowed file-read exceptions for this invocation:",
+				"Cite only supplied evidence IDs, paths, and verified anchors",
+				"Redact secret values",
+			} {
+				if n := strings.Count(prompt, marker); n != 1 {
+					t.Fatalf("%s/%s: shared-policy marker %q appears %d times, want exactly 1", name, mode.label, marker, n)
+				}
+			}
+			// Duplicated read/trust instructions must live only in the
+			// policy: a pass template repeating them would drift.
+			for _, dup := range []string{
+				"permitted by the shared policy",
+				"embedded source",
+				"Use only evidence ids from the manifest",
+			} {
+				if strings.Contains(prompt, dup) {
+					t.Fatalf("%s/%s: template repeats policy rule %q", name, mode.label, dup)
+				}
+			}
+			if mode.label == "staged" {
+				for _, read := range mode.reads {
+					if !strings.Contains(prompt, read) {
+						t.Fatalf("%s: staged mode must grant %q", name, read)
+					}
+				}
+			}
+		}
+	}
+	// Each analysis pass keeps its mandatory empty-result contract in the
+	// template; the shared policy cannot state schema mechanics.
+	for _, tmpl := range []string{reviewPrompt, securityPrompt} {
+		if !strings.Contains(tmpl, `"empty": true`) {
+			t.Fatal("analysis pass template lost the explicit empty-result contract")
+		}
+	}
+}
+
 func TestDocumentationSnapshotExcludesNonMarkdownAndSymlinks(t *testing.T) {
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {

@@ -1,9 +1,7 @@
 Group these changed files into coherent product capabilities. This pass
 organizes the review; it does not establish that the code is correct or
 secure, and it writes no prose beyond titles and descriptions. Everything
-you need is supplied below, inline or in the staged files permitted by
-the shared policy. Read only those files; do not run commands or search
-the repository.
+you need is supplied below.
 
 The file index is authoritative and complete: every changed file with its
 Go-assigned id (file-1, file-2, ...), exact path, status, and added/deleted

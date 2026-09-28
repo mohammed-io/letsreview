@@ -1,8 +1,6 @@
 Draw sequence diagrams for the capability layers below. This pass maps
 flows between components; it does not establish that the code is correct
-or secure. Everything you need is supplied inline or in the staged files
-permitted by the shared policy. Read only those files; do not run commands
-or search the repository.
+or secure. Everything you need is supplied below.
 
 The input is JSON: an array of capability layers, each with its id,
 title, description, and member files. Every file carries its manifest id,
