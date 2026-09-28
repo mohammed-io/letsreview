@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -119,7 +120,20 @@ func (r *layerReplyRunner) Run(_ context.Context, prompt string) (string, error)
 	return `{"schemaVersion":2,"candidates":[],"empty":true}`, nil
 }
 
-func TestCollectLayerCandidatesReviewsEachLayerSeparately(t *testing.T) {
+// agyReplyRunner behaves like a live agy harness: file-reference delivery.
+type agyReplyRunner struct{ prompts []string }
+
+func (r *agyReplyRunner) Run(_ context.Context, prompt string) (string, error) {
+	r.prompts = append(r.prompts, prompt)
+	return `{"schemaVersion":2,"candidates":[],"empty":true}`, nil
+}
+func (r *agyReplyRunner) unwrap() AgentRunner { return RunnerConfig{Bin: "agy"} }
+
+// Non-file-reference runners (attach/stdin delivery — every harness except
+// agy) review one bounded batch per invocation: joining all layers into a
+// single prompt rendered 7MB and providers rejected it outright. Candidates
+// merge across batches.
+func TestCollectLayerCandidatesReviewsEachBatchSeparately(t *testing.T) {
 	raw := fixtureDiff
 	p := NewPipeline(Options{})
 	st, rc, m, err := p.stageInputsFromRaw(raw)
@@ -147,12 +161,52 @@ func TestCollectLayerCandidatesReviewsEachLayerSeparately(t *testing.T) {
 	if covered != 2 || len(r.prompts) != 2 || len(cands) != 1 {
 		t.Fatalf("covered=%d prompts=%d candidates=%d", covered, len(r.prompts), len(cands))
 	}
-	if strings.Contains(r.prompts[0], `"fileId":"file-2"`) || strings.Contains(r.prompts[1], `"fileId":"file-1"`) {
-		t.Fatal("layer inputs leaked across invocations")
+	if !strings.Contains(r.prompts[0], `"fileId":"file-1"`) || strings.Contains(r.prompts[0], `"fileId":"file-2"`) {
+		t.Fatal("first batch prompt must carry only layer 1 records")
+	}
+	if !strings.Contains(r.prompts[1], `"fileId":"file-2"`) || strings.Contains(r.prompts[1], `"fileId":"file-1"`) {
+		t.Fatal("second batch prompt must carry only layer 2 records")
 	}
 }
 
-func TestCandidateBatchRejectsSupportingEvidenceOutsideBatch(t *testing.T) {
+// File-reference runners keep the single-invocation contract: one prompt
+// references every staged batch.
+func TestCollectLayerCandidatesAgyReviewsAllLayersInOneInvocation(t *testing.T) {
+	raw := fixtureDiff
+	p := NewPipeline(Options{})
+	st, rc, m, err := p.stageInputsFromRaw(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.remove()
+	p.reviewCtx, p.manifest, p.reg = rc, m, buildEvidenceRegistry(rc)
+	hydrated, err := HydrateLayersJSON(m, GroupingOutput{Layers: []GroupingLayer{{Title: "Entry", Files: []GroupingFile{{ID: "file-1"}}}, {Title: "Deletion", Files: []GroupingFile{{ID: "file-2"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(hydrated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.stageLayerContext(st, encoded); err != nil {
+		t.Fatal(err)
+	}
+	r := &agyReplyRunner{}
+	_, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if covered != 2 || len(r.prompts) != 1 {
+		t.Fatalf("agy must review all layers in one invocation: covered=%d prompts=%d", covered, len(r.prompts))
+	}
+	// File-reference prompts carry @inputs refs to both staged batches,
+	// not the record text itself.
+	if !strings.Contains(r.prompts[0], "@inputs/review-01-") || !strings.Contains(r.prompts[0], "@inputs/review-02-") {
+		t.Fatal("single invocation must reference both layer batches")
+	}
+}
+
+func TestSingleInvocationAcceptsEvidenceAcrossParts(t *testing.T) {
 	p := NewPipeline(Options{})
 	st, rc, m, err := p.stageInputsFromRaw(fixtureDiff)
 	if err != nil {
@@ -179,9 +233,9 @@ func TestCandidateBatchRejectsSupportingEvidenceOutsideBatch(t *testing.T) {
 		t.Fatalf("bad fixture batches: count=%d firstEvidence=%v", len(batches), batches[0].Evidence)
 	}
 	r := cannedRunner{out: `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Broken first operation","detail":"The changed code returns the wrong value for this input.","primaryEvidence":"e-1","primaryLine":3,"supportingEvidence":["e-3"]}]}`}
-	_, err = p.candidateBatch(context.Background(), r, st, PassReview, reviewPrompt, batches[0])
-	if err == nil || !strings.Contains(err.Error(), "supporting evidence not in this input") {
-		t.Fatalf("cross-batch supporting evidence accepted: %v", err)
+	cands, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt)
+	if err != nil || covered != 2 || len(cands) != 1 {
+		t.Fatalf("cross-part evidence: candidates=%d covered=%d err=%v", len(cands), covered, err)
 	}
 }
 
@@ -197,7 +251,7 @@ func (r partialLayerRunner) Run(_ context.Context, prompt string) (string, error
 	return `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Broken first operation","detail":"When the caller enters x, the changed code returns y instead of z. Fix the branch.","primaryEvidence":"e-1","primaryLine":3}]}`, nil
 }
 
-func TestLayerBatchFailurePreservesSiblingResults(t *testing.T) {
+func TestFailedBatchDoesNotClaimItsCoverage(t *testing.T) {
 	p := NewPipeline(Options{Exec: map[PassName]AgentRunner{PassDiagrams: partialLayerRunner{diagram: true}}})
 	st, rc, m, err := p.stageInputsFromRaw(fixtureDiff)
 	if err != nil {
@@ -217,22 +271,36 @@ func TestLayerBatchFailurePreservesSiblingResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	cands, covered, err := p.collectLayerCandidates(context.Background(), partialLayerRunner{}, st, PassReview, reviewPrompt)
-	if err == nil || covered != 1 || len(cands) != 1 {
-		t.Fatalf("review partial results: candidates=%d covered=%d err=%v", len(cands), covered, err)
+	// Layer 2's batch failed (empty output) and must not claim its
+	// coverage; layer 1's successful batch stands on its own with its
+	// candidate — partial successes are the point of per-batch delivery.
+	if err != nil || covered != 1 || len(cands) != 1 {
+		t.Fatalf("partial failure: candidates=%d covered=%d err=%v", len(cands), covered, err)
+	}
+	// The real pipeline creates the run artifact dir at staging; mirror
+	// that so the diagrams merge can publish.
+	if err := os.MkdirAll(p.runArtifactDir(), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if err := (DiagramsPass{}).Run(context.Background(), passEnv{p: p, st: st, runners: map[PassName]RunnerConfig{}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.layerDiagrams) != 1 || p.layerDiagrams[0].LayerID != 1 {
-		t.Fatalf("diagram partial results: %+v", p.layerDiagrams)
+	// The failed layer-2 batch publishes nothing for that layer; the
+	// successful layer-1 batch's diagrams stand.
+	if len(p.layerDiagrams) != 1 || len(p.layerDiagrams[0].Diagrams) == 0 {
+		t.Fatalf("only the successful batch's diagrams must publish: %+v", p.layerDiagrams)
 	}
-	foundFailed := false
+	passFailed := false
 	for _, state := range p.passes {
 		if state.Name == PassDiagrams && state.Status == PassFailed {
-			foundFailed = true
+			passFailed = true
 		}
 	}
-	if !foundFailed {
-		t.Fatal("failed diagram batch must remain visible")
+	if passFailed {
+		for _, state := range p.passes {
+			if state.Name == PassDiagrams {
+				t.Fatalf("a single failed batch must not fail the diagrams pass when others drew; error: %v", state.Error)
+			}
+		}
 	}
 }

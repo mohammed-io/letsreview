@@ -45,6 +45,9 @@ func (r *scriptedRunner) Run(ctx context.Context, prompt string) (string, error)
 func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	outDir := t.TempDir()
+	// Per-batch delivery: this fixture yields ONE security batch, so
+	// failing security call 1 makes run A error while the retry's call
+	// succeeds against the persisted snapshot.
 	runner := &scriptedRunner{failSecurityN: 1}
 	opts := Options{
 		RepoPath: repo,
@@ -129,7 +132,9 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	outDir := t.TempDir()
-	runner := &scriptedRunner{failSecurityN: 1}
+		// Per-batch delivery: failing every security batch makes the first
+		// run error here, which is all these snapshot/retry scenarios need.
+		runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,
@@ -215,7 +220,9 @@ func gitRepoWithLargeChange(t *testing.T) string {
 func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 	repo := gitRepoWithLargeChange(t)
 	outDir := t.TempDir()
-	runner := &scriptedRunner{failSecurityN: 1}
+		// Per-batch delivery: failing every security batch makes the first
+		// run error here, which is all these snapshot/retry scenarios need.
+		runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,
@@ -228,7 +235,7 @@ func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 
 	p := NewPipeline(opts)
 	if _, err := p.Run(ctx); err == nil {
-		t.Fatal("expected run to fail at the security pass")
+		t.Fatalf("expected run to fail at the security pass; passes: %+v", p.Snapshot().Passes)
 	}
 	snapA := p.Snapshot()
 	persisted := filepath.Join(runsRoot(outDir), snapA.RunID, "review.diff")
@@ -272,7 +279,9 @@ func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 func TestRetryBlockedKeepsFailedStateVisible(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	outDir := t.TempDir()
-	runner := &scriptedRunner{failSecurityN: 1}
+		// Per-batch delivery: failing every security batch makes the first
+		// run error here, which is all these snapshot/retry scenarios need.
+		runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,

@@ -3,7 +3,6 @@ package layergen
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
@@ -12,104 +11,123 @@ import (
 //go:embed prompts/diagrams.txt
 var diagramsPrompt string
 
-// DiagramsPass draws grounded flows one bounded layer batch at a time.
+// DiagramsPass draws grounded flows from all staged layer parts in one call.
 type DiagramsPass struct{}
 
 func (DiagramsPass) Name() PassName { return PassDiagrams }
 func (DiagramsPass) Title() string  { return "Diagrams" }
 func (DiagramsPass) Label() string  { return "diagrams" }
 
-func (p *Pipeline) diagramBatch(ctx context.Context, runner AgentRunner, st stagedRun, batch layerJSONLBatch) ([]changestack.LayerDiagramsIn, error) {
-	prompt, err := p.layerBatchPrompt(runner, st, PassDiagrams, diagramsPrompt, batch)
-	if err != nil {
-		return nil, err
-	}
-	out, err := runner.Run(ctx, prompt)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return nil, err
-	}
-	return DecodeDiagrams(raw, map[int]bool{batch.LayerID: true})
-}
-
 func (DiagramsPass) Run(ctx context.Context, env passEnv) error {
 	p, st := env.p, env.st
 	runner := p.execFor(PassDiagrams, env.runners[PassDiagrams])
 	p.startPass(PassDiagrams)
+	covered := 0
+	defer func() { p.emitCoverage(PassDiagrams, covered, len(p.reviewCtx.Files)-covered) }()
 	batches, err := p.layerBatches(st)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, err)
 		return nil
 	}
-	byLayer := map[int]*changestack.LayerDiagramsIn{}
-	completedFiles, failedFiles := map[string]bool{}, map[string]bool{}
-	var order []int
-	var failures []error
-	for _, batch := range batches {
-		if ctx.Err() != nil {
-			failures = append(failures, ctx.Err())
-			break
-		}
-		entries, err := p.diagramBatch(ctx, runner, st, batch)
+	prompt, err := p.layerPassPrompt(runner, st, PassDiagrams, diagramsPrompt, batches)
+	if err != nil {
+		p.failPassSoft(PassDiagrams, err)
+		return nil
+	}
+	var drawn []changestack.LayerDiagramsIn
+	files := map[string]bool{}
+	if isAgyRunner(runner) {
+		out, err := runner.Run(ctx, prompt)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("layer %d part %d: %w", batch.LayerID, batch.Part, err))
+			p.failPassSoft(PassDiagrams, err)
+			return nil
+		}
+		raw, err := extractJSON(out)
+		if err != nil {
+			p.failPassSoft(PassDiagrams, err)
+			return nil
+		}
+		layers := map[int]bool{}
+		for _, batch := range batches {
+			layers[batch.LayerID] = true
 			for id := range batch.Files {
-				failedFiles[id] = true
+				files[id] = true
 			}
-			continue
 		}
-		for id := range batch.Files {
-			completedFiles[id] = true
+		result, err := DecodeDiagrams(raw, layers)
+		if err != nil {
+			p.failPassSoft(PassDiagrams, err)
+			return nil
 		}
-		for _, entry := range entries {
-			dst := byLayer[entry.LayerID]
-			if dst == nil {
-				dst = &changestack.LayerDiagramsIn{LayerID: entry.LayerID}
-				byLayer[entry.LayerID] = dst
-				order = append(order, entry.LayerID)
+		drawn = result
+		covered = len(files)
+	} else {
+		// Attach/stdin runners inline their records: one bounded batch per
+		// invocation, diagrams merged per layer. A failing batch is a
+		// diagnostic; the pass fails only when nothing was drawn at all.
+		byLayer := map[int]*changestack.LayerDiagramsIn{}
+		failures := 0
+		for i, batch := range batches {
+			if err := ctx.Err(); err != nil {
+				break
 			}
-			for _, diagram := range entry.Diagrams {
-				if len(dst.Diagrams) >= maxDiagramsPerLayer {
-					break
-				}
-				duplicate := false
-				for _, prior := range dst.Diagrams {
-					if prior.Title == diagram.Title {
-						duplicate = true
-						break
-					}
-				}
-				if !duplicate {
-					dst.Diagrams = append(dst.Diagrams, diagram)
-				}
+			prompt, err := p.layerBatchPrompt(runner, st, PassDiagrams, diagramsPrompt, batch)
+			if err != nil {
+				failures++
+				p.opts.progress(fmt.Sprintf("diagrams batch %d/%d staging failed: %v", i+1, len(batches), err))
+				continue
 			}
+			p.opts.progress(fmt.Sprintf("diagrams batch %d/%d (%s)", i+1, len(batches), batch.Title))
+			out, err := runner.Run(ctx, prompt)
+			if err != nil {
+				failures++
+				p.opts.progress(fmt.Sprintf("diagrams batch %d/%d harness error: %v", i+1, len(batches), err))
+				continue
+			}
+			raw, err := extractJSON(out)
+			if err != nil {
+				failures++
+				p.opts.progress(fmt.Sprintf("diagrams batch %d/%d produced no JSON: %v", i+1, len(batches), err))
+				continue
+			}
+			result, err := DecodeDiagrams(raw, map[int]bool{batch.LayerID: true})
+			if err != nil {
+				failures++
+				p.opts.progress(fmt.Sprintf("diagrams batch %d/%d invalid output: %v", i+1, len(batches), err))
+				continue
+			}
+			for _, ld := range result {
+				if existing, ok := byLayer[ld.LayerID]; ok {
+					existing.Diagrams = append(existing.Diagrams, ld.Diagrams...)
+					continue
+				}
+				byLayer[ld.LayerID] = &changestack.LayerDiagramsIn{LayerID: ld.LayerID, Diagrams: ld.Diagrams}
+			}
+			for id := range batch.Files {
+				files[id] = true
+			}
+		}
+		for _, ld := range byLayer {
+			drawn = append(drawn, *ld)
+		}
+		covered = len(files)
+		if len(drawn) == 0 && failures == len(batches) {
+			p.failPassSoft(PassDiagrams, fmt.Errorf("diagrams: all %d batches failed", len(batches)))
+			return nil
 		}
 	}
-	result := make([]changestack.LayerDiagramsIn, 0, len(order))
-	for _, id := range order {
-		result = append(result, *byLayer[id])
+	layers := map[int]bool{}
+	for _, batch := range batches {
+		layers[batch.LayerID] = true
 	}
 	p.mu.Lock()
-	p.layerDiagrams = result
+	p.layerDiagrams = drawn
 	p.mu.Unlock()
 	if err := p.doMerge(); err != nil {
-		failures = append(failures, fmt.Errorf("publish diagrams: %w", err))
-	}
-	covered := 0
-	for id := range completedFiles {
-		if !failedFiles[id] {
-			covered++
-		}
-	}
-	p.emitCoverage(PassDiagrams, covered, len(p.reviewCtx.Files)-covered)
-	if len(failures) > 0 {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("diagram layer batches: %w", errors.Join(failures...)))
+		p.failPassSoft(PassDiagrams, fmt.Errorf("publish diagrams: %w", err))
 		return nil
 	}
 	p.finishPass(PassDiagrams)
-	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(result)))
+	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(drawn)))
 	return nil
 }
