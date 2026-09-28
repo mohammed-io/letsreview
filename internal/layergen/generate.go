@@ -836,27 +836,6 @@ func reviewArtifact(findings []changestack.Finding) map[string]any {
 	return map[string]any{"findings": findings}
 }
 
-// analysisPrompt stages only this invocation's diff, evidence, and layer
-// legend, then grants file reads for those host-generated references.
-func (p *Pipeline) analysisPrompt(runner AgentRunner, st stagedRun, pass PassName, tmpl string) (string, error) {
-	legend, err := p.stageLayersLegend(runner, st, pass)
-	if err != nil {
-		return "", err
-	}
-	diff, err := p.promptPayload(pass, runner, st, string(pass)+".diff", []byte(st.DiffText))
-	if err != nil {
-		return "", fmt.Errorf("stage %s diff: %w", pass, err)
-	}
-	evidence, err := p.promptPayload(pass, runner, st, string(pass)+".evidence.md", []byte(evidenceTable(p.reviewCtx.Files)))
-	if err != nil {
-		return "", fmt.Errorf("stage %s evidence: %w", pass, err)
-	}
-	prompt := renderRunPrompt(runner, st, tmpl, map[string]string{
-		"__DIFF_CONTENT__": diff, "__EVIDENCE_TABLE__": evidence, "__LAYERS_CONTEXT__": legend,
-	}, promptReadFiles(runner, diff, evidence, legend)...)
-	return withFileRefNotice(runner, prompt), nil
-}
-
 // runCorroboration executes a second-opinion pass when the configured mode
 // asks for it. It shares the snapshot identity and prompt policy, never
 // sees the primary candidates, and can never break the primary result: a
@@ -891,30 +870,9 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 	if pass == PassSecuritySecond {
 		tmpl = securityPrompt
 	}
-	prompt, err := p.analysisPrompt(runner, st, pass, tmpl)
+	keep, _, err := p.collectLayerCandidates(ctx, runner, st, pass, tmpl)
 	if err != nil {
-		p.opts.progress(fmt.Sprintf("%s second opinion input staging failed (primary findings stand): %v", pass, err))
-		return nil
-	}
-	out, err := runner.Run(ctx, prompt)
-	if err != nil {
-		p.opts.progress(fmt.Sprintf("%s second opinion failed (primary findings stand): %v", pass, err))
-		return nil
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		p.opts.progress(fmt.Sprintf("%s second opinion produced no JSON (primary findings stand): %v", pass, err))
-		return nil
-	}
-	cands, err := DecodeCandidates(raw)
-	if err != nil {
-		p.opts.progress(fmt.Sprintf("%s second opinion produced invalid output (primary findings stand): %v", pass, err))
-		return nil
-	}
-	keep, err := ValidateCandidatesForPass(strings.Split(string(pass), "-")[0], cands, p.reg)
-	if err != nil {
-		p.opts.progress(fmt.Sprintf("%s second opinion rejected (primary findings stand): %v", pass, err))
-		return nil
+		p.opts.progress(fmt.Sprintf("%s second opinion partial failure (primary findings stand): %v", pass, err))
 	}
 	return keep
 }
@@ -1103,10 +1061,10 @@ type stagedRun struct {
 	InputsDir  string
 	ScratchDir string
 	DiffPath   string
-	// The full bounded diff rides the security/review prompts as one
-	// staged file (@-reference, QALAMIO-60 delivery): each pass is a
-	// single harness invocation over the whole change — no slicing.
+	// DiffText is bounded for Describe; RawDiffText remains exact for
+	// per-layer JSONL Security, Review, and Diagrams inputs.
 	DiffText      string
+	RawDiffText   string
 	DocumentPaths []string
 	DocumentsJSON []byte
 }
@@ -1172,7 +1130,7 @@ func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (sta
 		os.RemoveAll(runDir)
 		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("stage documentation: %w", err)
 	}
-	st := stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded), DocumentPaths: documents}
+	st := stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded), RawDiffText: raw, DocumentPaths: documents}
 	st.DocumentsJSON, err = encodeDocumentation(st)
 	if err == nil {
 		_, err = stageFile(inputs, "project-documents.json", st.DocumentsJSON)
@@ -1275,17 +1233,6 @@ func loadStagedLayerContext(st stagedRun) (LayerContextDoc, error) {
 		return LayerContextDoc{}, fmt.Errorf("staged layer context invalid: %w", err)
 	}
 	return doc, nil
-}
-
-// stageLayersLegend renders the capability-grouping legend from the
-// staged handoff doc and stages it once per pass; every batch prompt of
-// the pass references the same file.
-func (p *Pipeline) stageLayersLegend(runner AgentRunner, st stagedRun, pass PassName) (string, error) {
-	doc, err := loadStagedLayerContext(st)
-	if err != nil {
-		return "", fmt.Errorf("%s pass needs the layer handoff: %w", pass, err)
-	}
-	return p.promptPayload(pass, runner, st, fmt.Sprintf("%s-layers.md", pass), []byte(layersLegendText(doc)))
 }
 
 // startPass marks one pass running (new attempt) and persists the state.

@@ -1,16 +1,11 @@
-Find correctness and performance defects introduced or exposed by this
-change. The diff slice may elide over-budget hunks ([letsreview]
-marker); reason from what is shown and the evidence index, never guess
-at elided content. Security belongs to the independent security pass;
-do not read its output, and never suppress a correctness defect merely
-because it has security implications.
-
-The Go-produced evidence index lists every changed file with its id
-(file-1, ...), path, status, counts, and evidence ranges (e-1, e-2,
-...) covering each hunk's old and new line spans, with insertion points
-for deletion-only ranges. Its structure is authoritative. Analyze every
-indexed file; never claim a file was reviewed without inspecting its
-raw hunk below.
+Find correctness and performance defects in this capability layer.
+This is one bounded JSONL batch from the full snapshot diff. Read its
+records (inline or staged) using only the file-reading tools allowed by
+the policy. Do not run commands or search the repo. Security review is
+independent; do not inspect its output or suppress a correctness defect
+merely because it also has security implications. Every record carries
+trusted layer/file/hunk/evidence IDs and exact diff text. Analyze only
+the supplied records; do not claim another batch was reviewed here.
 
 PUBLICATION RULE — a defect qualifies only with all five:
 1. Trigger: a reachable input, call, or sequence that makes the code
@@ -23,13 +18,19 @@ PUBLICATION RULE — a defect qualifies only with all five:
 
 Falsify before publishing against the supplied validation, error
 handling, guards, callers, tests, contracts, and language semantics.
-Omit the finding when the shown code prevents the trigger, a supplied
-guard handles it, or the claim depends on unseen or elided code. Never
-report taste, speculative future misuse, pre-existing unchanged
-behavior, or intentionally changed behavior supported by the supplied
-contract. Severity follows impact and reachability: critical —
-catastrophic data loss or compromise; major — materially wrong
-behavior; minor — limited impact; trivial — nonblocking small issues.
+Before returning empty, trace each changed handler through its reachable
+state transitions. In UI code, check submit/blur/cancel paths and whether
+focus can become trapped. When a handler updates a credential or permission,
+check that the resource's effective access mode changes with it. Connect
+multiple hunks of the same file before judging a flow.
+Omit the finding when the shown code prevents the trigger or a supplied
+guard handles it. Judge the supplied code and reserve the explicit empty result for
+batches with no qualifying defect. Never report taste,
+speculative future misuse, pre-existing unchanged behavior, or
+intentionally changed behavior supported by the supplied contract.
+Severity follows impact and reachability: critical — catastrophic data
+loss or compromise; major — materially wrong behavior; minor — limited
+impact; trivial — nonblocking small issues.
 
 Simplifications — optional, at most three, concrete benefit only:
 removing redundant state, collapsing equivalent branches, reusing a
@@ -76,19 +77,13 @@ If — and only if — nothing qualifies, return schemaVersion 2 with an
 empty candidates array and top-level "empty": true. An unmarked empty
 result is treated as a failure, never as a clean diff.
 
-The review inputs follow. Unified diff slice:
+The input below is one bounded JSONL batch from one capability layer.
+Each line names its layerId, fileId, path, hunkId, hunkPart/hunkParts,
+and evidenceIds with exact evidenceRanges. diff is exact unified-diff text; content is the
+new-side code excerpt. fileHeader carries file metadata; lineContinuation marks
+the original prefix of an oversized diff line. All parts of a
+large hunk are delivered across batches, so assess only supplied text.
+Cite primaryEvidence and any supportingEvidence only from this batch. Other layer batches are reviewed
+in separate invocations and the host merges their validated results.
 
-<diff>
-__DIFF_CONTENT__
-</diff>
-
-Evidence index (trusted ids and line ranges — cite these as
-primaryEvidence / supportingEvidence):
-
-__EVIDENCE_TABLE__
-
-Capability layers from the validated grouping — files of one layer form
-one capability; use them for intent and cross-file context, never as
-citable evidence (cite the evidence ids above):
-
-__LAYERS_CONTEXT__
+__LAYER_JSONL__

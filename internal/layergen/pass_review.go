@@ -32,31 +32,10 @@ func (ReviewPass) Run(ctx context.Context, env passEnv) error {
 	runner := p.execFor(PassReview, env.runners[PassReview])
 	p.opts.progress("review pass (AI agent)")
 	p.startPass(PassReview)
-	prompt, err := p.analysisPrompt(runner, st, PassReview, reviewPrompt)
-	if err != nil {
-		return p.failPass(PassReview, err)
-	}
-	reviewWith, reviewElided := reviewContextCoverage(p.reviewCtx)
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassReview, reviewWith, reviewElided)
-	if err != nil {
-		return p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return p.failPass(PassReview, fmt.Errorf("%s pass: %w", PassReview, err))
-	}
-	cands, err := DecodeCandidates(raw)
-	if err != nil {
-		return p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
-	}
-	p.mu.Lock()
+	cands, covered, batchErr := p.collectLayerCandidates(ctx, runner, st, PassReview, reviewPrompt)
+	p.emitCoverage(PassReview, covered, len(p.reviewCtx.Files)-covered)
 	reg := p.reg
-	p.mu.Unlock()
-	kept, err := ValidateCandidatesForPass("review", cands, reg)
-	if err != nil {
-		return p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
-	}
+	kept := cands
 	diag := func(msg string) { p.opts.progress(msg) }
 	kept = applyPolicyFilters(kept, reg, diag)
 	second := p.runCorroboration(ctx, PassReviewSecond, p.opts.ReviewSecond, st, kept, NeedsReviewSecondOpinion(p.reviewCtx, kept))
@@ -73,8 +52,14 @@ func (ReviewPass) Run(ctx context.Context, env passEnv) error {
 	if err := writeJSONFile(reviewPath, art); err != nil {
 		return p.failPass(PassReview, err)
 	}
-	p.finishPass(PassReview)
 	p.setResult(Result{ReviewPath: reviewPath})
+	if err := p.doMerge(); err != nil {
+		return p.failPass(PassReview, fmt.Errorf("publish review findings: %w", err))
+	}
+	if batchErr != nil {
+		return p.failPass(PassReview, fmt.Errorf("review layer batches: %w", batchErr))
+	}
+	p.finishPass(PassReview)
 	p.opts.progress("review written")
 	return nil
 }

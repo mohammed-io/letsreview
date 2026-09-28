@@ -31,31 +31,10 @@ func (SecurityPass) Run(ctx context.Context, env passEnv) error {
 	runner := p.execFor(PassSecurity, env.runners[PassSecurity])
 	p.opts.progress("security pass (AI agent)")
 	p.startPass(PassSecurity)
-	prompt, err := p.analysisPrompt(runner, st, PassSecurity, securityPrompt)
-	if err != nil {
-		return p.failPass(PassSecurity, err)
-	}
-	securityWith, securityElided := reviewContextCoverage(p.reviewCtx)
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassSecurity, securityWith, securityElided)
-	if err != nil {
-		return p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		return p.failPass(PassSecurity, fmt.Errorf("%s pass: %w", PassSecurity, err))
-	}
-	cands, err := DecodeCandidates(raw)
-	if err != nil {
-		return p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
-	}
-	p.mu.Lock()
+	cands, covered, batchErr := p.collectLayerCandidates(ctx, runner, st, PassSecurity, securityPrompt)
+	p.emitCoverage(PassSecurity, covered, len(p.reviewCtx.Files)-covered)
 	reg := p.reg
-	p.mu.Unlock()
-	kept, err := ValidateCandidatesForPass("security", cands, reg)
-	if err != nil {
-		return p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
-	}
+	kept := cands
 	diag := func(msg string) { p.opts.progress(msg) }
 	kept = applyPolicyFilters(kept, reg, diag)
 	second := p.runCorroboration(ctx, PassSecuritySecond, p.opts.SecuritySecond, st, kept, NeedsSecuritySecondOpinion(p.reviewCtx, kept))
@@ -72,8 +51,14 @@ func (SecurityPass) Run(ctx context.Context, env passEnv) error {
 	if err := writeJSONFile(securityPath, art); err != nil {
 		return p.failPass(PassSecurity, err)
 	}
-	p.finishPass(PassSecurity)
 	p.setResult(Result{SecurityPath: securityPath})
+	if err := p.doMerge(); err != nil {
+		return p.failPass(PassSecurity, fmt.Errorf("publish security findings: %w", err))
+	}
+	if batchErr != nil {
+		return p.failPass(PassSecurity, fmt.Errorf("security layer batches: %w", batchErr))
+	}
+	p.finishPass(PassSecurity)
 	p.opts.progress("security written")
 	return nil
 }

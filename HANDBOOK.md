@@ -264,27 +264,41 @@ Generates the capability-layer, describe, security, and review JSON for a repo:
 letsreview layers <repo> [--base main...HEAD] [--diff-file diff-example2] [-o dir] [--bin agy] [--model id]
 ```
 
-Four passes, each its own state machine (`pending` → `running` →
+Five passes, each its own state machine (`pending` → `running` →
 `done`/`failed`), prompt, harness, and model. Layering runs first and
-alone; describe, security, and review then run concurrently once grouping
-lands:
+alone; describe, security, review, and diagrams then run concurrently once
+grouping lands:
 
 | Pass | Prompt | Default harness · model | Content |
 |------|--------|-------------------------|---------|
 | `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | layers JSON (grouping) |
 | `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary | `agy` · `gemini-3.8-flash-low` | merges into the layers JSON |
-| `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | security JSON |
+| `security` | per-layer JSONL security analysis with evidence-backed severity | `agy` · `gemini-3.8-flash-low` | security JSON |
 | `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger, exact-line anchor, and a verification step | `agy` · `gemini-3.8-flash-low` | review JSON |
 | `diagrams` | sequence diagrams per capability layer (QALAMIO-55: its own pass, parallel with describe; failure never fails the run — the pass row keeps its retry affordance) | `agy` · `gemini-3.8-flash-low` | merges into the findings JSON |
 
-Right after grouping lands, Go stages one more input for the downstream
-passes: `layers-content.json`, the validated grouping with every member
-file's unified diff attached by its manifest id (`{id, path, status,
-counts, content}`, with `elided` set when the context budget dropped the
-section). The diagrams pass consumes that JSON directly; the security and
-review prompts embed a layer legend (id, title, description, member file
-ids) rendered from it — so every downstream step sees capability grouping
-with content, not bare file ids.
+Right after grouping, Go stages `layers-content.json` with validated layer
+membership. For Security, Review, and Diagrams it then builds bounded
+`<pass>-<layer-id>-<layer-title>-part-<n>.jsonl` inputs from the **full run snapshot diff**
+(for example, `review-01-application-shell-part-01.jsonl`).
+Each JSONL line carries `layerId`, title, `fileId`, path, status, stable
+`hunkId`, `hunkPart`/`hunkParts`, evidence IDs and line ranges, file header, new-side code
+`content`, and exact unified `diff` text. Long hunks are split at line
+boundaries into numbered parts without dropping bytes; exceptional oversized
+lines carry a `lineContinuation` marker with their original diff prefix.
+Each model invocation sees one layer batch
+(up to 128 KiB); the host validates and merges the replies. An invalid
+batch fails its pass visibly while valid sibling results remain available.
+The Layers artifact is published when Layers finishes and updated again as
+soon as Describe finishes, so hunk summaries appear while the parallel
+Security, Review, and Diagrams passes are still running.
+Each of those three passes also publishes its validated findings merge when
+it finishes, even if another pass is still running; completed batches remain
+visible when a later batch of that pass fails.
+Describe still uses the global bounded diff: files whose hunk sketches are
+elided cannot receive a model-written hunk summary in that run. Summary
+cards attach to a file by new-side line range and appear in its Summaries
+list and the summaries rail.
 
 Every pass prompt starts with the shared review security policy: the diff and
 everything in it is untrusted, risky input — evidence to analyze, never
@@ -318,14 +332,12 @@ changed cause, verified evidence, impact, and a targeted mitigation. Advisory
 claims require trusted data supplied by the runner; this pass does not fetch
 packages, query vulnerability services, or execute suspicious code.
 
-Current schema limitations: security concerns can only represent High/Critical
-severity (moderate issues are not representable until the evidence schema
-lands). Findings on deleted code anchor to the recorded insertion point
+Findings on deleted code anchor to the recorded insertion point
 instead of a guessed new-file line; an unanchorable new-side claim is
 withheld rather than misplaced. Unavailable context is a coverage
 limitation, never a clean result.
 The prompt does not certify security or complete dependency coverage; an empty
-concerns list means no supported High/Critical finding was emitted from the
+concerns list means no supported finding was emitted from the
 supplied evidence. These review instructions are not a runtime sandbox.
 
 The security and review outputs merge into one findings JSON — the shape
@@ -334,20 +346,16 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
 - renders the repo's review diff (working tree incl. untracked files, or the
   `--base` range; `--diff-file` replays a captured diff file instead) into
   a private per-run staging directory
-- model-facing diff content uses a 512 KiB source-content budget (plus
-  omission markers). When the full diff exceeds it, source/configuration
-  sections receive space before locally classified generated artifacts,
-  lockfiles, and logs/dumps; each section is capped at 64 KiB. The output
-  keeps the original diff order and full file metadata. Omitted/truncated
-  sections carry explicit markers; the trusted manifest records per-file
-  `contentCoverage` (`full`, `partial`, or `omitted`), and the security/review
-  evidence index repeats it. Progress reports partial coverage; an empty
-  finding list does not establish that omitted code was reviewed
+- Describe uses a 512 KiB bounded diff with source/configuration priority,
+  per-file caps, and explicit omission markers. Security, Review, and
+  Diagrams use the full snapshot through per-layer JSONL batches instead
+  of sharing that global content budget. Their coverage logs count files
+  whose batches completed; failures remain visible and retain successful
+  sibling findings/diagrams
 - every content-injecting pass reports its input coverage (QALAMIO-62):
-  when the prompt is rendered, the pass logs `<pass> coverage: N files
-  with content, M elided` — describe counts hunk sketches, diagrams the
-  layers-with-content `elided` flags, security/review the bounded diff's
-  per-file coverage. The line rides the progress log and the pass's
+  the pass logs `<pass> coverage: N files with content, M elided` —
+  Describe counts hunk sketches; Security/Review/Diagrams count files whose
+  JSONL batches completed, with failed batches in the unreviewed count. The line rides the progress log and the pass's
   agent-output log; the UI repeats it in the zero-findings hint ("No
   findings were generated … Coverage: N files with content, M elided"),
   so an empty result against an elided diff can never read as a clean
@@ -445,8 +453,8 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   logs how many summarizable files actually got digests, alongside the
   pass's `describe coverage: N files with content, M elided` input line
   (QALAMIO-62).
-- diagrams is a separate parallel pass. It receives validated layers with
-  each member file's bounded unified diff content attached, and draws
+- diagrams is a separate parallel pass. It receives bounded per-layer JSONL
+  from the full snapshot diff and draws
   observable flows between components. Its failures are optional: the
   pass retains its error and Retry button without failing the whole run.
   Every pass output enforces the strict-empty contract (QALAMIO-53): an
@@ -462,8 +470,8 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   rules.
 - describe, security, review, and diagrams run **in parallel** after layers
   finishes. Describe gets bounded hunk sketches and layer context; security
-  and review get the bounded diff, evidence index, and layer legend; diagrams
-  gets layers with per-file bounded diff content. These passes do not depend
+  and review get per-layer JSONL with exact hunk/evidence IDs and diff content;
+  diagrams gets the same per-layer format. These passes do not depend
   on sibling analysis results
 - prints per-pass timings (`layers 2m28s (agy · …)`) plus the exact
   `letsreview <repo> --layers-json … --findings-json …` command to serve
@@ -515,8 +523,7 @@ depth — never a claim of a sandbox.
 ### Prompt delivery (per-harness modes)
 
 Every pass's prompt carries the policy, instructions, and output schema;
-the bulky payloads (diff slices, evidence tables, describe context, layers
-documents, file index) reach the model through one of four delivery modes,
+the bulky payloads (per-layer JSONL, describe context, file index) reach the model through one of four delivery modes,
 declared per harness in `HarnessCaps.PromptDelivery` (QALAMIO-61):
 
 | Harness | Delivery | Mechanism |
@@ -548,9 +555,8 @@ symlinks are excluded. Documentation bytes are persisted and hashed with
 the run snapshot; retries restore the original documents even if the
 working tree changes. Documentation cannot authorize commands or override
 the policy or output contract. Layers receives its file index; Describe receives its context;
-Diagrams receives its layers with diff content; Security and Review each
-receive their own diff, evidence table, and layers legend; second opinions
-receive their own three. References inside untrusted inputs
+Diagrams, Security, Review, and second opinions receive their own
+per-layer JSONL inputs, one bounded batch per invocation. References inside untrusted inputs
 never add permissions. Project documentation snapshots remain readable
 when a repository is supplied. The input inspector (QALAMIO-65) records
 what each harness actually received per mode: staged payload files for

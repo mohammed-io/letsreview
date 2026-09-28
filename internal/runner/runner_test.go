@@ -217,6 +217,73 @@ func TestStartAdmitsOneLiveRunPerProject(t *testing.T) {
 	}
 }
 
+func TestDescribeSummariesPersistWhileSiblingPassRuns(t *testing.T) {
+	h := newHarness(t)
+	gate := newGated(emptyPassBody)
+	exec := instantExec()
+	exec[layergen.PassSecurity] = gate
+	res, err := h.start(t, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(gate.gate)
+		waitFor(t, 15*time.Second, "run to finish", func() bool {
+			return h.latestRun(t).State == store.RunSuccessful
+		})
+	}()
+	waitFor(t, 15*time.Second, "describe artifact before security completes", func() bool {
+		passes := res.Pipe.Snapshot().Passes
+		describeDone, securityRunning := false, false
+		for _, ps := range passes {
+			if ps.Name == layergen.PassDescribe && ps.Status == layergen.PassDone {
+				describeDone = true
+			}
+			if ps.Name == layergen.PassSecurity && ps.Status == layergen.PassRunning {
+				securityRunning = true
+			}
+		}
+		if !describeDone || !securityRunning {
+			return false
+		}
+		_, content, err := h.db.LatestRunArtifact(h.pid, store.ArtifactLayers)
+		return err == nil && strings.Contains(string(content), `"hunkSummaries"`)
+	})
+}
+
+func TestFindingsPersistWhileSiblingPassRuns(t *testing.T) {
+	h := newHarness(t)
+	gate := newGated(emptyPassBody)
+	exec := instantExec()
+	exec[layergen.PassSecurity] = gate
+	res, err := h.start(t, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(gate.gate)
+		waitFor(t, 15*time.Second, "run to finish", func() bool {
+			return h.latestRun(t).State == store.RunSuccessful
+		})
+	}()
+	waitFor(t, 15*time.Second, "findings artifact before security completes", func() bool {
+		var diagramsDone, securityRunning bool
+		for _, ps := range res.Pipe.Snapshot().Passes {
+			if ps.Name == layergen.PassDiagrams && ps.Status == layergen.PassDone {
+				diagramsDone = true
+			}
+			if ps.Name == layergen.PassSecurity && ps.Status == layergen.PassRunning {
+				securityRunning = true
+			}
+		}
+		if !diagramsDone || !securityRunning {
+			return false
+		}
+		_, content, err := h.db.LatestRunArtifact(h.pid, store.ArtifactFindings)
+		return err == nil && strings.Contains(string(content), `"diagrams"`)
+	})
+}
+
 // TestStartWhileSettingUpRejected pins the errPipelineStarting edge: a
 // start racing a setup that already reserved the project's slot (here a
 // live cancel entry with an idle pipe) is refused.

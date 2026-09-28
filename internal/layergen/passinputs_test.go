@@ -95,31 +95,20 @@ func TestOnPassInputsCapturesEveryInvocation(t *testing.T) {
 		t.Fatal("layers prompt lost the file index")
 	}
 
-	// Security and review carry diff + evidence (+ the legend), each
-	// registered under their own pass — never cross-contaminated by the
-	// parallel tier.
+	// Security and Review each capture their own per-layer JSONL, without
+	// cross-pass payload leakage.
 	sec := cap.of(PassSecurity)[0]
-	secNames := map[string]bool{}
-	for _, f := range sec.Files {
-		secNames[f.Name] = true
-	}
-	for _, want := range []string{"security.diff", "security.evidence.md"} {
-		if !secNames[want] {
-			t.Fatalf("security inputs missing %s, got %v", want, secNames)
-		}
-	}
 	rev := cap.of(PassReview)[0]
-	revNames := map[string]bool{}
-	for _, f := range rev.Files {
-		revNames[f.Name] = true
+	if len(sec.Files) != 1 || !strings.HasPrefix(sec.Files[0].Name, "security-01-") || !strings.HasSuffix(sec.Files[0].Name, ".jsonl") {
+		t.Fatalf("security files = %+v", sec.Files)
 	}
-	for _, want := range []string{"review.diff", "review.evidence.md"} {
-		if !revNames[want] {
-			t.Fatalf("review inputs missing %s, got %v", want, revNames)
+	if len(rev.Files) != 1 || !strings.HasPrefix(rev.Files[0].Name, "review-01-") || !strings.HasSuffix(rev.Files[0].Name, ".jsonl") {
+		t.Fatalf("review files = %+v", rev.Files)
+	}
+	for _, inv := range []PassInvocation{sec, rev} {
+		if !strings.Contains(inv.Files[0].Content, `"hunkId"`) || !strings.Contains(inv.Files[0].Content, `"diff"`) {
+			t.Fatalf("JSONL missing hunk or diff: %+v", inv.Files)
 		}
-	}
-	if secNames["review.diff"] || revNames["security.diff"] {
-		t.Fatal("staged payloads leaked across the parallel passes")
 	}
 }
 
@@ -207,7 +196,7 @@ func TestOnPassInputsCapturesSecondOpinion(t *testing.T) {
 		// byte-identity, which placeholder substitution would break.
 		want := "Find correctness and performance defects"
 		if pass == PassSecuritySecond {
-			want = "Review the change for security impact"
+			want = "Review this capability layer for security impact"
 		}
 		if !strings.Contains(got[0].Prompt, want) {
 			t.Fatalf("%s prompt lost its template body", pass)

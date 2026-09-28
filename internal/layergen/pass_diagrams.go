@@ -3,78 +3,113 @@ package layergen
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/mohammed-io/letsreview/internal/changestack"
 )
 
 //go:embed prompts/diagrams.txt
 var diagramsPrompt string
 
-// DiagramsPass draws per-layer sequence diagrams from the validated
-// grouping (QALAMIO-55 — its own pass, so a slow describe no longer
-// blocks diagrams and retry/log granularity is independent). Diagrams
-// enhance: any failure soft-fails the pass row (kept visible with its
-// retry affordance) and leaves the run healthy; the merge proceeds with
-// whatever diagrams exist.
+// DiagramsPass draws grounded flows one bounded layer batch at a time.
 type DiagramsPass struct{}
 
-// Name, Title, and Label are data on the pass (QALAMIO-67); the registry
-// in pass.go reads them so no call site duplicates display names.
 func (DiagramsPass) Name() PassName { return PassDiagrams }
 func (DiagramsPass) Title() string  { return "Diagrams" }
 func (DiagramsPass) Label() string  { return "diagrams" }
 
-// Run draws sequence diagrams and stashes them for the merge. It always
-// reports nil: failures soft-fail the pass row, never the run.
+func (p *Pipeline) diagramBatch(ctx context.Context, runner AgentRunner, st stagedRun, batch layerJSONLBatch) ([]changestack.LayerDiagramsIn, error) {
+	prompt, err := p.layerBatchPrompt(runner, st, PassDiagrams, diagramsPrompt, batch)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runner.Run(ctx, prompt)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := extractJSON(out)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeDiagrams(raw, map[int]bool{batch.LayerID: true})
+}
+
 func (DiagramsPass) Run(ctx context.Context, env passEnv) error {
-	p := env.p
-	st := env.st
+	p, st := env.p, env.st
 	runner := p.execFor(PassDiagrams, env.runners[PassDiagrams])
 	p.startPass(PassDiagrams)
-	p.opts.progress("drawing sequence diagrams (AI agent)")
-	doc, err := loadStagedLayerContext(st)
+	batches, err := p.layerBatches(st)
 	if err != nil {
 		p.failPassSoft(PassDiagrams, err)
 		return nil
 	}
-	validIDs := make(map[int]bool, len(doc.Layers))
-	for _, l := range doc.Layers {
-		validIDs[l.ID] = true
+	byLayer := map[int]*changestack.LayerDiagramsIn{}
+	completedFiles, failedFiles := map[string]bool{}, map[string]bool{}
+	var order []int
+	var failures []error
+	for _, batch := range batches {
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
+		}
+		entries, err := p.diagramBatch(ctx, runner, st, batch)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("layer %d part %d: %w", batch.LayerID, batch.Part, err))
+			for id := range batch.Files {
+				failedFiles[id] = true
+			}
+			continue
+		}
+		for id := range batch.Files {
+			completedFiles[id] = true
+		}
+		for _, entry := range entries {
+			dst := byLayer[entry.LayerID]
+			if dst == nil {
+				dst = &changestack.LayerDiagramsIn{LayerID: entry.LayerID}
+				byLayer[entry.LayerID] = dst
+				order = append(order, entry.LayerID)
+			}
+			for _, diagram := range entry.Diagrams {
+				if len(dst.Diagrams) >= maxDiagramsPerLayer {
+					break
+				}
+				duplicate := false
+				for _, prior := range dst.Diagrams {
+					if prior.Title == diagram.Title {
+						duplicate = true
+						break
+					}
+				}
+				if !duplicate {
+					dst.Diagrams = append(dst.Diagrams, diagram)
+				}
+			}
+		}
 	}
-	diagramsWith, diagramsElided := layerContextCoverage(doc)
-	docRaw, err := json.Marshal(doc)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("render layer context: %w", err))
-		return nil
-	}
-	layersVal, err := p.promptPayload(PassDiagrams, runner, st, "diagrams-layers.json", docRaw)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("cannot stage layer context: %w", err))
-		return nil
-	}
-	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, diagramsPrompt, map[string]string{
-		"__LAYERS_JSON__": layersVal,
-	}, promptReadFiles(runner, layersVal)...))
-	out, err := runner.Run(ctx, prompt)
-	p.emitCoverage(PassDiagrams, diagramsWith, diagramsElided)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
-		return nil
-	}
-	raw, err := extractJSON(out)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass: %w", PassDiagrams, err))
-		return nil
-	}
-	diags, err := DecodeDiagrams(raw, validIDs)
-	if err != nil {
-		p.failPassSoft(PassDiagrams, fmt.Errorf("%s pass produced invalid output: %w", PassDiagrams, err))
-		return nil
+	result := make([]changestack.LayerDiagramsIn, 0, len(order))
+	for _, id := range order {
+		result = append(result, *byLayer[id])
 	}
 	p.mu.Lock()
-	p.layerDiagrams = diags
+	p.layerDiagrams = result
 	p.mu.Unlock()
+	if err := p.doMerge(); err != nil {
+		failures = append(failures, fmt.Errorf("publish diagrams: %w", err))
+	}
+	covered := 0
+	for id := range completedFiles {
+		if !failedFiles[id] {
+			covered++
+		}
+	}
+	p.emitCoverage(PassDiagrams, covered, len(p.reviewCtx.Files)-covered)
+	if len(failures) > 0 {
+		p.failPassSoft(PassDiagrams, fmt.Errorf("diagram layer batches: %w", errors.Join(failures...)))
+		return nil
+	}
 	p.finishPass(PassDiagrams)
-	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(diags)))
+	p.opts.progress(fmt.Sprintf("diagrams drawn for %d layers", len(result)))
 	return nil
 }

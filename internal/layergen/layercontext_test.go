@@ -56,21 +56,3 @@ func TestBuildLayerContextAttachesContentByID(t *testing.T) {
 		}
 	}
 }
-
-func TestLayersLegendText(t *testing.T) {
-	doc := LayerContextDoc{Layers: []LayerContextLayer{{
-		ID: 2, Title: "Object Storage", Description: "R2 storage and CORS.",
-		Files: []LayerContextFile{
-			{ID: "file-189", Path: "a.go"}, {ID: "file-190", Path: "b.go"},
-		},
-	}}}
-	legend := layersLegendText(doc)
-	for _, want := range []string{"layer 2 — Object Storage", "R2 storage and CORS.", "file-189", "file-190"} {
-		if !strings.Contains(legend, want) {
-			t.Fatalf("legend missing %q:\n%s", want, legend)
-		}
-	}
-	if strings.Contains(legend, "+x") {
-		t.Fatalf("legend must not carry diff content:\n%s", legend)
-	}
-}

@@ -110,6 +110,7 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 	opts2 := opts
 	opts2.Exec = map[PassName]AgentRunner{
 		PassLayers: fresh, PassDescribe: fresh, PassSecurity: fresh, PassReview: fresh,
+		PassDiagrams: cannedRunner{cannedDiagrams},
 	}
 	p2 := NewPipeline(opts2)
 	if _, err := p2.Run(ctx); err != nil {
@@ -152,6 +153,7 @@ func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 	fresh := &scriptedRunner{}
 	opts.Exec = map[PassName]AgentRunner{
 		PassLayers: fresh, PassDescribe: fresh, PassSecurity: fresh, PassReview: fresh,
+		PassDiagrams: cannedRunner{cannedDiagrams},
 	}
 	p2 := NewPipeline(opts)
 	if _, err := p2.Retry(ctx, ""); err != nil {

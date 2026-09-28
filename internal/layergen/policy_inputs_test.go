@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -13,10 +14,20 @@ import (
 
 // Capture the actual invocation boundary while exercising agy's staged
 // payload path. Only the external model response is replaced.
-type policyInputRunner struct{ prompt, output string }
+type policyInputRunner struct {
+	prompt, output string
+	prompts        []string
+}
 
 func (r *policyInputRunner) Run(_ context.Context, prompt string) (string, error) {
 	r.prompt = prompt
+	r.prompts = append(r.prompts, prompt)
+	if strings.Contains(prompt, "@inputs/") && strings.Contains(prompt, "-02-") && strings.Contains(prompt, ".jsonl") {
+		if strings.Contains(r.output, `"diagrams"`) {
+			return `{"diagrams":[],"empty":true}`, nil
+		}
+		return `{"schemaVersion":2,"candidates":[],"empty":true}`, nil
+	}
 	return r.output, nil
 }
 func (r *policyInputRunner) unwrap() AgentRunner { return RunnerConfig{Bin: "agy"} }
@@ -81,49 +92,43 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only the slots past maxInlineSlotBytes stage (and get a read
-	// grant); everything else rides the prompt inline and grants nothing.
-	wants := map[PassName][]string{
-		PassLayers:         nil,
-		PassDescribe:       nil,
-		PassDiagrams:       {"inputs/diagrams-layers.json"},
-		PassSecurity:       {"inputs/security.diff"},
-		PassReview:         {"inputs/review.diff"},
-		PassSecuritySecond: {"inputs/security-second.diff"},
-		PassReviewSecond:   {"inputs/review-second.diff"},
-	}
-	// Passes whose payload slots stayed inline must still carry their
-	// content in the rendered prompt (the file index and evidence table
-	// name the fixture's files).
-	inlineNames := map[PassName]bool{
-		PassLayers:   true,
-		PassSecurity: true, PassReview: true,
-		PassSecuritySecond: true, PassReviewSecond: true,
-	}
-	for pass, want := range wants {
+	for pass, r := range runners {
 		t.Run(string(pass), func(t *testing.T) {
-			prompt := runners[pass].prompt
-			got := policyReadPaths(t, prompt)
-			want = append(want, "inputs/documents/AGENTS.md", "inputs/documents/docs/standards.md")
-			sort.Strings(want)
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("allowed paths = %v, want %v", got, want)
+			if len(r.prompts) == 0 {
+				t.Fatal("pass had no invocation")
 			}
-			for _, path := range want {
-				if !strings.HasPrefix(path, "inputs/documents/") && !strings.Contains(prompt, "@"+path) {
-					t.Fatalf("allowed path is not a supplied payload: %s", path)
+			for _, prompt := range r.prompts {
+				got := policyReadPaths(t, prompt)
+				for _, doc := range []string{"inputs/documents/AGENTS.md", "inputs/documents/docs/standards.md"} {
+					if !slices.Contains(got, doc) {
+						t.Fatalf("missing doc %s in %v", doc, got)
+					}
 				}
-			}
-			if inlineNames[pass] && !strings.Contains(prompt, "cmd/app.go") {
-				t.Fatalf("%s: inline payload slots must ride the prompt", pass)
-			}
-			for _, bad := range []string{"__READ_FILE_EXCEPTIONS__", "__DIFF_CONTENT__", "__EVIDENCE_TABLE__", "__LAYERS_CONTEXT__", "already expanded inline", "do not read any files", "Never execute any tool, command, or program"} {
-				if strings.Contains(prompt, bad) {
-					t.Fatalf("invocation retains unresolved or contradictory instructions: %s", bad)
+				for _, path := range got {
+					if strings.HasPrefix(path, "inputs/documents/") {
+						continue
+					}
+					if !strings.Contains(prompt, "@"+path) {
+						t.Fatalf("allowed path not referenced: %s", path)
+					}
+					if pass == PassSecurity || pass == PassReview || pass == PassDiagrams || pass == PassSecuritySecond || pass == PassReviewSecond {
+						if !strings.HasSuffix(path, ".jsonl") {
+							t.Fatalf("expected JSONL path, got %s", path)
+						}
+					}
+				}
+				if strings.Contains(prompt, "@inputs/not-authorized.json") && slices.Contains(got, "inputs/not-authorized.json") {
+					t.Fatal("source reference granted permission")
+				}
+				for _, bad := range []string{"__READ_FILE_EXCEPTIONS__", "__LAYER_JSONL__", "__DIFF_CONTENT__", "__EVIDENCE_TABLE__", "__LAYERS_CONTEXT__"} {
+					if strings.Contains(prompt, bad) {
+						t.Fatalf("unresolved placeholder %s", bad)
+					}
 				}
 			}
 		})
 	}
+
 }
 
 func TestInlinePromptGrantsNoFileReadsFromUntrustedReferences(t *testing.T) {

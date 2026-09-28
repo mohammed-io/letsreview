@@ -1,17 +1,14 @@
 package layergen
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/mohammed-io/letsreview/internal/changestack"
 )
 
 // LayerContextFile is one layer member with its diff content attached:
 // the manifest identity (stable file-N id, path, status, counts) plus the
-// file's raw unified diff section from the bounded model-facing diff.
-// Elided marks files whose section the context budget dropped (or binary
-// files) so a consumer knows its scope is partial, not empty.
+// file's bounded diff section for Describe handoff. Security, Review, and
+// Diagrams use full-snapshot per-layer JSONL instead of this content.
+// Elided tracks bounded Describe coverage only.
 type LayerContextFile struct {
 	ID      string `json:"id"`
 	Path    string `json:"path"`
@@ -79,25 +76,4 @@ func BuildLayerContext(bounded string, m DiffManifest, hydrated *changestack.Lay
 		doc.Layers = append(doc.Layers, out)
 	}
 	return doc
-}
-
-// layersLegendText renders the compact grouping map embedded in the
-// security/review prompts: one line per layer with its id, title,
-// description, and member file ids. Those passes already receive every
-// file's hunks in the staged diff — the legend adds the capability
-// grouping so cross-file reasoning can stay inside a layer. Ids match the
-// evidence index; nothing here is citable evidence on its own.
-func layersLegendText(doc LayerContextDoc) string {
-	var b strings.Builder
-	for _, l := range doc.Layers {
-		fmt.Fprintf(&b, "layer %d — %s: %s\n  files:", l.ID, l.Title, l.Description)
-		for _, f := range l.Files {
-			if f.ID != "" {
-				b.WriteString(" ")
-				b.WriteString(f.ID)
-			}
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }

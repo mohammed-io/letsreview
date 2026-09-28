@@ -107,6 +107,23 @@ func storePassState(p layergen.PassState) store.PassState {
 // every store touch must tolerate a closed database (logged error) instead
 // of panicking on it. Exported so tests can drive late callbacks directly.
 func (m *Manager) HandlePass(projectID string, rowID int64, pipe *layergen.Pipeline, outDir string, ps layergen.PassState, prevOnPass func(layergen.PassState)) {
+	// Describe replaces the initial grouping artifact with hunk summaries.
+	// Publish it before invalidating the stack cache, while sibling passes
+	// may still be running for a long time on a large diff.
+	if rowID != 0 && ps.Status == layergen.PassDone && (ps.Name == layergen.PassLayers || ps.Name == layergen.PassDescribe) {
+		if snap := pipe.Snapshot(); snap.RunID != "" {
+			m.persistRunArtifact(rowID, outDir, snap.RunID, store.ArtifactLayers)
+		}
+	}
+	// Each findings pass merges its validated output before announcing a
+	// terminal state. Publish that merge now so a slow sibling cannot keep
+	// diagrams, review, or security results hidden in the UI.
+	if rowID != 0 && (ps.Status == layergen.PassDone || ps.Status == layergen.PassFailed) &&
+		(ps.Name == layergen.PassSecurity || ps.Name == layergen.PassReview || ps.Name == layergen.PassDiagrams) {
+		if snap := pipe.Snapshot(); snap.RunID != "" {
+			m.persistRunArtifact(rowID, outDir, snap.RunID, store.ArtifactFindings)
+		}
+	}
 	// Only the CURRENT pipeline may refresh UI state: a retired run
 	// finishing late must never replace what a newer run published.
 	if m.current(projectID, pipe) {
@@ -126,14 +143,6 @@ func (m *Manager) HandlePass(projectID string, rowID int64, pipe *layergen.Pipel
 	}
 	if prevOnPass != nil {
 		prevOnPass(ps)
-	}
-	// The layers artifact serves as soon as it lands (OnPassCurrent
-	// invalidated the stack cache); persist it mid-run exactly when the
-	// legacy layout published the file (QALAMIO-54).
-	if rowID != 0 && ps.Name == layergen.PassLayers && ps.Status == layergen.PassDone {
-		if snap := pipe.Snapshot(); snap.RunID != "" {
-			m.persistRunArtifact(rowID, outDir, snap.RunID, store.ArtifactLayers)
-		}
 	}
 }
 

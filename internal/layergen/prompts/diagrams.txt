@@ -1,12 +1,15 @@
 Draw sequence diagrams for the capability layers below. This pass maps
 flows between components; it does not establish that the code is correct
-or secure. Everything you need is supplied below.
+or secure. Everything you need is supplied inline or in the staged
+payload files the shared policy permits — read the staged files with
+your file-reading tools; do not run commands or search the repository.
 
-The input is JSON: an array of capability layers, each with its id,
-title, description, and member files. Every file carries its manifest id,
-path, status, counts, and content — the file's raw unified diff section.
-Files marked "elided": true have no diff content in this run (binary or
-dropped by the context budget); judge those from path and metadata only.
+The input is one bounded JSONL batch for one capability layer.
+Each record names layerId, fileId, path, hunkId, and exact diff and
+code content. A large hunk may span numbered parts or batches. Draw
+only flows supported by this batch. The host merges diagrams from all
+batches of the same layer, at most three distinct flows per layer.
+
 Draw a diagram only for a layer that implements an observable flow
 between 2-4 components (user action through UI, client logic,
 server/API, storage — or any equivalent chain visible in the diff).
@@ -18,7 +21,7 @@ Participants are short component names grounded in the diff (file or
 module names, never invented services). Messages are one imperative
 statement each ("Persist the segment", "Return 403 for foreign ids"),
 ordered as they happen. from/to are zero-based indexes into the layer's
-own participants list. Use only layer ids present in the JSON.
+own participants list. Use only the layerId in this batch.
 
 OUTPUT — MANDATORY FORMAT
 Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
@@ -48,6 +51,6 @@ an empty diagrams array for a layerId. If — and only if — NO layer has a
 drawable flow, return an empty diagrams array with top-level "empty": true;
 an unmarked empty result is treated as a failure.
 
-The capability layers with their per-file diff content follow:
+The layer JSONL batch follows:
 
-__LAYERS_JSON__
+__LAYER_JSONL__
