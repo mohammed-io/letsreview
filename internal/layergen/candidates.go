@@ -145,13 +145,22 @@ func ValidateCandidatesForPass(pass string, cands []Candidate, reg *evidenceRegi
 }
 
 // applyPolicyFilters drops candidates that fail their kind's publication
-// policy. Drops are recorded as diagnostics, never repaired.
-func applyPolicyFilters(cands []Candidate, diag func(string)) []Candidate {
+// policy. Drops are recorded as diagnostics, never repaired. A review-pass
+// candidate citing new-side evidence must carry its exact primaryLine
+// (QALAMIO-75): without it the host would publish the finding at the hunk
+// start, anchoring the comment far from the offending operation.
+func applyPolicyFilters(cands []Candidate, reg *evidenceRegistry, diag func(string)) []Candidate {
 	out := make([]Candidate, 0, len(cands))
 	simplifications := 0
 	for _, c := range cands {
 		drop := func(reason string) {
 			diag(fmt.Sprintf("dropped %s candidate %q: %s", c.Kind, c.Title, reason))
+		}
+		if c.Kind != "security" {
+			if ev := reg.byID[c.PrimaryEvidence]; ev.Side == "new" && c.PrimaryLine == 0 {
+				drop("new-side evidence without a primaryLine anchor")
+				continue
+			}
 		}
 		switch c.Kind {
 		case "security":
@@ -377,12 +386,12 @@ func mapReviewCandidates(cands []Candidate, reg *evidenceRegistry, layerByFile m
 		n++
 		ev := reg.byID[c.PrimaryEvidence]
 		file := reg.file[c.PrimaryEvidence]
-		line := ev.Start
-		if c.PrimaryLine > 0 && ev.Side == "new" {
+		// QALAMIO-75: publication guarantees new-side candidates carry a
+		// verified primaryLine; old-side candidates anchor at their
+		// insertion point.
+		line := ev.InsertionPoint
+		if ev.Side == "new" {
 			line = c.PrimaryLine
-		}
-		if ev.Side == "old" {
-			line = ev.InsertionPoint
 		}
 		if line <= 0 {
 			// Whole-file deletions have no surviving line; the finding

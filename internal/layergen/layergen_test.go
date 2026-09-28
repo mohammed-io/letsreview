@@ -34,7 +34,7 @@ const cannedSecurity = "```json\n" + `{
 }` + "\n```\n"
 
 const cannedReview = "```json\n" + `{
- "schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Dropped write loses the update","detail":"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.","primaryEvidence":"e-1","verification":"Write twice and read back; the second value must win."}]
+ "schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Dropped write loses the update","detail":"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.","primaryEvidence":"e-1","primaryLine":1,"verification":"Write twice and read back; the second value must win."}]
 }` + "\n```\n"
 
 // cannedDiagrams answers the diagrams call: one flow for the single

@@ -36,6 +36,7 @@ func revCandidate() Candidate {
 		Title:           "Lost update on the exit path",
 		Detail:          "e.g. when run() fails twice in a row, the second error overwrites the first because the slice append is lost, so the caller sees a stale failure. Fix: append under the lock.",
 		PrimaryEvidence: "e-1",
+		PrimaryLine:     6,
 		Verification:    "Trigger both failures; the latest must win.",
 	}
 }
@@ -118,12 +119,38 @@ func TestValidateCandidatesForPass(t *testing.T) {
 func TestApplyPolicyFilters(t *testing.T) {
 	drops := []string{}
 	diag := func(msg string) { drops = append(drops, msg) }
+	reg := fixtureRegistry(t)
 
+	// New-side candidates without an exact line are dropped: publishing
+	// them at the hunk start would misplace the comment (QALAMIO-75).
+	noAnchor := revCandidate()
+	noAnchor.PrimaryLine = 0
+	kept := applyPolicyFilters([]Candidate{noAnchor}, reg, diag)
+	if len(kept) != 0 || len(drops) != 1 || !strings.Contains(drops[0], "primaryLine") {
+		t.Fatalf("new-side candidate without primaryLine must drop with diagnostic: %v", drops)
+	}
+
+	// Old-side candidates anchor at the insertion point; no line required.
+	oldSide := revCandidate()
+	oldSide.PrimaryEvidence = "e-2"
+	oldSide.PrimaryLine = 0
+	kept = applyPolicyFilters([]Candidate{oldSide}, reg, diag)
+	if len(kept) != 1 {
+		t.Fatalf("old-side candidate must survive without a line: %v", drops)
+	}
+
+	// Security candidates carry no line by schema; they are unaffected.
+	kept = applyPolicyFilters([]Candidate{secCandidate("e-1")}, reg, diag)
+	if len(kept) != 1 {
+		t.Fatal("security candidate must not require primaryLine")
+	}
+
+	drops = nil
 	// Security without preconditions or remediation is dropped.
 	weak := secCandidate("e-1")
 	weak.Preconditions = nil
 	weak.Remediation = ""
-	kept := applyPolicyFilters([]Candidate{weak}, diag)
+	kept = applyPolicyFilters([]Candidate{weak}, reg, diag)
 	if len(kept) != 0 || len(drops) != 1 {
 		t.Fatalf("security candidate without precondition/remediation must drop: %v", drops)
 	}
@@ -131,7 +158,7 @@ func TestApplyPolicyFilters(t *testing.T) {
 	// Correctness without a concrete trigger is dropped.
 	noTrigger := revCandidate()
 	noTrigger.Detail = "something is probably wrong here"
-	kept = applyPolicyFilters([]Candidate{noTrigger}, diag)
+	kept = applyPolicyFilters([]Candidate{noTrigger}, reg, diag)
 	if len(kept) != 0 {
 		t.Fatal("correctness candidate without a trigger must drop")
 	}
@@ -143,7 +170,7 @@ func TestApplyPolicyFilters(t *testing.T) {
 	danger.Confidence = "high"
 	danger.Title = "Drop the bounds check"
 	danger.Detail = "remove the bounds check to save two lines; behavior is probably fine"
-	kept = applyPolicyFilters([]Candidate{danger}, diag)
+	kept = applyPolicyFilters([]Candidate{danger}, reg, diag)
 	if len(kept) != 0 {
 		t.Fatal("protected-control removal must drop")
 	}
@@ -152,7 +179,7 @@ func TestApplyPolicyFilters(t *testing.T) {
 	ok := danger
 	ok.Title = "Collapse duplicate branches"
 	ok.Detail = "collapse two equivalent branches into one helper; validation and errors are preserved and a regression test pins behavior"
-	kept = applyPolicyFilters([]Candidate{ok}, diag)
+	kept = applyPolicyFilters([]Candidate{ok}, reg, diag)
 	if len(kept) != 1 {
 		t.Fatal("legitimate simplification must survive")
 	}
@@ -164,13 +191,14 @@ func TestMapReviewCandidatesResolvesEvidence(t *testing.T) {
 	_ = rc
 	layerByFile := map[string]int{"cmd/app.go": 2, "old.go": 3}
 
-	// New-side evidence anchors to the range start.
+	// New-side evidence anchors to the candidate's verified exact line
+	// (QALAMIO-75) — never the hunk start.
 	findings := mapReviewCandidates([]Candidate{revCandidate()}, reg, layerByFile, func(string) {})
 	if len(findings) != 1 {
 		t.Fatal("expected one finding")
 	}
 	f := findings[0]
-	if f.ID != "REV-1" || f.File != "cmd/app.go" || f.Line != 1 || f.LayerID != 2 || f.Severity != "major" {
+	if f.ID != "REV-1" || f.File != "cmd/app.go" || f.Line != 6 || f.LayerID != 2 || f.Severity != "major" {
 		t.Fatalf("mapping wrong: %+v", f)
 	}
 	if !strings.Contains(strings.Join(f.Labels, ","), "Correctness") {

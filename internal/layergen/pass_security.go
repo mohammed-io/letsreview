@@ -57,7 +57,7 @@ func (SecurityPass) Run(ctx context.Context, env passEnv) error {
 		return p.failPass(PassSecurity, fmt.Errorf("security pass produced invalid output: %w", err))
 	}
 	diag := func(msg string) { p.opts.progress(msg) }
-	kept = applyPolicyFilters(kept, diag)
+	kept = applyPolicyFilters(kept, reg, diag)
 	second := p.runCorroboration(ctx, PassSecuritySecond, p.opts.SecuritySecond, st, kept, NeedsSecuritySecondOpinion(p.reviewCtx, kept))
 	kept = reconcile(kept, second, reg, diag)
 	p.mu.Lock()

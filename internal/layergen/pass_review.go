@@ -58,7 +58,7 @@ func (ReviewPass) Run(ctx context.Context, env passEnv) error {
 		return p.failPass(PassReview, fmt.Errorf("review pass produced invalid output: %w", err))
 	}
 	diag := func(msg string) { p.opts.progress(msg) }
-	kept = applyPolicyFilters(kept, diag)
+	kept = applyPolicyFilters(kept, reg, diag)
 	second := p.runCorroboration(ctx, PassReviewSecond, p.opts.ReviewSecond, st, kept, NeedsReviewSecondOpinion(p.reviewCtx, kept))
 	kept = reconcile(kept, second, reg, diag)
 	p.mu.Lock()
