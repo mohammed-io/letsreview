@@ -274,7 +274,7 @@ lands:
 | `layers` | capability grouping via manifest file IDs (titles, descriptions only — no prose, for speed) | `agy` · `gemini-3.8-flash-low` | layers JSON (grouping) |
 | `describe` | per-hunk change digests with attention severity, per-file one-line summaries, two-sentence domain-language overview summary | `agy` · `gemini-3.8-flash-low` | merges into the layers JSON |
 | `security` | whole-diff security analysis (High/Critical concerns only in the current schema) | `agy` · `gemini-3.8-flash-low` | security JSON |
-| `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger | `agy` · `gemini-3.8-flash-low` | review JSON |
+| `review` | correctness/performance defects plus up to three optional simplifications, each with a concrete trigger, exact-line anchor, and a verification step | `agy` · `gemini-3.8-flash-low` | review JSON |
 | `diagrams` | sequence diagrams per capability layer (QALAMIO-55: its own pass, parallel with describe; failure never fails the run — the pass row keeps its retry affordance) | `agy` · `gemini-3.8-flash-low` | merges into the findings JSON |
 
 Right after grouping lands, Go stages one more input for the downstream
@@ -320,9 +320,10 @@ packages, query vulnerability services, or execute suspicious code.
 
 Current schema limitations: security concerns can only represent High/Critical
 severity (moderate issues are not representable until the evidence schema
-lands), and review findings anchor to new-file lines only — a defect purely
-triggered by deleted code has no valid anchor and is omitted rather than
-guessed. Unavailable context is a coverage limitation, never a clean result.
+lands). Findings on deleted code anchor to the recorded insertion point
+instead of a guessed new-file line; an unanchorable new-side claim is
+withheld rather than misplaced. Unavailable context is a coverage
+limitation, never a clean result.
 The prompt does not certify security or complete dependency coverage; an empty
 concerns list means no supported High/Critical finding was emitted from the
 supplied evidence. These review instructions are not a runtime sandbox.
@@ -394,10 +395,11 @@ the server consumes via `--findings-json` and stores per run (QALAMIO-54).
   instead of being repaired
 - review candidates specify `primaryLine` for the offending new-side operation
   within `primaryEvidence`; the host validates it against parsed diff lines.
-  Older responses without it retain the hunk-start fallback; old-side findings
-  use insertion anchors. Visible context lines render findings inline, while
-  hidden or unavailable lines fall back to the file header. Persisted findings
-  keep their original anchors until Review is rerun
+  A new-side candidate without a verified line is dropped with a diagnostic —
+  never published at the hunk start (QALAMIO-75). Old-side findings anchor to
+  the recorded insertion point; whole-file deletions render at the top of the
+  file card. Persisted findings keep their original anchors until Review is
+  rerun
 - validates every reply against the server's JSON schemas, then stores
   the layers/summaries/diagrams and merged findings content in SQLite with
   the run row (QALAMIO-54) — that is what the UI serves after a restart.
@@ -914,13 +916,29 @@ fail the reviewer's submit.
 
 ## Review Findings
 
-With `--findings-json`, each finding (id, severity, file, line) renders
-inline in the diff under the exact line it reports, styled as a reviewer-bot
-comment with severity color (critical red, major orange, minor yellow,
-trivial gray), labels, and status. Findings whose line is context, collapsed,
-or truncated render once at the top of the file card. File headers show a
-findings-count chip; the overview Summary card lists all findings and each
-one links to its file inside the layer that contains it.
+With `--findings-json`, pipeline findings render as reviewer-bot comments,
+visually distinct from human comments. Each finding leads with its location
+and severity hierarchy: severity word (critical red, major orange, minor
+yellow, trivial gray), kind chip (Correctness, Performance, Security,
+Simplification), and file and line ("entire file" for file-level findings),
+followed by the title and a concise clamped explanation. The full detail
+(including suggested changes), verification, supporting labels, and the
+finding id sit behind a Details toggle, so the default list stays scannable.
+When the parsed diff contains the reported line, the card shows a short
+code-context snippet around it (deleted rows show their old-file content);
+file-level, collapsed, or out-of-diff findings get no snippet — context is
+never fabricated. Optional simplifications render as separate blue advice
+cards ("Informational", sorted after defects) so advice never reads as a
+confirmed defect. All controls are keyboard-reachable buttons with visible
+focus and meaningful labels.
+
+Findings are navigable by file and line: the overview Summary card groups
+findings by file with counts, and each finding's location button jumps to
+the files view at that exact line — the canvas centers and flashes the row
+with the finding rendered beneath it, and browser back returns to the
+overview. Findings whose line is context, collapsed, or truncated render
+inline where the diff allows or at the file card header. File headers show
+a findings-count chip.
 
 With layers data, each file card also offers a `Summaries N` toggle: the
 describe pass's per-hunk change digests, each with its new-file line range,

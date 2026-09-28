@@ -287,7 +287,7 @@ export type Route =
   | { name: "blast"; projectID?: string }
   | { name: "pipeline"; pass?: string; projectID?: string }
   | { name: "layer"; layerId: number; view?: "files" | "diagrams"; fileIndex?: number; projectID?: string }
-  | { name: "files"; file?: string; projectID?: string }
+  | { name: "files"; file?: string; /** Diff line to scroll to on arrival. */ line?: number; projectID?: string }
   | { name: "comments"; projectID?: string }
   | { name: "history"; projectID?: string };
 
@@ -317,8 +317,13 @@ export function routeToHash(r: Route): string {
       const q = params.length ? `?${params.join("&")}` : "";
       return `${base}${sep}layers/${r.layerId}${q}`;
     }
-    case "files":
-      return `${base}${sep}files${r.file ? `?file=${encodeURIComponent(r.file)}` : ""}`;
+    case "files": {
+      const params: string[] = [];
+      if (r.file) params.push(`file=${encodeURIComponent(r.file)}`);
+      if (r.line) params.push(`line=${r.line}`);
+      const q = params.length ? `?${params.join("&")}` : "";
+      return `${base}${sep}files${q}`;
+    }
     case "comments":
       return `${base}${sep}comments`;
     case "history":
@@ -348,7 +353,13 @@ export function parseHash(hash: string): Route {
   if (rest === "history") return { name: "history", projectID };
   if (rest === "files" || rest.startsWith("files?")) {
     const params = new URLSearchParams(rest.split("?")[1] ?? "");
-    return { name: "files", file: params.get("file") ?? undefined, projectID };
+    const line = params.get("line");
+    return {
+      name: "files",
+      file: params.get("file") ?? undefined,
+      line: line ? Number(line) : undefined,
+      projectID,
+    };
   }
   const m = rest.match(/layers\/(\d+)/);
   if (m) {
@@ -359,8 +370,10 @@ export function parseHash(hash: string): Route {
     const file = params.get("file");
     // URLSearchParams.get already percent-decodes values (incl. %2F), so do
     // NOT decode again — a second decode corrupts names containing "%".
-    if (view === "files")
-      return { name: "files", file: file ?? undefined, projectID };
+    if (view === "files") {
+      const line = params.get("line");
+      return { name: "files", file: file ?? undefined, line: line ? Number(line) : undefined, projectID };
+    }
     if (view === "diagrams") return { name: "layer", layerId, view: "diagrams", projectID };
     const fileIndex = params.get("fileIndex");
     return {

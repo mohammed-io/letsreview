@@ -101,6 +101,24 @@ export default function FilesPage({ file: fileProp }: { file?: string } = {}) {
     };
   }, [target]);
 
+  // With ?line=N (finding navigation, QALAMIO-73): once the card's canvas
+  // registers, center that row and flash it. The card effect above keeps the
+  // card itself in view while lazy mounts settle. Retries cover the gap
+  // until the canvas mounts; giving up silently just leaves the card-top
+  // view — the line may be in a collapsed range with no row to show.
+  const routeLine = route.name === "files" ? route.line : undefined;
+  useEffect(() => {
+    if (!target || !routeLine) return;
+    let tries = 0;
+    let timer: number | undefined;
+    const jump = () => {
+      if (scrollToCanvasLine(target, routeLine, "center")) return;
+      if (tries++ < 24) timer = window.setTimeout(jump, 250);
+    };
+    jump();
+    return () => window.clearTimeout(timer);
+  }, [target, routeLine]);
+
   // Publish the card display order so keyboard navigation (selection store)
   // walks the files top to bottom; unmounted cards are skipped by the
   // registry, matching the old DOM-only behavior.

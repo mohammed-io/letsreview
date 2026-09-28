@@ -1,10 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useStack, projectIDFromHash } from "../../lib/api";
+import { useStackFile } from "../../lib/layer-api";
 import { navigate } from "../../router";
-import { routeToHash, type Layer, type ReviewFinding } from "../../types";
+import { routeToHash, type ReviewFinding } from "../../types";
 import { Chip, Dot } from "../../ui/kit";
 import { IconChevronDown } from "../../ui/icons";
-import { PipelineBanner } from "../../components/PipelineStatus";
+import { EmptyPassHint, PipelineBanner } from "../../components/PipelineStatus";
+import { parseUnifiedDiff } from "../files/parseDiff";
+import { FindingBlock } from "../layer/blocks";
+import { findingContext, isSimplification } from "../layer/finding-context";
 
 const DOT_RED = "#f16a5f";
 const DOT_GRAY = "#3f3f46";
@@ -13,15 +17,99 @@ const DOT_ORANGE = "#fb923c";
 const fileChip =
   "rounded border border-ink-600 bg-ink-800 px-1.5 py-px font-mono text-2xs text-txt-mid";
 
-const findingLabelTone: Record<string, "red" | "orange" | "blue" | "green" | "neutral"> = {
-  Critical: "red",
-  "Needs author action": "orange",
-  Correctness: "blue",
-  "Quick win": "green",
-};
+const SEV_RANK: Record<string, number> = { critical: 0, major: 1, minor: 2, trivial: 3 };
 
-function stop(link: { preventDefault(): void }) {
-  link.preventDefault();
+/** Defects before optional simplifications; then severity, then line order. */
+function byTriage(a: ReviewFinding, b: ReviewFinding): number {
+  const advA = isSimplification(a) ? 1 : 0;
+  const advB = isSimplification(b) ? 1 : 0;
+  return advA - advB || (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) || a.line - b.line;
+}
+
+/** Jump to the finding's exact line in the files diff; back returns here. */
+function openFinding(f: ReviewFinding) {
+  navigate(
+    routeToHash({
+      name: "files",
+      file: f.file,
+      line: f.line || undefined,
+      projectID: projectIDFromHash() ?? undefined,
+    }),
+  );
+}
+
+/** One file's findings. The file's diff (single-file endpoint, cached) feeds
+ * the code-context previews; a file whose diff never loads still lists its
+ * findings — just without snippets. */
+function FindingFileGroup({
+  file,
+  findings,
+}: {
+  file: string;
+  findings: ReviewFinding[];
+}) {
+  const entry = useStackFile(file);
+  const sections = useMemo(
+    () => (entry.status === "ready" ? parseUnifiedDiff(entry.file.diff) : []),
+    [entry],
+  );
+  const slash = file.lastIndexOf("/");
+  const dir = slash === -1 ? "" : file.slice(0, slash + 1);
+  const base = slash === -1 ? file : file.slice(slash + 1);
+  return (
+    <div className="px-3 py-3">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 truncate font-mono text-xs" title={file}>
+          <span className="text-txt-faint">{dir}</span>
+          <span className="font-medium text-txt-hi">{base}</span>
+        </span>
+        <Chip tone="neutral">{findings.length}</Chip>
+      </div>
+      <div className="mt-2 flex flex-col gap-2">
+        {findings.map((f) => (
+          <FindingBlock
+            key={f.id}
+            finding={f}
+            showLine
+            context={findingContext(sections, f)}
+            onOpen={() => openFinding(f)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ReviewFindings() {
+  const entry = useStack();
+  if (entry.status !== "ready") return null;
+  const findings = [...entry.stack.findings].sort(byTriage);
+  // Grouped by file so a long path reads once and its findings stack under
+  // it, worst first within the group.
+  const groups = new Map<string, ReviewFinding[]>();
+  for (const f of findings) {
+    groups.set(f.file, [...(groups.get(f.file) ?? []), f]);
+  }
+  return (
+    <div className="mt-4 divide-y divide-ink-700 rounded-lg border border-ink-700">
+      <SubCardHeader
+        dotColor={DOT_RED}
+        title="Review findings"
+        right={<Chip tone="neutral">{findings.length}</Chip>}
+      />
+      {findings.length === 0 ? (
+        <div className="flex flex-col gap-2 px-3 py-3">
+          {/* Queued / running / failed / previous-run banner; EmptyPassHint
+              adds the completed-but-empty case, so a clean pass never reads
+              as a failed one. */}
+          <PipelineBanner passName="review" what="Review findings" />
+          <EmptyPassHint passName="review" what="review findings" label="Generate findings" />
+        </div>
+      ) : (
+        [...groups.entries()].map(([file, fs]) => <FindingFileGroup key={file} file={file} findings={fs} />)
+      )}
+    </div>
+  );
 }
 
 function SubCardHeader({
@@ -38,83 +126,6 @@ function SubCardHeader({
       <Dot color={dotColor} />
       <span className="text-sm font-medium text-txt-hi">{title}</span>
       {right ? <span className="ml-auto">{right}</span> : null}
-    </div>
-  );
-}
-
-const severityClass: Record<string, string> = {
-  critical: "text-crit",
-  major: "text-major",
-  minor: "text-minor",
-  trivial: "text-txt-faint",
-};
-
-/** Jump to the file a finding reports, inside the layer that holds it. */
-function openFinding(f: ReviewFinding, layers: Layer[]) {
-  // The findings JSON's layerId can drift from the live grouping (the branch
-  // moved on); resolve the layer that actually contains the file.
-  const layerId = layers.find((l) => l.files.some((x) => x.path === f.file))?.id ?? f.layerId;
-  navigate(
-    routeToHash({
-      name: "files",
-      file: f.file,
-      projectID: projectIDFromHash() ?? undefined,
-    }),
-  );
-}
-
-function ReviewFindings() {
-  const entry = useStack();
-  if (entry.status !== "ready") return null;
-  // Highest severity first; ties broken by file, then line.
-  const SEV_RANK: Record<string, number> = { critical: 0, major: 1, minor: 2, trivial: 3 };
-  const findings = [...entry.stack.findings].sort(
-    (a, b) =>
-      (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
-      a.file.localeCompare(b.file) ||
-      a.line - b.line,
-  );
-  return (
-    <div className="mt-4 divide-y divide-ink-700 rounded-lg border border-ink-700">
-      <SubCardHeader
-        dotColor={DOT_RED}
-        title="Review findings"
-        right={<Chip tone="neutral">{findings.length}</Chip>}
-      />
-      {findings.length === 0 ? (
-        <div className="px-3 py-3">
-          <PipelineBanner passName="review" what="Review findings" />
-        </div>
-      ) : null}
-      {findings.map((f) => (
-        <button
-          key={f.id}
-          type="button"
-          onClick={() => openFinding(f, entry.stack.layers)}
-          title="Open the file in its layer"
-          className="block w-full px-3 py-3 text-left transition-colors hover:bg-ink-800/60"
-        >
-          <div className="flex items-center gap-1.5">
-            <div className={`text-2xs font-semibold uppercase ${severityClass[f.severity] ?? "text-txt-faint"}`}>
-              {f.severity}
-            </div>
-            <span className="font-mono text-[10px] text-txt-faint">{f.id}</span>
-          </div>
-          <p className="mt-1 text-sm font-medium text-txt-hi">{f.title}</p>
-          <p className="mt-0.5 line-clamp-2 text-sm text-txt-mid">{f.detail}</p>
-          <div className="mt-2 font-mono text-xs text-acc-blue">
-            {f.file} · L{f.line}
-          </div>
-          <div className="mt-2 flex gap-1.5">
-            {f.labels.map((l) => (
-              <Chip key={l} tone={findingLabelTone[l] ?? "neutral"}>
-                {l}
-              </Chip>
-            ))}
-            <Chip tone="neutral">Layer {f.layerId}</Chip>
-          </div>
-        </button>
-      ))}
     </div>
   );
 }
