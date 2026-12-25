@@ -14,7 +14,7 @@ func testStagedRun(t *testing.T) stagedRun {
 	if err := os.Mkdir(inputs, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return stagedRun{Dir: dir, InputsDir: inputs, ScratchDir: filepath.Join(dir, "scratch")}
+	return stagedRun{Dir: dir, InputsDir: inputs, OutputDir: filepath.Join(dir, "output")}
 }
 
 func TestIsAgyRunner(t *testing.T) {

@@ -33,6 +33,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/mohammed-io/letsreview/internal/sandbox"
 )
 
 // ---------------------------------------------------------------------------
@@ -197,7 +199,7 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 	switch {
 	case strings.Contains(base, "agy"):
 		return HarnessCaps{
-			Name:             "agy",
+			Name:             sandbox.HarnessAgy,
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
 			PromptDelivery:   PromptFileRef,
@@ -219,7 +221,7 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 		}, nil
 	case strings.Contains(base, "codex"):
 		return HarnessCaps{
-			Name:             "codex",
+			Name:             sandbox.HarnessCodex,
 			StructuredOutput: true,
 			ReadOnlySandbox:  true,
 			// codex exec reads the prompt from stdin and appends it as a
@@ -242,12 +244,13 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 				if c.Reasoning != "" {
 					args = append(args, "-c", "model_reasoning_effort="+c.Reasoning)
 				}
+				args = append(args, codexMCPOverrides(c)...)
 				return args
 			},
 		}, nil
 	case strings.Contains(base, "opencode"):
 		return HarnessCaps{
-			Name:             "opencode",
+			Name:             sandbox.HarnessOpencode,
 			StructuredOutput: true,
 			// No sandbox facility: opencode runs prompts without tool
 			// restrictions unless the operator configures them. Review
@@ -282,6 +285,40 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 		return HarnessCaps{}, fmt.Errorf(
 			"harness %q cannot enforce review-only execution and fails closed; supported harnesses: agy (1.2.8+: --sandbox), codex (exec -s read-only), opencode (run --format json, no sandbox facility). "+
 				"Install a supported harness or point --*-bin at one", bin)
+	}
+}
+
+// codexMCPOverrides declares the letsreview-append MCP server on the codex
+// command line (QALAMIO-77 rev 2). Codex stages no config file —
+// relocating CODEX_HOME would move auth — so the argv carries the server
+// as inline -c TOML overrides, pinned to the same resolved binary the
+// staged configs declare:
+//
+//	-c mcp_servers.letsreview-append.command=/abs/bin
+//	-c mcp_servers.letsreview-append.args=["serve","--sandbox","/runDir"]
+//
+// The -c value is parsed as TOML with a literal-string fallback
+// (codex-cli --help): an absolute path never parses as TOML, so the
+// unquoted command rides the documented string fallback, while the args
+// value is an inline TOML array. Two -c flags sharing the
+// mcp_servers.<name> table merge — verified live against codex-cli
+// 0.157.1 via `codex mcp get letsreview-append -c ...`, which shows
+// command and args together; the single-inline-table form
+// `-c mcp_servers.<name>={ command = "...", args = [...] }` works too,
+// but the split form matches the docs' own dotted-leaf examples.
+// Overrides ride only when the staging funnel pinned the run (display-only
+// configs and tests leave the fields empty, keeping today's argv).
+func codexMCPOverrides(c RunnerConfig) []string {
+	if c.sandboxDir == "" || c.appendBin == "" {
+		return nil
+	}
+	argsJSON, err := json.Marshal(sandbox.AppendServeArgs(c.sandboxDir))
+	if err != nil {
+		return nil // []string marshaling cannot fail; guarded for symmetry
+	}
+	return []string{
+		"-c", "mcp_servers." + sandbox.AppendServerName + ".command=" + c.appendBin,
+		"-c", "mcp_servers." + sandbox.AppendServerName + ".args=" + string(argsJSON),
 	}
 }
 
@@ -364,85 +401,43 @@ func rejectRepoRelativeBin(bin, repoPath string) error {
 // ---------------------------------------------------------------------------
 
 // stageRunDir creates the private per-run directory holding the staged
-// agent-facing inputs (inputs/, mode 0700) and the agent-writable scratch
-// directory (scratch/, mode 0700). Nothing else in the temp tree belongs to
-// the run.
-func stageRunDir() (runDir, inputsDir, scratchDir string, err error) {
-	runDir, err = os.MkdirTemp("", "letsreview-run-")
+// agent-facing inputs (inputs/, mode 0700) and the agent-writable output
+// directory (output/, mode 0700). It delegates to sandbox.Bootstrap — the
+// single lifecycle owner — so the tree layout (including the pre-created
+// empty output/result.jsonl) always matches the staging funnel. Nothing
+// else in the temp tree belongs to the run.
+func stageRunDir() (runDir, inputsDir, outputDir string, err error) {
+	sb, err := sandbox.Bootstrap(nil)
 	if err != nil {
-		return "", "", "", fmt.Errorf("create run dir: %w", err)
+		return "", "", "", err
 	}
-	for _, sub := range []struct{ name string }{{"inputs"}, {"scratch"}} {
-		if err := os.Mkdir(filepath.Join(runDir, sub.name), 0o700); err != nil {
-			os.RemoveAll(runDir)
-			return "", "", "", fmt.Errorf("create run %s dir: %w", sub.name, err)
-		}
-	}
-	return runDir, filepath.Join(runDir, "inputs"), filepath.Join(runDir, "scratch"), nil
+	return sb.Dir, sb.InputsDir, sb.OutputDir, nil
 }
 
 // stageFile writes one agent-facing input into dir with 0600 permissions.
-// Names must be plain relative filenames: path separators, "..", and
-// control characters are rejected so a hostile name cannot escape the
-// staged directory or smuggle terminal escapes into displayed paths.
+// It delegates to sandbox.StageFile: names must be plain relative
+// filenames, and path separators, "..", and control characters are
+// rejected so a hostile name cannot escape the staged directory or smuggle
+// terminal escapes into displayed paths.
 func stageFile(dir, name string, data []byte) (string, error) {
-	if name == "" || strings.ContainsRune(name, '/') || strings.ContainsRune(name, os.PathSeparator) {
-		return "", fmt.Errorf("staged file name must be a plain relative name, got %q", name)
-	}
-	if name == "." || name == ".." || strings.Contains(name, "..") {
-		return "", fmt.Errorf("staged file name must not traverse directories, got %q", name)
-	}
-	if err := rejectControlChars(name); err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name)
-	if !withinPath(dir, path) {
-		return "", fmt.Errorf("staged path %q escapes the run directory", name)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return "", fmt.Errorf("stage %s: %w", name, err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return "", fmt.Errorf("stage %s: %w", name, err)
-	}
-	// The staged tree is created by us and must contain only regular
-	// files: a symlink here would hand the agent a path outside the
-	// staged inputs.
-	st, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("stage %s: %w", name, err)
-	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("staged %s is not a regular file", name)
-	}
-	return path, nil
+	return sandbox.StageFile(dir, name, data)
 }
 
 // rejectControlChars refuses control characters (and the Unicode bidi
 // overrides that can visually reorder paths) in displayed/staged paths.
+// It delegates to sandbox.RejectControlChars, the single owner of the
+// path-safety checks.
 func rejectControlChars(s string) error {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || r == 0x202e || r == 0x202d {
-			return fmt.Errorf("path %q contains control characters", s)
-		}
-	}
-	return nil
+	return sandbox.RejectControlChars(s)
 }
 
 // withinPath reports whether path is root or lies under root, after both
-// are made absolute and cleaned. Symlink resolution is the caller's job;
-// staging never creates symlinks, and reads outside the staged root are
-// denied by the OS profile regardless of what a symlink points at.
+// are made absolute and cleaned. It delegates to sandbox.WithinPath.
+// Symlink resolution is the caller's job; staging never creates symlinks,
+// and reads outside the staged root are denied by the OS profile
+// regardless of what a symlink points at.
 func withinPath(root, path string) bool {
-	absRoot, err1 := filepath.Abs(root)
-	absPath, err2 := filepath.Abs(path)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	if absRoot == absPath {
-		return true
-	}
-	return strings.HasPrefix(absPath, absRoot+string(os.PathSeparator))
+	return sandbox.WithinPath(root, path)
 }
 
 // ---------------------------------------------------------------------------

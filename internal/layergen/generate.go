@@ -17,6 +17,7 @@ import (
 
 	"github.com/mohammed-io/letsreview/internal/changestack"
 	"github.com/mohammed-io/letsreview/internal/gitdiff"
+	"github.com/mohammed-io/letsreview/internal/sandbox"
 )
 
 //go:embed prompts/review-policy.txt
@@ -206,9 +207,9 @@ func (o Options) diffRequest() gitdiff.Request {
 
 // runners resolves the agent adapter per pass. Harness and model switch per
 // pass via flags (per-pass, else shared) or env (per-pass, else shared);
-// every pass defaults to agy/gemini. scratchDir is the agent-writable
+// every pass defaults to agy/gemini. outputDir is the agent-writable
 // per-run directory (empty before staging / for display-only use).
-func (o Options) runners(diffPath, scratchDir string) map[PassName]RunnerConfig {
+func (o Options) runners(diffPath, outputDir string) map[PassName]RunnerConfig {
 	timeout := o.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTime
@@ -229,9 +230,9 @@ func (o Options) runners(diffPath, scratchDir string) map[PassName]RunnerConfig 
 				}
 				return filepath.Dir(diffPath)
 			}(),
-			ScratchDir: scratchDir,
-			RepoPath:   o.RepoPath,
-			Timeout:    timeout,
+			OutputDir: outputDir,
+			RepoPath:  o.RepoPath,
+			Timeout:   timeout,
 		}
 	}
 	return map[PassName]RunnerConfig{
@@ -241,6 +242,58 @@ func (o Options) runners(diffPath, scratchDir string) map[PassName]RunnerConfig 
 		PassReview:   mk(o.ReviewBin, o.ReviewModel, "REVIEW_BIN", "REVIEW_MODEL", DefaultBin, DefaultModel),
 		PassDiagrams: mk(o.DiagramsBin, o.DiagramsModel, "DIAGRAMS_BIN", "DIAGRAMS_MODEL", DefaultBin, DefaultModel),
 	}
+}
+
+// runnersFor resolves the per-pass adapters for one staged run: the
+// Options.adapters above plus the sandbox pinning (run directory root and
+// resolved append binary) the codex argv builder needs to declare the
+// append MCP server inline (QALAMIO-77 rev 2).
+func (o Options) runnersFor(st stagedRun) map[PassName]RunnerConfig {
+	runners := o.runners(st.DiffPath, st.OutputDir)
+	for name, r := range runners {
+		r.sandboxDir = st.Dir
+		r.appendBin = st.AppendBin
+		runners[name] = r
+	}
+	return runners
+}
+
+// mcpHarnesses returns the canonical names of every harness this run may
+// launch: the five per-pass adapters plus the second-opinion
+// corroborators (when configured). The sandbox stages MCP configs only
+// for these, so unused harnesses never leave wiring in the run tree.
+// Known-harness validation happens here in passing; validateRunners
+// already fails the run earlier on unknown or unsupported harnesses, so
+// an error here is belt and braces for staging paths that skip it.
+func (o Options) mcpHarnesses() ([]string, error) {
+	seen := map[string]bool{}
+	var names []string
+	add := func(bin string) error {
+		caps, err := harnessCaps(bin)
+		if err != nil {
+			return err
+		}
+		if !seen[caps.Name] {
+			seen[caps.Name] = true
+			names = append(names, caps.Name)
+		}
+		return nil
+	}
+	for _, r := range o.runners("", "") {
+		if err := add(r.Bin); err != nil {
+			return nil, err
+		}
+	}
+	for _, cfg := range []SecondOpinionConfig{o.SecuritySecond, o.ReviewSecond} {
+		if cfg == (SecondOpinionConfig{}) {
+			continue // unset: main.go resolves the documented defaults
+		}
+		if err := add(cfg.Bin); err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // validateRunners enforces the review-only policy before any launch: every
@@ -383,7 +436,7 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 		return p.outcome(), err
 	}
 
-	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	runners := p.opts.runnersFor(st)
 	env := passEnv{p: p, st: st, runners: runners}
 
 	// Layering runs first, alone: describe, security and review findings
@@ -540,7 +593,7 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.mu.Unlock()
 	p.persist()
 
-	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	runners := p.opts.runnersFor(st)
 	env := passEnv{p: p, st: st, runners: runners}
 	// Layering first, alone (same order as a fresh run): the parallel
 	// tier waits for grouping. When the retry keeps upstream layers,
@@ -610,7 +663,7 @@ var ErrPassRunning = errors.New("pass is already running")
 // RetryPass re-runs exactly one pass against the run's immutable snapshot,
 // even while sibling passes are still running. Only the target pass is
 // reset; siblings keep their states, attempts, and errors. The retry gets
-// its own staged workspace (own scratch dir), so it never shares agent
+// its own staged workspace (own output dir), so it never shares agent
 // writable state with in-flight siblings; live grouping, manifest, and
 // evidence stay untouched because the bytes are identical. Security,
 // review, and describe re-merge findings afterwards so the UI picks up the
@@ -704,7 +757,7 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 		}
 	}
 
-	runners := p.opts.runners(st.DiffPath, st.ScratchDir)
+	runners := p.opts.runnersFor(st)
 	pass := p.pass(name)
 	if pass == nil {
 		return p.outcome(), fmt.Errorf("unknown pass %q", name)
@@ -738,17 +791,34 @@ func (p *Pipeline) retryBlocked(err error) (Outcome, error) {
 	return p.outcome(), err
 }
 
-// fileIndexJSON renders the compact per-file identity index the layering
-// pass groups from: ids, paths, statuses, counts — nothing else.
+// fileIndexJSON renders the content-bearing per-file index the layering
+// pass groups from: ids, paths, statuses, counts, each file's full unified
+// diff section, and its hunks (new-file range plus test_file: true/false
+// on every hunk, true only when the entire hunk is test code). One file
+// object per line: agent read tools commonly truncate long lines (a
+// 359-file compact index is a single 37KB line), so every entry must sit
+// on its own line with newlines escaped inside the JSON to stay readable
+// by every harness.
 func fileIndexJSON(files []ManifestFile) []byte {
 	var b bytes.Buffer
-	b.WriteString("[")
+	b.WriteString("[\n")
 	for i, mf := range files {
-		if i > 0 {
+		diff, _ := json.Marshal(mf.Diff)
+		fmt.Fprintf(&b, `  {"id":%q,"path":%q,"status":%q,"added":%d,"deleted":%d,"diff":%s,"hunks":[`,
+			mf.ID, mf.Path, mf.Status, mf.Added, mf.Deleted, diff)
+		for hi, mh := range mf.Hunks {
+			if hi > 0 {
+				b.WriteString(",")
+			}
+			// The boolean is emitted on every hunk so consumers can read
+			// hunk.test_file without a presence check.
+			fmt.Fprintf(&b, `{"range":[%d,%d],"test_file":%t}`, mh.Range[0], mh.Range[1], mh.TestFile)
+		}
+		b.WriteString("]}")
+		if i < len(files)-1 {
 			b.WriteString(",")
 		}
-		fmt.Fprintf(&b, `{"id":%q,"path":%q,"status":%q,"added":%d,"deleted":%d}`,
-			mf.ID, mf.Path, mf.Status, mf.Added, mf.Deleted)
+		b.WriteString("\n")
 	}
 	b.WriteString("]")
 	return b.Bytes()
@@ -840,6 +910,9 @@ func reviewArtifact(findings []changestack.Finding) map[string]any {
 // asks for it. It shares the snapshot identity and prompt policy, never
 // sees the primary candidates, and can never break the primary result: a
 // timeout, failure, or invalid output only means "no corroboration".
+// Corroboration reuses the stdout transport unchanged (useWAL=false): the
+// shared WAL stays primary-only, so corroboration rows can never fold
+// against primary rows and self-mark them corroborated.
 func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg SecondOpinionConfig, st stagedRun, primary []Candidate, trigger bool) []Candidate {
 	mode := p.opts.SecondOpinion
 	if mode == "" {
@@ -862,15 +935,18 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 	runnerCfg := RunnerConfig{
 		Bin: cfg.Bin, Model: cfg.Model, Reasoning: cfg.Reasoning,
 		DiffPath: st.DiffPath, WorkspaceDir: st.InputsDir,
-		ScratchDir: st.ScratchDir, RepoPath: p.opts.RepoPath,
+		OutputDir: st.OutputDir, RepoPath: p.opts.RepoPath,
 		Timeout: p.opts.Timeout,
+		// Pin the run like runnersFor does, so a codex corroborator's argv
+		// declares the same staged append server as the primary passes.
+		sandboxDir: st.Dir, appendBin: st.AppendBin,
 	}
 	runner := p.execFor(pass, runnerCfg)
 	tmpl := reviewPrompt
 	if pass == PassSecuritySecond {
 		tmpl = securityPrompt
 	}
-	keep, _, err := p.collectLayerCandidates(ctx, runner, st, pass, tmpl)
+	keep, _, err := p.collectLayerCandidates(ctx, runner, st, pass, tmpl, false)
 	if err != nil {
 		p.opts.progress(fmt.Sprintf("%s second opinion partial failure (primary findings stand): %v", pass, err))
 	}
@@ -1053,14 +1129,25 @@ func (s *passLogStreamer) flush() {
 
 // stagedRun is the private per-run workspace handed to agent subprocesses:
 // inputs/ holds the only review bytes the agent may read (diff, validated
-// layers), scratch/ is the only place it may write. The whole tree is
+// layers), output/ is the only place it may write. The whole tree is
 // removed when the run finishes; agent-facing inputs never live in a broad
 // temp directory, the home directory, or the repository.
 type stagedRun struct {
-	Dir        string
-	InputsDir  string
-	ScratchDir string
-	DiffPath   string
+	Dir       string
+	InputsDir string
+	OutputDir string
+	// ResultPath is the pre-created empty WAL file (output/result.jsonl),
+	// owned by the sandbox lifecycle. Nothing reads it yet — the stdout
+	// extraction path is unchanged — but every staged run now carries it
+	// so the WAL fold seam has a stable path to target.
+	ResultPath string
+	// AppendBin is the absolute letsreview-append binary resolved at
+	// staging time (sandbox.StageMCPConfigs), the same path the staged
+	// per-harness MCP configs declare; runnersFor pins it onto every
+	// adapter so codex's argv overrides cannot disagree with the staged
+	// configs.
+	AppendBin string
+	DiffPath  string
 	// DiffText is bounded for Describe; RawDiffText remains exact for
 	// per-layer JSONL Security, Review, and Diagrams inputs.
 	DiffText      string
@@ -1069,45 +1156,74 @@ type stagedRun struct {
 	DocumentsJSON []byte
 }
 
-func (s stagedRun) remove() { os.RemoveAll(s.Dir) }
+func (s stagedRun) remove() {
+	// Temporary QALAMIO-80 debug aid: LETSREVIEW_KEEP_RUN=1 keeps the run
+	// directory (inputs/, output/, .agents/) for post-run inspection.
+	if os.Getenv("LETSREVIEW_KEEP_RUN") != "" {
+		fmt.Fprintf(os.Stderr, "letsreview: debug keep of run dir %s\n", s.Dir)
+		return
+	}
+	os.RemoveAll(s.Dir)
+}
 
 // stageInputsFromRaw stages already-rendered diff bytes into a private
 // 0700 run directory: the diff, the derived trusted manifest, and nothing
 // else. Deterministic — the same bytes always produce the same manifest.
+// The workspace lifecycle is owned by sandbox.Bootstrap: it creates the
+// run/inputs/output directories and pre-creates the empty
+// output/result.jsonl WAL file, StageMCPConfigs stages the per-harness
+// MCP configs declaring the append server, and every staged input goes
+// through the sandbox handle, so this funnel never assembles the tree by
+// hand.
 func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (stagedRun, *ReviewContext, DiffManifest, error) {
-	runDir, inputs, scratch, err := stageRunDir()
+	sb, err := sandbox.Bootstrap(nil)
 	if err != nil {
 		return stagedRun{}, nil, DiffManifest{}, err
+	}
+	fail := func(err error) (stagedRun, *ReviewContext, DiffManifest, error) {
+		sb.Close()
+		return stagedRun{}, nil, DiffManifest{}, err
+	}
+	// Per-harness MCP wiring (QALAMIO-77 rev 2): stage the configs each
+	// harness this run may launch auto-discovers, declaring the
+	// letsreview-append stdio server rooted at this run. Fails closed when
+	// the append binary cannot be located — the run has no report
+	// transport without it — and the resolved binary pins every adapter
+	// built from this run so codex's argv overrides match the staged
+	// configs.
+	harnesses, err := p.opts.mcpHarnesses()
+	if err != nil {
+		return fail(err)
+	}
+	appendBin, err := sb.StageMCPConfigs(harnesses)
+	if err != nil {
+		return fail(err)
 	}
 	// The model-facing diff is bounded (see boundDiff): a branch-wide scope
 	// can reach megabytes, which the fast reviewer cannot ingest. The
 	// manifest below is always built from the full diff and stays
 	// authoritative; elisions are marked in place.
 	bounded := boundDiff([]byte(raw), maxDiffBytes, maxDiffFileBytes)
-	diffPath, err := stageFile(inputs, "review.diff", bounded)
+	diffPath, err := sb.StageInput("review.diff", bounded)
 	if err != nil {
-		os.RemoveAll(runDir)
-		return stagedRun{}, nil, DiffManifest{}, err
+		return fail(err)
 	}
 	reviewCtx := BuildReviewContext(raw, DefaultContextBudget)
 	reviewCtx.recordContentCoverage([]byte(raw), bounded)
 	if len(reviewCtx.Omitted) > 0 {
 		p.opts.progress(fmt.Sprintf("partial review coverage: %d files have truncated or omitted diff content; the evidence index retains every file", len(reviewCtx.Omitted)))
 	}
-	if _, err := stageFile(inputs, "manifest.json", reviewCtx.JSON()); err != nil {
-		os.RemoveAll(runDir)
-		return stagedRun{}, nil, DiffManifest{}, err
+	if _, err := sb.StageInput("manifest.json", reviewCtx.JSON()); err != nil {
+		return fail(err)
 	}
 	manifest, err := BuildManifest(raw)
 	if err != nil {
-		os.RemoveAll(runDir)
-		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("build manifest: %w", err)
+		return fail(fmt.Errorf("build manifest: %w", err))
 	}
 	// Compact per-file index for the layering pass: grouping needs only
 	// identity and counts, not the manifest's full payload.
-	if _, err := stageFile(inputs, "file-index.json", fileIndexJSON(manifest.Files)); err != nil {
-		os.RemoveAll(runDir)
-		return stagedRun{}, nil, DiffManifest{}, err
+	if _, err := sb.StageInput("file-index.json", fileIndexJSON(manifest.Files)); err != nil {
+		return fail(err)
 	}
 
 	var documents []string
@@ -1121,22 +1237,22 @@ func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (sta
 			}
 		}
 		if err == nil {
-			documents, err = restoreDocumentation(inputs, data)
+			documents, err = restoreDocumentation(sb.InputsDir, data)
 		}
 	} else {
-		documents, err = stageDocumentation(p.opts.RepoPath, inputs)
+		documents, err = stageDocumentation(p.opts.RepoPath, sb.InputsDir)
 	}
 	if err != nil {
-		os.RemoveAll(runDir)
+		sb.Close()
 		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("stage documentation: %w", err)
 	}
-	st := stagedRun{Dir: runDir, InputsDir: inputs, ScratchDir: scratch, DiffPath: diffPath, DiffText: string(bounded), RawDiffText: raw, DocumentPaths: documents}
+	st := stagedRun{Dir: sb.Dir, InputsDir: sb.InputsDir, OutputDir: sb.OutputDir, ResultPath: sb.ResultPath, AppendBin: appendBin, DiffPath: diffPath, DiffText: string(bounded), RawDiffText: raw, DocumentPaths: documents}
 	st.DocumentsJSON, err = encodeDocumentation(st)
 	if err == nil {
-		_, err = stageFile(inputs, "project-documents.json", st.DocumentsJSON)
+		_, err = sb.StageInput("project-documents.json", st.DocumentsJSON)
 	}
 	if err != nil {
-		st.remove()
+		sb.Close()
 		return stagedRun{}, nil, DiffManifest{}, err
 	}
 	return st, reviewCtx, manifest, nil

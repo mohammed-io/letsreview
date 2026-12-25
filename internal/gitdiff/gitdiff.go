@@ -37,7 +37,11 @@ type File struct {
 	Status    string `json:"status"`
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
-	Hunks     []Hunk `json:"hunks"`
+	// Raw is this file's unified diff section verbatim, starting at its
+	// "diff --git" header. Never serialized in API payloads (json:"-"),
+	// only consumed by index/manifest construction.
+	Raw   string `json:"-"`
+	Hunks []Hunk `json:"hunks"`
 }
 
 type Hunk struct {
@@ -225,6 +229,7 @@ func ParseUnified(diff string) []File {
 	files := []File{}
 	var current *File
 	var currentHunk *Hunk
+	var currentRaw []string
 	oldLine, newLine := 0, 0
 
 	flushHunk := func() {
@@ -236,6 +241,8 @@ func ParseUnified(diff string) []File {
 	flushFile := func() {
 		if current != nil {
 			flushHunk()
+			current.Raw = strings.Join(currentRaw, "\n")
+			currentRaw = nil
 			files = append(files, *current)
 			current = nil
 		}
@@ -248,10 +255,15 @@ func ParseUnified(diff string) []File {
 		if i == len(lines)-1 && raw == "" {
 			continue
 		}
+		isFileHeader := strings.HasPrefix(raw, "diff --git ")
+		if current != nil && !isFileHeader {
+			currentRaw = append(currentRaw, raw)
+		}
 		switch {
-		case strings.HasPrefix(raw, "diff --git "):
+		case isFileHeader:
 			flushFile()
 			current = &File{Status: "modified"}
+			currentRaw = []string{raw}
 			parts := strings.Fields(raw)
 			if len(parts) >= 4 {
 				current.OldPath = strings.TrimPrefix(parts[2], "a/")

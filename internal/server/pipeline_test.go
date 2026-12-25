@@ -86,10 +86,12 @@ func TestPipelineRetryRejectsUnknownPass(t *testing.T) {
 	}
 }
 
-// cannedAgent writes a script emitting canned pass JSON by prompt marker.
-// The name carries "agy" so the capability gate accepts it; the OS sandbox
-// wrapper is disabled because these tests exercise server plumbing, not
-// isolation (the boundary tests exercise isolation).
+// cannedAgent writes a script appending canned WAL rows per pass by prompt
+// marker (the output/result.jsonl is the only source of truth for
+// WAL-capable harnesses). The name carries "agy" so the capability gate
+// accepts it; the OS sandbox wrapper is disabled because these tests
+// exercise server plumbing, not isolation (the boundary tests exercise
+// isolation).
 func cannedAgent(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -97,26 +99,17 @@ func cannedAgent(t *testing.T) string {
 	}
 	path := filepath.Join(t.TempDir(), "canned-agy.sh")
 	script := "#!/bin/sh\n" +
+		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  cat <<'LAYERS'\n```json\n" +
-		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
-		"\n```\nLAYERS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  cat <<'DESCRIBE'\n```json\n" +
-		`{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}` +
-		"\n```\nDESCRIBE\n" +
+		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"s\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"t\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Pipe changes. Nothing risky.\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
-		"  cat <<'SEC'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[],"empty":true}` +
-		"\n```\nSEC\n" +
+		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"sec-none\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
-		"  cat <<'DIAGRAMS'\n```json\n" +
-		`{"diagrams":[{"layerId":1,"diagrams":[{"title":"Pipe flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Write the file"}]}]}]}` +
-		"\n```\nDIAGRAMS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"layer-1\",\"row\":\"diagram\",\"layerId\":1,\"diagrams\":[{\"title\":\"Pipe flow\",\"participants\":[\"Client\",\"Storage\"],\"messages\":[{\"from\":0,\"to\":1,\"label\":\"Write the file\"}]}]}' | append\n" +
 		"else\n" +
-		"  cat <<'REV'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[],"empty":true}` +
-		"\n```\nREV\n" +
+		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"rev-none\"}' | append\n" +
 		"fi\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -399,20 +392,15 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	// retrying review must reach attempt 2 while security never restarts.
 	hangSecurity := filepath.Join(t.TempDir(), "hang-security-agy.sh")
 	hangScript := "#!/bin/sh\n" +
+		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  cat <<'LAYERS'\n```json\n" +
-		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
-		"\n```\nLAYERS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  cat <<'DESCRIBE'\n```json\n" +
-		`{"files":[{"id":"file-1","summary":"s","summaries":[{"lines":[1,2],"severity":"low","text":"t"}]}],"summary":"Pipe changes. Nothing risky."}` +
-		"\n```\nDESCRIBE\n" +
+		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"s\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"t\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Pipe changes. Nothing risky.\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
 		"  sleep 12\n" +
 		"else\n" +
-		"  cat <<'REV'\n```json\n" +
-		`{"schemaVersion":2,"candidates":[],"empty":true}` +
-		"\n```\nREV\n" +
+		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"rev-none\"}' | append\n" +
 		"fi\n"
 	if err := os.WriteFile(hangSecurity, []byte(hangScript), 0o755); err != nil {
 		t.Fatal(err)

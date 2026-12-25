@@ -132,9 +132,9 @@ func TestRetryReusesSnapshotNotWorkingTree(t *testing.T) {
 func TestRetryFallsBackToFreshRunWhenSnapshotCorrupt(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	outDir := t.TempDir()
-		// Per-batch delivery: failing every security batch makes the first
-		// run error here, which is all these snapshot/retry scenarios need.
-		runner := &scriptedRunner{failSecurityN: 12}
+	// Per-batch delivery: failing every security batch makes the first
+	// run error here, which is all these snapshot/retry scenarios need.
+	runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,
@@ -220,9 +220,9 @@ func gitRepoWithLargeChange(t *testing.T) string {
 func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 	repo := gitRepoWithLargeChange(t)
 	outDir := t.TempDir()
-		// Per-batch delivery: failing every security batch makes the first
-		// run error here, which is all these snapshot/retry scenarios need.
-		runner := &scriptedRunner{failSecurityN: 12}
+	// Per-batch delivery: failing every security batch makes the first
+	// run error here, which is all these snapshot/retry scenarios need.
+	runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,
@@ -279,9 +279,9 @@ func TestRetryPersistsRawDiffForLargeDiffs(t *testing.T) {
 func TestRetryBlockedKeepsFailedStateVisible(t *testing.T) {
 	repo := gitRepoWithChanges(t)
 	outDir := t.TempDir()
-		// Per-batch delivery: failing every security batch makes the first
-		// run error here, which is all these snapshot/retry scenarios need.
-		runner := &scriptedRunner{failSecurityN: 12}
+	// Per-batch delivery: failing every security batch makes the first
+	// run error here, which is all these snapshot/retry scenarios need.
+	runner := &scriptedRunner{failSecurityN: 12}
 	opts := Options{
 		RepoPath: repo,
 		OutDir:   outDir,

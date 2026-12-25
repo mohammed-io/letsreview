@@ -43,16 +43,20 @@ const cannedDiagrams = "```json\n" + `{
  "diagrams":[{"layerId":1,"diagrams":[{"title":"Write flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Write the file"}]}]}]
 }` + "\n```\n"
 
-// fakeAgent writes a shell script that prints canned JSON per pass — the
-// layering prompt contains "coherent product capabilities", the describe
-// prompt contains "writes prose only", the security prompt contains
-// "attacker-controlled inputs", anything else gets the review shape — and
-// captures every invocation's argv (prompts included) so the test can
-// verify the pipeline rendered the right repo's diff. The script's name
-// carries "agy" so the capability check accepts it. Bulky payloads ride
-// staged @-references on agy (see bootstrap.go), so the script also
-// expands @path tokens against its working directory — the staged run
-// dir, exactly like agy does — into refs.txt for content assertions.
+// fakeAgent writes a shell script that appends canned WAL rows per pass —
+// the layering prompt contains "coherent product capabilities", the
+// describe prompt contains "writes prose only", the security prompt
+// contains "attacker-controlled inputs", anything else gets the review
+// shape — and captures every invocation's argv (prompts included) so the
+// test can verify the pipeline rendered the right repo's diff. The
+// script's name carries "agy" so the capability check accepts it. Bulky
+// payloads ride staged @-references on agy (see bootstrap.go), so the
+// script also expands @path tokens against its working directory — the
+// staged run dir, exactly like agy does — into refs.txt for content
+// assertions. The WAL is the only source of truth, so rows are appended
+// through letsreview-append semantics via the layergen AppendRows entry
+// point on the sandbox the run stages (located from the prompt's --sandbox
+// style run dir: the script runs inside it).
 func fakeAgent(t *testing.T, captureDir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -65,17 +69,22 @@ func fakeAgent(t *testing.T, captureDir string) string {
 		"  f=\"${ref#@}\"\n" +
 		"  if [ -f \"$f\" ]; then cat \"$f\" >> " + captureDir + "/refs.txt; fi\n" +
 		"done\n" +
+		// Resolve the sandbox the pass staged: the prompt names the run dir
+		// in its file-read exceptions; recover it from the staged inputs we
+		// sit beside (the pass runs with cwd = the run directory).
+		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Add new file content\",\"layerDescription\":\"Adds new.txt with two lines.\",\"summary\":\"Adds the file.\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  cat <<'DESCRIBE'\n" + cannedDescribe + "\nDESCRIBE\n" +
+		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"Adds the new file.\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"Adds two lines.\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Adds new.txt with two lines. Nothing risky in this change.\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
-		"  cat <<'SEC'\n" + cannedSecurity + "\nSEC\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"sec-1\",\"kind\":\"security\",\"severity\":\"major\",\"confidence\":\"high\",\"title\":\"Unvalidated path join\",\"detail\":\"e.g. when the caller supplies a relative path, the join escapes the base directory, so a traversal writes outside the intended folder. Fix: reject paths containing .. before joining.\",\"primaryEvidence\":\"e-1\",\"preconditions\":[\"attacker controls the path argument\"],\"remediation\":\"Validate the joined path stays within the base directory.\",\"verification\":\"Request a traversal path; the write must be rejected.\"}' | append\n" +
 		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
-		"  cat <<'DIAGRAMS'\n" + cannedDiagrams + "\nDIAGRAMS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"layer-1\",\"row\":\"diagram\",\"layerId\":1,\"diagrams\":[{\"title\":\"Write flow\",\"participants\":[\"Client\",\"Storage\"],\"messages\":[{\"from\":0,\"to\":1,\"label\":\"Write the file\"}]}]}' | append\n" +
 		"else\n" +
-		"  cat <<'REV'\n" + cannedReview + "\nREV\n" +
-		"fi\n"
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"rev-1\",\"kind\":\"correctness\",\"severity\":\"major\",\"confidence\":\"high\",\"title\":\"Dropped write loses the update\",\"detail\":\"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.\",\"primaryEvidence\":\"e-1\",\"primaryLine\":1,\"verification\":\"Write twice and read back; the second value must win.\"}' | append\n" +
+		"fi\n" +
+		"printf 'appended rows for this pass; see output/result.jsonl\\n'\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +452,7 @@ func failAfterLayers(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "flaky-agy.sh")
 	script := "#!/bin/sh\n" +
 		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  cat <<'LAYERS'\n" + cannedLayers + "\nLAYERS\n" +
+		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Add new file content\",\"layerDescription\":\"Adds new.txt with two lines.\",\"summary\":\"Adds the file.\"}' >> \"$PWD/output/result.jsonl\"\n" +
 		"else\n" +
 		"  echo 'boom: agent exploded' >&2\n" +
 		"  exit 1\n" +

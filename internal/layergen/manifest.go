@@ -22,14 +22,28 @@ type FileHints struct {
 	IsHousekeeping bool
 }
 
+// ManifestHunk is one changed hunk of a file: its new-file line range and
+// whether the entire hunk is test code (a test file, or a test-only hunk
+// inside another file). A hunk that mixes test and non-test changes is not
+// marked.
+type ManifestHunk struct {
+	Range    [2]int
+	TestFile bool
+}
+
 // ManifestFile is one changed file with its Go-computed facts.
 type ManifestFile struct {
-	ID         string
-	Path       string
-	OldPath    string
-	Status     string
-	Added      int
-	Deleted    int
+	ID      string
+	Path    string
+	OldPath string
+	Status  string
+	Added   int
+	Deleted int
+	// Diff is the verbatim unified diff section for this file, without the
+	// trailing newline. The content-bearing index embeds it so the model
+	// groups from the actual changes, not identity fields alone.
+	Diff       string
+	Hunks      []ManifestHunk
 	NewAnchors []int
 	OldAnchors []int
 	Hints      FileHints
@@ -74,7 +88,16 @@ func BuildManifest(raw string) (DiffManifest, error) {
 			Status:  f.Status,
 			Added:   f.Additions,
 			Deleted: f.Deletions,
+			Diff:    strings.TrimRight(f.Raw, "\n"),
 			Hints:   classifyFile(f.Path),
+		}
+		fileIsTest := mf.Hints.IsTest || isTestPath(f.Path)
+		for _, h := range f.Hunks {
+			lo, hi := hunkNewRange(h)
+			mf.Hunks = append(mf.Hunks, ManifestHunk{
+				Range:    [2]int{lo, hi},
+				TestFile: fileIsTest || hunkIsEntirelyTest(h),
+			})
 		}
 		for _, h := range f.Hunks {
 			for _, l := range h.Lines {

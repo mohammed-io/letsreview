@@ -332,9 +332,11 @@ func newRootCmd(ctx context.Context) *cobra.Command {
 			"(LAYERS_BIN/DESCRIBE_BIN/SECURITY_BIN/REVIEW_BIN, LAYERS_MODEL/DESCRIBE_MODEL/\n" +
 			"SECURITY_MODEL/REVIEW_MODEL env). Configuration files\n" +
 			"(~/.letsreview/config.toml, <repo>/.letsreview/config.toml) sit underneath\n" +
-			"these flags and above the environment. Supported harnesses: agy (--sandbox) and codex\n" +
-			"(exec -s read-only); others fail closed. Agents run read-only against\n" +
-			"staged inputs — they never execute tools, tests, or builds.",
+			"these flags and above the environment. Supported harnesses: agy (--sandbox),\n" +
+			"codex (exec -s read-only), and opencode (run --format json, no sandbox\n" +
+			"facility); others fail closed. Agents run read-only against staged inputs —\n" +
+			"they execute only the letsreview-append MCP server's add/del tools (rows\n" +
+			"to the run's output/result.jsonl), never other tools, tests, or builds.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			absRepo, err := filepath.Abs(args[0])
@@ -976,6 +978,13 @@ func runLayers(ctx context.Context, stdout io.Writer, absRepo string, baseRef st
 	passOpts.BaseRef = baseRef
 	passOpts.OutDir = outDir
 	passOpts.Progress = func(msg string) { fmt.Fprintln(stdout, msg) }
+	// Temporary QALAMIO-80 debug aid: LETSREVIEW_PASS_LOGS=1 streams the
+	// raw harness stdout of every pass (the CI-style pass logs) to stderr.
+	if os.Getenv("LETSREVIEW_PASS_LOGS") != "" {
+		passOpts.OnPassLog = func(pass layergen.PassName, chunk string) {
+			fmt.Fprintf(os.Stderr, "===== pass log: %s =====\n%s", pass, chunk)
+		}
+	}
 	outcome, err := layergen.Generate(ctx, passOpts)
 	if errors.Is(err, layergen.ErrEmptyDiff) {
 		fmt.Fprintln(stdout, "no differences to review — nothing to generate")

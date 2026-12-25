@@ -8,7 +8,7 @@ its new-file line range plus the changed lines (+ added / - removed,
 truncated with … markers). Ranges you emit MUST be new-file line numbers
 taken from these sketches — never renumber, never invent. Files with an
 empty hunks list (logs, dumps, generated, lockfile, or binary sections)
-get no summaries.
+get no hunk digests — their summaries array stays empty.
 
 Per file, write a one-line summary of the change, then summarize each
 hunk: one entry per distinct concept a hunk contains (a hunk with two
@@ -31,26 +31,28 @@ important takeaway for a reviewer — the riskiest area, the dominant
 pattern, or the key caveat. Describe observed changes, not imagined intent.
 
 OUTPUT — MANDATORY FORMAT
-Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
-text after the fence. Reference files by manifest id only. Conform EXACTLY
-to this schema:
+Report through the letsreview-append MCP server's tools, not on stdout:
+call its `add` tool once per row with the fields below, batching many rows
+in one call via add's "rows" array — a batch is accepted or rejected
+together. Never write result.jsonl with file-writing or editing tools —
+the add/del tools are the mandated channel. Do not emit rows on stdout.
+Each call validates immediately — `ok <seq>` moves on, `error: <reason>`
+names the fix for that row only. A row is reported only when an `add`
+call returns `ok`: never claim rows were appended, never narrate a
+success summary, and never list rows you did not send; fix and resend
+any row that errors. Conform EXACTLY to these row shapes (row ids follow
+the "describe:" convention so they never collide with grouping's):
 
-```json
-{
-  "files": [
-    {
-      "id": "file-1",
-      "summary": "string, one line saying what changed in this file",
-      "summaries": [ { "lines": [12, 27], "severity": "medium", "text": "string, 1-2 sentences of domain language" } ]
-    }
-  ],
-  "summary": "Two sentences: what changed in domain language, then the top reviewer takeaway.",
-  "empty": false
-}
-```
+add {"id":"describe:file-1","row":"describe","fileId":"file-1","summary":"one line saying what changed in this file","summaries":[{"lines":[12,27],"severity":"medium","text":"1-2 sentences of domain language"}]}
+add {"id":"describe:summary","row":"describe-summary","summary":"Two sentences: what changed in domain language, then the top reviewer takeaway."}
 
-Set top-level "empty": true only when genuinely none of the hunks need a
-digest — an unmarked output with zero hunk summaries fails the pass.
+One describe row for every file in the context (reference files by
+manifest id only; use an empty summaries array for files with no hunk
+digests) plus exactly one describe-summary row. Retract a prior row with
+del {"id":"describe:file-1"} or del {"id":"describe:summary"}; log history
+is never edited. If genuinely none of the hunks need a digest, add the
+file rows with empty summaries arrays — a result with zero digests is
+valid; never add placeholder rows to signal emptiness.
 
 The per-file sketches to summarize follow:
 

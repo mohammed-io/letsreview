@@ -29,6 +29,141 @@ func TestBuildManifestCountsExcludeContextAndHeaders(t *testing.T) {
 	}
 }
 
+func TestBuildManifestKeepsDiffsForContentIndex(t *testing.T) {
+	m := fixtureManifest(t)
+	if len(m.Files) != 2 {
+		t.Fatalf("want 2 files, got %d", len(m.Files))
+	}
+	for i, f := range m.Files {
+		if !strings.HasPrefix(f.Diff, "diff --git ") {
+			t.Fatalf("file %d diff missing header: %q", i, f.Diff)
+		}
+		if strings.HasSuffix(f.Diff, "\n") {
+			t.Fatalf("file %d diff must not carry a trailing newline", i)
+		}
+	}
+	if !strings.Contains(m.Files[0].Diff, "+") || strings.Contains(m.Files[0].Diff, "diff --git a/old.go") {
+		t.Fatalf("file 0 diff must hold only its own section: %q", m.Files[0].Diff)
+	}
+}
+
+func TestBuildManifestHunkTestClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "test file hunks are test",
+			raw: `diff --git a/pkg/foo_test.go b/pkg/foo_test.go
+--- a/pkg/foo_test.go
++++ b/pkg/foo_test.go
+@@ -1,2 +1,3 @@
+ package pkg
++import "testing"
+`,
+			want: true,
+		},
+		{
+			name: "inline test block in source file is test",
+			raw: `diff --git a/src/foo.ts b/src/foo.ts
+--- a/src/foo.ts
++++ b/src/foo.ts
+@@ -10,2 +10,6 @@
+ const a = 1;
++describe('foo', () => {
++  it('works', () => {
++    expect(a).toBe(1);
++  });
++});
+`,
+			want: true,
+		},
+		{
+			name: "rust cfg test block is test",
+			raw: `diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,7 @@
+ pub fn add(a: i32, b: i32) -> i32 { a + b }
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn works() { assert_eq!(1, 1); }
++}
+`,
+			want: true,
+		},
+		{
+			name: "python inline test is test",
+			raw: `diff --git a/pkg/mod.py b/pkg/mod.py
+--- a/pkg/mod.py
++++ b/pkg/mod.py
+@@ -1,3 +1,5 @@
+ def helper():
+     return 1
++
++def test_helper():
++    assert helper() == 1
+`,
+			want: true,
+		},
+		{
+			name: "partially test hunk is not test",
+			raw: `diff --git a/src/foo.ts b/src/foo.ts
+--- a/src/foo.ts
++++ b/src/foo.ts
+@@ -20,3 +20,8 @@
++function helper() { return 2; }
++describe('foo', () => {
++  it('works', () => {
++    expect(1).toBe(1);
++  });
++});
+`,
+			want: false,
+		},
+		{
+			name: "test block followed by production change is not test",
+			raw: `diff --git a/src/foo.ts b/src/foo.ts
+--- a/src/foo.ts
++++ b/src/foo.ts
+@@ -30,3 +30,8 @@
+ describe('foo', () => {
++  expect(1).toBe(1);
++});
++const production = 2;
+`,
+			want: false,
+		},
+		{
+			name: "ordinary production hunk is not test",
+			raw: `diff --git a/src/foo.ts b/src/foo.ts
+--- a/src/foo.ts
++++ b/src/foo.ts
+@@ -5,2 +5,3 @@
+ const a = 1;
++const b = 2;
+`,
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := BuildManifest(tc.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Files) != 1 || len(m.Files[0].Hunks) != 1 {
+				t.Fatalf("want one file with one hunk, got %+v", m.Files)
+			}
+			if got := m.Files[0].Hunks[0].TestFile; got != tc.want {
+				t.Fatalf("hunk test = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildManifestStableIDs(t *testing.T) {
 	m := fixtureManifest(t)
 	if m.Files[0].ID != "file-1" || m.Files[1].ID != "file-2" {

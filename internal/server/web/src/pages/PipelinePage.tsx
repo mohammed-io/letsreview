@@ -188,32 +188,34 @@ function PassLogPane({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 border-b border-ink-700 px-5 py-2.5">
-        <h2 className="text-sm font-semibold text-txt-hi">{pass.title} — agent output</h2>
-        <span className="font-mono text-2xs text-txt-faint">
-          {pass.harness} · {pass.model} · attempt {pass.attempt}
-          {running ? " · tailing…" : ""}
-        </span>
-        {pass.status === "failed" && pass.error ? (
-          <span className="ml-auto truncate font-mono text-2xs text-crit" title={pass.error}>
-            {pass.error}
+      <div className="border-b border-ink-700 px-5 py-2.5">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold text-txt-hi">{pass.title} — agent output</h2>
+          <span className="font-mono text-2xs text-txt-faint">
+            {pass.harness} · {pass.model} · attempt {pass.attempt}
+            {running ? " · tailing…" : ""}
           </span>
-        ) : null}
-        {running ? (
-          <button
-            type="button"
-            className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-2xs font-semibold transition-colors ${
-              stopping
-                ? "cursor-wait border-ink-500 text-txt-faint"
-                : "border-crit/50 text-crit hover:bg-crit/10"
-            }`}
-            disabled={stopping}
-            title="Gracefully stop this pass (SIGTERM to the harness process group, SIGKILL after 3s)"
-            onClick={() => void stop()}
-          >
-            {stopping ? <IconSpinner size={12} /> : <IconStop size={12} />}
-            {stopping ? "Stopping…" : "Stop"}
-          </button>
+          {running ? (
+            <button
+              type="button"
+              className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-2xs font-semibold transition-colors ${
+                stopping
+                  ? "cursor-wait border-ink-500 text-txt-faint"
+                  : "border-crit/50 text-crit hover:bg-crit/10"
+              }`}
+              disabled={stopping}
+              title="Gracefully stop this pass (SIGTERM to the harness process group, SIGKILL after 3s)"
+              onClick={() => void stop()}
+            >
+              {stopping ? <IconSpinner size={12} /> : <IconStop size={12} />}
+              {stopping ? "Stopping…" : "Stop"}
+            </button>
+          ) : null}
+        </div>
+        {pass.status === "failed" && pass.error ? (
+          <div className="mt-0.5 truncate font-mono text-2xs text-crit" title={pass.error}>
+            {pass.error}
+          </div>
         ) : null}
       </div>
       <PassInputsSection projectID={projectID} pass={pass.name} running={running} />

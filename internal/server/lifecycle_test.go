@@ -267,9 +267,7 @@ func flipFlopLayersAgent(t *testing.T) (string, string) {
 	path := filepath.Join(t.TempDir(), "flip-agy.sh")
 	script := "#!/bin/sh\n" +
 		"if [ -f " + sentinel + " ]; then\n  sleep 30\nfi\n" +
-		"cat <<'LAYERS'\n```json\n" +
-		`{"layers":[{"title":"Pipe layer","description":"d","files":[{"id":"file-1"}]}]}` +
-		"\n```\nLAYERS\n"
+		"printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' >> \"$PWD/output/result.jsonl\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

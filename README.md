@@ -17,8 +17,17 @@ The chat pane in your IDE would achieve the same outcome as this one — if you 
 ## Install
 
 ```sh
-go install github.com/mohammed-io/letsreview@v0.0.5
+go install github.com/mohammed-io/letsreview@v0.0.5 github.com/mohammed-io/letsreview/cmd/letsreview-append@v0.0.5
 ```
+
+One command installs both binaries: `letsreview` (CLI + server) and
+`letsreview-append` (the single tool pipeline agents report rows through —
+a stdin CLI plus an MCP stdio server mode the run wires into agent
+harnesses; it must be on your `PATH` for the agy harness to invoke it).
+One-time agy setup: headless agy runs deny MCP tools they cannot prompt
+for, so add a single scoped allow-rule — `mcp(letsreview-append/*)` —
+under `permissions.allow` in the agy settings. No other grants are
+needed (`codex` and `opencode` work with zero setup).
 
 Or build from source:
 
@@ -102,7 +111,7 @@ letsreview <repo>
 --version               print version, stamped commit and Go version, then exit
 ```
 
-`letsreview layers` runs five passes (lean layering, then summaries, diagrams, security, and strict review in parallel — all on agy/gemini by default). Security, Review, and Diagrams each read bounded per-layer JSONL files from the full diff in one agent invocation per pass, with their own `--<pass>-bin` / `--<pass>-model` overrides and `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they may read only designated staged inputs and project Markdown documentation (including `AGENTS.md` and standards), and never run commands, tests, or builds. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
+`letsreview layers` runs five passes (lean layering, then summaries, diagrams, security, and strict review in parallel — all on agy/gemini by default). Security, Review, and Diagrams each read bounded per-layer JSONL files from the full diff in one agent invocation per pass, with their own `--<pass>-bin` / `--<pass>-model` overrides and `--diff-file` to replay a captured diff. Review agents run read-only against staged inputs in an enforced sandbox — they may read only designated staged inputs and project Markdown documentation (including `AGENTS.md` and standards), and never run commands, tests, or builds. They report rows through the `letsreview-append` MCP server the run stages into the harness: `add` appends compact JSON rows (the model's fields plus an `id` it chooses; batched per call, shape-checked) to the run's `output/result.jsonl` (the only writable path) and `del` retracts by id; Go folds that log into each pass artifact by id, where an empty log is a valid empty result. Harnesses that cannot write (codex, read-only) answer on stdout instead. Supported harnesses: agy (`--sandbox`), codex (`exec -s read-only`), and opencode (`run --format json`, no sandbox facility — prefer the sandboxed two for untrusted diffs); others fail closed. A repo path is required. Running without arguments shows help. The UI shows per-pass generating states with timings and retry buttons while the pipeline runs.
 
 Harness, model, server address, and second-opinion settings can also live in TOML config files (`~/.letsreview/config.toml`, `<repo>/.letsreview/config.toml`); explicit flags win over config, config wins over environment variables — the full key reference is in the [HANDBOOK](./HANDBOOK.md#configuration). `letsreview init` writes a starter config (`letsreview init -g` for the global one); an existing file is never overwritten without `--force`.
 

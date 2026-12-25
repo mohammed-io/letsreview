@@ -252,12 +252,12 @@ func TestStageFilePermissionsAndContainment(t *testing.T) {
 }
 
 func TestStageRunDirPermissions(t *testing.T) {
-	runDir, inputs, scratch, err := stageRunDir()
+	runDir, inputs, output, err := stageRunDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(runDir)
-	for _, dir := range []string{runDir, inputs, scratch} {
+	for _, dir := range []string{runDir, inputs, output} {
 		st, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -266,8 +266,8 @@ func TestStageRunDirPermissions(t *testing.T) {
 			t.Fatalf("%s perms = %o, want 0700", dir, st.Mode().Perm())
 		}
 	}
-	if !withinPath(runDir, inputs) || !withinPath(runDir, scratch) {
-		t.Fatal("inputs/scratch must live under the run dir")
+	if !withinPath(runDir, inputs) || !withinPath(runDir, output) {
+		t.Fatal("inputs/output must live under the run dir")
 	}
 }
 
@@ -335,7 +335,7 @@ func TestCancellationKillsProcessGroup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("process groups are unix-only")
 	}
-	runDir, inputs, scratch, err := stageRunDir()
+	runDir, inputs, output, err := stageRunDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,21 +343,21 @@ func TestCancellationKillsProcessGroup(t *testing.T) {
 	if _, err := stageFile(inputs, "review.diff", []byte("diff")); err != nil {
 		t.Fatal(err)
 	}
-	heartbeat := filepath.Join(scratch, "heartbeat")
-	child := filepath.Join(scratch, "child.sh")
+	heartbeat := filepath.Join(output, "heartbeat")
+	child := filepath.Join(output, "child.sh")
 	if err := os.WriteFile(child, []byte("while true; do date > "+heartbeat+"; sleep 0.05; done\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// /bin/sh is on the exec allowlist; the script itself only needs to be
-	// readable (scratch is a read root) and its heartbeat writes stay in
-	// scratch (the write root).
+	// readable (output is a read root) and its heartbeat writes stay in
+	// output (the write root).
 	bin := fakeAgy(t, `"/bin/sh" "`+child+`" & sleep 30`)
 	cfg := RunnerConfig{
 		Bin:          bin,
 		Model:        "m",
 		DiffPath:     filepath.Join(inputs, "review.diff"),
 		WorkspaceDir: inputs,
-		ScratchDir:   scratch,
+		OutputDir:    output,
 		Timeout:      time.Minute,
 	}
 	// Generous cancellation window: cold sh startup can exceed half a

@@ -1,4 +1,5 @@
 /letsreview
+/letsreview-append
 dist/*
 coverage.out
 .kilo
@@ -11,3 +12,4 @@ diff-example2
 agent-work/shots/
 internal/server/web/tsconfig.tsbuildinfo
 .superpowers/sdd/
+__pycache__/

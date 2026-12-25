@@ -42,26 +42,20 @@ resource-close, audit, or redaction step. When equivalence is in doubt,
 omit it.
 
 OUTPUT — MANDATORY FORMAT
-Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
+Report through the letsreview-append MCP server's tools, not on stdout:
+call its `add` tool once per candidate with the fields below plus a row id
+you choose — short and unique in this pass, e.g. "rev-1" — and batch many
+rows in one call via add's "rows" array; a batch is accepted or rejected
+together. Never write result.jsonl with file-writing or editing tools —
+the add/del tools are the mandated channel. Do not emit rows on stdout.
+Each call validates immediately — `ok <seq>` moves on, `error: <reason>`
+names the fix for that row only. A row is reported only when an `add`
+call returns `ok`: never claim candidates were filed, never narrate a
+success summary, and never list candidates you did not send; fix and
+resend any row that errors. One candidate per row (no
+schemaVersion/candidates wrapper):
 
-```json
-{
-  "schemaVersion": 2,
-  "candidates": [
-    {
-      "kind": "correctness|performance|simplification",
-      "severity": "critical|major|minor|trivial",
-      "confidence": "high|medium",
-      "title": "short concrete issue or simplification",
-      "detail": "the trigger, the changed cause, the visible impact, and the smallest fix",
-      "primaryEvidence": "e-3",
-      "primaryLine": 42,
-      "supportingEvidence": ["e-4"],
-      "verification": "how a reviewer confirms the defect or the unchanged behavior"
-    }
-  ]
-}
-```
+add {"id":"rev-1","kind":"correctness|performance|simplification","severity":"critical|major|minor|trivial","confidence":"high|medium","title":"short concrete issue or simplification","detail":"the trigger, the changed cause, the visible impact, and the smallest fix","primaryEvidence":"e-3","primaryLine":42,"supportingEvidence":["e-4"],"verification":"how a reviewer confirms the defect or the unchanged behavior"}
 
 Values separated by | are enums; choose one. detail answers the
 publication rule above; simplification details say what replaces what
@@ -72,10 +66,10 @@ within that evidence range — not the hunk start, imports, or an
 unrelated declaration; the host validates it against parsed evidence.
 For old-side evidence, omit primaryLine; the host uses the insertion
 point. Low-confidence suspicions: confidence "medium" — the host keeps
-them out of actionable output.
-If — and only if — nothing qualifies, return schemaVersion 2 with an
-empty candidates array and top-level "empty": true. An unmarked empty
-result is treated as a failure, never as a clean diff.
+them out of actionable output. Retract a prior row with
+del {"id":"rev-1"} (the id you gave it); log history is never edited.
+If — and only if — nothing qualifies, call nothing: an empty log is a
+valid, empty result. Never add placeholder rows to signal emptiness.
 
 The inputs below are bounded JSONL parts from all capability layers.
 Each line names its layerId, fileId, path, hunkId, hunkPart/hunkParts,
@@ -84,6 +78,6 @@ new-side code excerpt. fileHeader carries file metadata; lineContinuation marks
 the original prefix of an oversized diff line. All parts of a
 large hunk are delivered across parts, so connect its supplied pieces.
 Cite primaryEvidence and any supportingEvidence only from the supplied inputs.
-Return one combined candidates array for the whole pass.
+Report every qualifying candidate across the whole pass as its own add row.
 
 __LAYER_JSONL__

@@ -2,6 +2,10 @@
 
 build:
 	go build -o letsreview .
+	go build -o letsreview-append ./cmd/letsreview-append
+
+install:
+	go install . ./cmd/letsreview-append
 
 web-build:
 	cd internal/server/web && npm install && npm run build
@@ -29,13 +33,14 @@ vet:
 	GOCACHE=/private/tmp/letsreview-gocache go vet ./...
 
 clean:
-	rm -f letsreview
+	rm -f letsreview letsreview-append
 
 help:
 	@echo "Usage: make <target>"
 	@echo ""
 	@echo "Targets:"
-	@echo "  build        Build letsreview binary"
+	@echo "  build        Build letsreview and letsreview-append binaries"
+	@echo "  install      go install both binaries into GOPATH/bin"
 	@echo "  web-build    Install web deps and build the embedded SPA (web/dist)"
 	@echo "  web-dev      Run the vite dev server with HMR on :55491 (proxies /api to :55492)"
 	@echo "  go-watch     Rebuild/restart the Go server on .go changes (REPO=<repo> [ARGS=...])"

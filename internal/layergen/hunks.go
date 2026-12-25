@@ -76,7 +76,7 @@ func hasSketch(mf ManifestFile) bool {
 	return !changestack.MaybeGitIgnored(mf.Path)
 }
 
-// hunkSketchJSON renders the per-file hunk sketches the layering pass
+// hunkSketchJSON renders the per-file hunk sketches the describe pass
 // summarizes from: file id, then per hunk the new-file line range and the
 // changed lines (+ added / - removed, truncated). Derived from the bounded
 // model-facing diff, so prompt size stays within the diff budget.

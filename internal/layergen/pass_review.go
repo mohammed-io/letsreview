@@ -32,7 +32,7 @@ func (ReviewPass) Run(ctx context.Context, env passEnv) error {
 	runner := p.execFor(PassReview, env.runners[PassReview])
 	p.opts.progress("review pass (AI agent)")
 	p.startPass(PassReview)
-	cands, covered, batchErr := p.collectLayerCandidates(ctx, runner, st, PassReview, reviewPrompt)
+	cands, covered, batchErr := p.collectLayerCandidates(ctx, runner, st, PassReview, reviewPrompt, true)
 	p.emitCoverage(PassReview, covered, len(p.reviewCtx.Files)-covered)
 	reg := p.reg
 	kept := cands
