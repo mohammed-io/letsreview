@@ -477,6 +477,13 @@ export default function Sidebar() {
           >
             {(close) => (
               <>
+                <MenuItem
+                  label="Providers"
+                  onClick={() => {
+                    close();
+                    navigate("#/settings");
+                  }}
+                />
                 <MenuItem label="Preferences" onClick={close} />
                 <MenuItem
                   label="Keyboard shortcuts"

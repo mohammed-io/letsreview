@@ -17,6 +17,7 @@ import FilesPage from "./pages/FilesPage";
 import CommentsPage from "./pages/CommentsPage";
 import HistoryPage from "./pages/HistoryPage";
 import ProjectsPage from "./pages/ProjectsPage";
+import ProvidersPage from "./pages/ProvidersPage";
 
 export default function App() {
   const route = useRoute();
@@ -42,7 +43,7 @@ export default function App() {
   // projects list. (The legacy ?project= query param is gone — the hash is
   // the only carrier.)
   useEffect(() => {
-    if (route.name === "projects") return;
+    if (route.name === "projects" || route.name === "settings") return;
     if (route.projectID) return;
     let cancelled = false;
     void probeServer().then((server) => {
@@ -80,12 +81,16 @@ export default function App() {
     case "history":
       content = <HistoryPage />;
       break;
+    case "settings":
+      content = <ProvidersPage />;
+      break;
   }
 
+  const standalone = route.name === "projects" || route.name === "settings";
   return (
     <div className="flex h-full flex-col bg-ink-950">
-      {route.name !== "projects" ? <Header /> : null}
-      {route.name !== "projects" ? (
+      {!standalone ? <Header /> : null}
+      {!standalone ? (
         <div className="flex min-h-0 flex-1">
           <Sidebar />
           <main className="relative min-w-0 flex-1">{content}</main>

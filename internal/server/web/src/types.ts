@@ -289,7 +289,8 @@ export type Route =
   | { name: "layer"; layerId: number; view?: "files" | "diagrams"; fileIndex?: number; projectID?: string }
   | { name: "files"; file?: string; /** Diff line to scroll to on arrival. */ line?: number; projectID?: string }
   | { name: "comments"; projectID?: string }
-  | { name: "history"; projectID?: string };
+  | { name: "history"; projectID?: string }
+  | { name: "settings"; projectID?: string };
 
 /**
  * A route that always renders a project-scoped hash — what navigation uses.
@@ -328,6 +329,8 @@ export function routeToHash(r: Route): string {
       return `${base}${sep}comments`;
     case "history":
       return `${base}${sep}history`;
+    case "settings":
+      return "#/settings";
   }
 }
 
@@ -338,6 +341,7 @@ export function projectsHash(): string {
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, "");
   if (h === "projects") return { name: "projects" };  // With a project segment: project/<id>/rest
+  if (h === "settings") return { name: "settings" };
   const projectMatch = h.match(/^project\/([^/]+)\/?(.*)$/);
   const projectID = projectMatch ? projectMatch[1] : undefined;
   const rest = projectMatch ? projectMatch[2] : h;
@@ -349,6 +353,7 @@ export function parseHash(hash: string): Route {
     const pass = ["layers", "describe", "security", "review", "diagrams"].includes(seg) ? seg : undefined;
     return { name: "pipeline", pass, projectID };
   }
+  if (rest === "settings") return { name: "settings", projectID };
   if (rest === "comments") return { name: "comments", projectID };
   if (rest === "history") return { name: "history", projectID };
   if (rest === "files" || rest.startsWith("files?")) {

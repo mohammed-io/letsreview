@@ -876,6 +876,7 @@ func (s *Server) guardedHandler(ln net.Listener) http.Handler {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.health)
 	s.mux.HandleFunc("GET /api/status", s.status)
+	s.mux.HandleFunc("GET /api/harnesses", s.handleHarnesses)
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
 	s.mux.HandleFunc("POST /api/projects", s.registerProject)
 	s.mux.HandleFunc("DELETE /api/projects/{projectID}", s.removeProject)
