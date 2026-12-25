@@ -34,34 +34,21 @@ allowed when the product is a developer tool. Describe observed changes, not
 imagined intent.
 
 OUTPUT — MANDATORY FORMAT
-Report through the letsreview-append MCP server's tools, not on stdout:
-call its `add` tool once per row with your row fields plus the row's "id",
-and batch many rows in one call via add's "rows" array — a batch is
-accepted or rejected together, so batch aggressively and report real rows
-on the first call. Never write result.jsonl with file-writing or editing
-tools — the add/del tools are the mandated channel, not a circumvention.
-Do not emit rows on stdout. Each call validates immediately — `ok <seq>`
-moves on, `error: <reason>` names the fix for that row only. A row is
-reported only when an `add` call returns `ok`: never claim rows were
-appended, never narrate a success summary, and never list rows you did
-not send; fix and resend any row that errors. Conform EXACTLY to these
-row shapes (you choose the "id"; the server stamps everything else):
+Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
+text after the fence. File entries carry their manifest id only. Conform
+EXACTLY to this schema:
 
-add {"id":"file-1","row":"grouping","fileId":"file-1","layerTitle":"...","layerDescription":"...","summary":"one line: what changed in this file"}
-add {"id":"summary","row":"grouping-summary","summary":"overview WhatChanged in domain language"}
-
-Send exactly these fields — no per-hunk summaries here, the describe
-pass writes those. One grouping row per file in the index — use the file's manifest id as the
-row id; file entries carry their manifest id only, prose minimal (titles
-and descriptions only) — plus exactly one grouping-summary row with id
-"summary". Retract a prior row with del {"id":"<that row's id>"}; log
-history is never edited. The host assembles layers from the log and
-computes counts, statuses, totals, and ids itself.
-
-Before finishing, verify coverage: every file id in the index (file-1
-through the last id) must appear in exactly one grouping row, with no
-duplicates or unknown ids. Compare the ids you reported against the
-index and add any missing rows before you finish.
+```json
+{
+  "layers": [
+    {
+      "title": "string, 3-6 words, user-facing capability in domain language",
+      "description": "string, 1-2 past-tense sentences enumerating what was added or updated",
+      "files": [ { "id": "file-1" } ]
+    }
+  ]
+}
+```
 
 The file index follows:
 

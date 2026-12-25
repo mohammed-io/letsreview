@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-
-	"github.com/mohammed-io/letsreview/internal/changestack"
 )
 
 //go:embed prompts/layering.txt
@@ -52,59 +50,40 @@ func (LayeringPass) Run(ctx context.Context, env passEnv) error {
 	prompt := renderRunPrompt(runner, st, layeringPrompt, map[string]string{
 		"__FILE_INDEX__": indexVal,
 	}, promptReadFiles(runner, indexVal)...)
-	prompt = withPromptContract(runner, PassLayers, true, withFileRefNotice(runner, prompt))
+	prompt = withFileRefNotice(runner, prompt)
 	out, err := runner.Run(ctx, prompt)
 	if err != nil {
 		return p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
 	}
-	var hydrated *changestack.LayersJSON
-	wal := readWAL(st)
-	switch {
-	case walCapable(runner):
-		// The WAL is the only source of truth for WAL-capable runners: a
-		// result file without this pass's rows is a pass failure naming
-		// the missing rows, never a stdout parse.
-		if !walHasPassRows(wal, PassLayers) {
-			return p.failPass(PassLayers, walMissingRowsError(runner, PassLayers))
-		}
-		diag := func(msg string) { p.opts.progress(msg) }
-		var err error
-		if _, hydrated, err = FoldGrouping(wal, p.manifest, diag); err != nil {
-			return p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid grouping output: %w", err))
-		}
-	default:
-		// Non-WAL transports (read-only codex, test fakes) answer with one
-		// JSON document on stdout — their primary transport, not a fallback.
-		raw, err := extractJSON(out)
-		if err != nil {
-			return p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
-		}
-		grouping, err := DecodeGrouping(raw)
-		if err != nil {
-			return p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid grouping output: %w", err))
-		}
-		// The model drops a file now and then (one omission in 359). Backfill
-		// omissions into Additional changes instead of failing the pass —
-		// then reattach any test files by affinity before validation.
-		if placed := backfillMissingFiles(p.manifest, &grouping); len(placed) > 0 {
-			p.opts.progress(fmt.Sprintf("layering: placed %d unassigned files into Additional changes", len(placed)))
-		}
-		// The model still buckets lookalike paths (e2e specs, unit tests) into
-		// test-only layers instead of sitting them beside the behavior they
-		// verify. Reattach them deterministically before validation.
-		if n := attachTestsToBehavior(p.manifest, &grouping); n > 0 {
-			p.opts.progress(fmt.Sprintf("layering: attached %d test files to the behavior they verify", n))
-		}
-		// Wrong ids must not fail the pass: validation drops unknown ids,
-		// duplicate memberships, and emptied layers with warnings. Omissions
-		// were already swept into Additional changes above.
-		ValidateGrouping(p.manifest, &grouping, func(msg string) {
-			p.opts.progress("layering: " + msg)
-		})
-		hydrated, err = HydrateLayersJSON(p.manifest, grouping)
-		if err != nil {
-			return p.failPass(PassLayers, err)
-		}
+	raw, err := extractJSON(out)
+	if err != nil {
+		return p.failPass(PassLayers, fmt.Errorf("%s pass: %w", PassLayers, err))
+	}
+	grouping, err := DecodeGrouping(raw)
+	if err != nil {
+		return p.failPass(PassLayers, fmt.Errorf("layering pass produced invalid grouping output: %w", err))
+	}
+	// The model drops a file now and then (one omission in 359). Backfill
+	// omissions into Additional changes instead of failing the pass —
+	// then reattach any test files by affinity before validation.
+	if placed := backfillMissingFiles(p.manifest, &grouping); len(placed) > 0 {
+		p.opts.progress(fmt.Sprintf("layering: placed %d unassigned files into Additional changes", len(placed)))
+	}
+	// The model still buckets lookalike paths (e2e specs, unit tests) into
+	// test-only layers instead of sitting them beside the behavior they
+	// verify. Reattach them deterministically before validation.
+	if n := attachTestsToBehavior(p.manifest, &grouping); n > 0 {
+		p.opts.progress(fmt.Sprintf("layering: attached %d test files to the behavior they verify", n))
+	}
+	// Wrong ids must not fail the pass: validation drops unknown ids,
+	// duplicate memberships, and emptied layers with warnings. Omissions
+	// were already swept into Additional changes above.
+	ValidateGrouping(p.manifest, &grouping, func(msg string) {
+		p.opts.progress("layering: " + msg)
+	})
+	hydrated, err := HydrateLayersJSON(p.manifest, grouping)
+	if err != nil {
+		return p.failPass(PassLayers, err)
 	}
 	layersBytes, err := json.Marshal(hydrated)
 	if err != nil {

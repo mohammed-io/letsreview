@@ -3,11 +3,10 @@
 // file.
 //
 // A Sandbox is one folder-backed run workspace: inputs/ carries the only
-// review bytes the agent may read, output/ is the only place it may
-// write, and output/result.jsonl is the append-only WAL the agent reports
-// rows through. Bootstrap is the single lifecycle owner — it creates the
-// 0700 directories, stages the 0600 inputs, and pre-creates the empty
-// 0600 result file — so callers never assemble the tree by hand.
+// review bytes the agent may read, output/ is the agent-writable scratch
+// directory. Bootstrap is the single lifecycle owner — it creates the
+// 0700 directories and stages the 0600 inputs — so callers never assemble
+// the tree by hand.
 //
 // The package boundary is the seam a future docker-isolated implementation
 // plugs into: layergen stages exclusively through Bootstrap/StageInput and
@@ -25,10 +24,6 @@ import (
 	"strings"
 )
 
-// ResultFilename is the WAL file name inside the output directory: the
-// only agent-writable path in the run workspace.
-const ResultFilename = "result.jsonl"
-
 // Sandbox is one folder-backed pipeline run workspace.
 type Sandbox struct {
 	// Dir is the private per-run root; Close removes the whole tree.
@@ -37,19 +32,22 @@ type Sandbox struct {
 	InputsDir string
 	// OutputDir is the only agent-writable directory.
 	OutputDir string
-	// ResultPath is the pre-created empty WAL file (output/result.jsonl).
-	ResultPath string
 }
 
+// Canonical harness names returned by layergen's capability table.
+const (
+	HarnessAgy      = "agy"
+	HarnessCodex    = "codex"
+	HarnessOpencode = "opencode"
+)
+
 // Bootstrap creates a private per-run workspace: 0700 run/inputs/output
-// directories, the inputs map staged as 0600 files under inputs/, and an
-// empty 0600 result file at output/result.jsonl. Keys are plain relative
-// filenames validated like StageFile; nested paths (e.g. documents trees)
-// are staged separately after bootstrap. Any failure removes the run
-// directory before returning.
+// directories and the inputs map staged as 0600 files under inputs/. Keys
+// are plain relative filenames validated like StageFile; nested paths
+// (e.g. documents trees) are staged separately after bootstrap. Any failure
+// removes the run directory before returning.
 //
-// A nil inputs map bootstraps the bare workspace: dirs plus the empty
-// result file, ready for StageInput calls.
+// A nil inputs map bootstraps the bare workspace, ready for StageInput calls.
 func Bootstrap(inputs map[string][]byte) (*Sandbox, error) {
 	dir, err := os.MkdirTemp("", "letsreview-run-")
 	if err != nil {
@@ -66,7 +64,6 @@ func Bootstrap(inputs map[string][]byte) (*Sandbox, error) {
 		InputsDir: filepath.Join(dir, "inputs"),
 		OutputDir: filepath.Join(dir, "output"),
 	}
-	sb.ResultPath = filepath.Join(sb.OutputDir, ResultFilename)
 	for _, sub := range []string{sb.InputsDir, sb.OutputDir} {
 		if err := os.Mkdir(sub, 0o700); err != nil {
 			sb.Close()
@@ -91,15 +88,6 @@ func Bootstrap(inputs map[string][]byte) (*Sandbox, error) {
 			return nil, err
 		}
 	}
-	if err := os.WriteFile(sb.ResultPath, []byte{}, 0o600); err != nil {
-		sb.Close()
-		return nil, fmt.Errorf("create result file: %w", err)
-	}
-	if err := os.Chmod(sb.ResultPath, 0o600); err != nil {
-		sb.Close()
-		return nil, fmt.Errorf("create result file: %w", err)
-	}
-	slog.Debug("sandbox: result file pre-created", "path", sb.ResultPath)
 	return sb, nil
 }
 

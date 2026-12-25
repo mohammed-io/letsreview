@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -57,26 +56,14 @@ func TestDirectDeliveryAddsNoFileRefNotice(t *testing.T) {
 	}
 }
 
-// TestCodexPromptRidesStdin: the full prompt reaches the child's stdin and
-// never the command line (codex exec appends stdin as a <stdin> block).
-func TestCodexPromptRidesStdin(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake harness")
-	}
+// TestCodexPromptRidesStdoutTail: new codex ACP sessions receive the full prompt via session/prompt.
+func TestCodexACPPromptGoesToSession(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "codex-stub")
-	script := "#!/bin/sh\ncat > \"$STDIN_OUT\"\nprintf '%s' \"$*\" > \"$ARGV_OUT\"\necho 'CODEX-OK'\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stdinOut := filepath.Join(dir, "stdin.txt")
-	argvOut := filepath.Join(dir, "argv.txt")
-	t.Setenv("STDIN_OUT", stdinOut)
-	t.Setenv("ARGV_OUT", argvOut)
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.Mkdir(inputs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	bin := writeFakeACP(t, "codex-acp-stub", dir, []fakeACPCase{{Match: "FULL PROMPT", Answer: "CODEX-OK"}}, "", false)
 	cfg := RunnerConfig{
 		Bin:          bin,
 		Model:        "m",
@@ -92,48 +79,24 @@ func TestCodexPromptRidesStdin(t *testing.T) {
 	if strings.TrimSpace(out) != "CODEX-OK" {
 		t.Fatalf("out = %q, want CODEX-OK", out)
 	}
-	got, err := os.ReadFile(stdinOut)
+	got, err := os.ReadFile(filepath.Join(dir, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != prompt {
-		t.Fatalf("stdin = %q, want the full prompt", got)
-	}
-	argv, err := os.ReadFile(argvOut)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(argv), "FULL PROMPT") {
-		t.Fatalf("argv must stay prompt-free, got %q", argv)
-	}
-	for _, want := range []string{"exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "-C", inputs, "-m", "m"} {
-		if !strings.Contains(string(argv), want) {
-			t.Fatalf("codex argv missing %q: %q", want, argv)
-		}
+	if !strings.Contains(string(got), prompt) {
+		t.Fatalf("session/prompt did not carry the full prompt: %q", got)
 	}
 }
 
-// TestOpencodePromptRidesAttachedFile: the full prompt stages as one 0600
-// file under the inputs directory; argv is `run -m <model> --format json
-// -f <staged> "<tiny pointer>"`, so its size never depends on the prompt.
-func TestOpencodePromptRidesAttachedFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake harness")
-	}
+// TestOpencodeACPPromptAndModel: opencode ACP receives the full prompt via
+// session/prompt; a #variant model suffix is configured as model + effort.
+func TestOpencodeACPPromptAndModel(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "opencode-stub")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$ARGV_OUT\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"-f\" ]; then cat \"$a\" > \"$ATTACH_OUT\"; fi\n  prev=\"$a\"\ndone\nprintf '%s\\n' '{\"type\":\"text\",\"part\":{\"text\":\"OC-DONE\"}}'\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	argvOut := filepath.Join(dir, "argv.txt")
-	attachOut := filepath.Join(dir, "attach.txt")
-	t.Setenv("ARGV_OUT", argvOut)
-	t.Setenv("ATTACH_OUT", attachOut)
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.Mkdir(inputs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	bin := writeFakeACP(t, "opencode-stub", dir, []fakeACPCase{{Match: "FULL PROMPT", Answer: "OC-DONE"}}, "", false)
 	cfg := RunnerConfig{
 		Bin:          bin,
 		Model:        "prov/model#custom",
@@ -148,37 +111,23 @@ func TestOpencodePromptRidesAttachedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(out) != "OC-DONE" {
-		t.Fatalf("out = %q, want the unwrapped answer", out)
+		t.Fatalf("out = %q, want OC-DONE", out)
 	}
-	stagedPath := filepath.Join(inputs, cfg.stagedPromptName())
-	argv, err := os.ReadFile(argvOut)
+	calls, err := os.ReadFile(filepath.Join(dir, "calls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(argv)), "\n")
-	want := []string{"run", "-m", "prov/model#custom", "--format", "json", "-f", stagedPath, attachPromptPointer}
-	if len(lines) != 1 || lines[0] != strings.Join(want, " ") {
-		t.Fatalf("opencode argv = %q, want %q", lines, want)
+	if !strings.Contains(string(calls), "FULL PROMPT") {
+		t.Fatalf("session/prompt did not carry the prompt")
 	}
-	// The pointer keeps the command line independent of prompt size.
-	if len(attachPromptPointer) > 80 {
-		t.Fatalf("attach pointer grew: %d bytes", len(attachPromptPointer))
-	}
-	attached, err := os.ReadFile(attachOut)
+	config, err := os.ReadFile(filepath.Join(dir, "config.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(attached) != prompt {
-		t.Fatalf("attached file lost the prompt (%d vs %d bytes)", len(attached), len(prompt))
-	}
-	info, err := os.Stat(stagedPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("staged prompt mode = %o, want 600", info.Mode().Perm())
-	}
-	if cfg.stagedPromptName() != "prompt-describe.txt" {
-		t.Fatalf("staged prompt name = %q, want the pass-scoped name", cfg.stagedPromptName())
+	if !strings.Contains(string(config), `"configId": "model"`) ||
+		!strings.Contains(string(config), `"value": "prov/model"`) ||
+		!strings.Contains(string(config), `"configId": "effort"`) ||
+		!strings.Contains(string(config), `"value": "custom"`) {
+		t.Fatalf("opencode config calls = %s", config)
 	}
 }

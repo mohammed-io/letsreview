@@ -24,10 +24,9 @@ func TestReviewPromptCarriesPublicationRubric(t *testing.T) {
 		"PUBLICATION RULE",
 		"Trigger", "Cause", "Impact", "Evidence", "Fix",
 		"Falsify before publishing",
-		"at most three",              // simplification cap
-		`"id":"rev-1"`,               // row envelope: model-chosen id
-		"Never add placeholder rows", // no-marker empty contract
-		"letsreview-append",          // MCP server named by the OUTPUT section
+		"at most three", // simplification cap
+		`"empty": true`, // explicit clean-result contract
+		`"schemaVersion": 2`,
 	} {
 		if !strings.Contains(prompt, marker) {
 			t.Fatalf("review prompt lost rubric/contract marker %q", marker)
@@ -48,8 +47,7 @@ func TestReviewPromptCarriesPublicationRubric(t *testing.T) {
 	sec := renderPrompt(securityPrompt, nil)
 	for _, marker := range []string{
 		"trust boundary", "attacker-controlled inputs", "Missing defense",
-		"Falsify before publishing", `"id":"sec-1"`,
-		"Never add placeholder rows",
+		"Falsify before publishing", `"empty": true`,
 	} {
 		if !strings.Contains(sec, marker) {
 			t.Fatalf("security prompt lost attacker-path marker %q", marker)

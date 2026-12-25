@@ -1,5 +1,4 @@
 /letsreview
-/letsreview-append
 dist/*
 coverage.out
 .kilo

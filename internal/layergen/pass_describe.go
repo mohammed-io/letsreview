@@ -59,36 +59,21 @@ func (DescribePass) Run(ctx context.Context, env passEnv) error {
 	if err != nil {
 		return p.failPass(PassDescribe, fmt.Errorf("stage describe context: %w", err))
 	}
-	prompt := withPromptContract(runner, PassDescribe, true, withFileRefNotice(runner, renderRunPrompt(runner, st, describePrompt, map[string]string{
+	prompt := withFileRefNotice(runner, renderRunPrompt(runner, st, describePrompt, map[string]string{
 		"__DESCRIBE_CONTEXT__": payload,
-	}, promptReadFiles(runner, payload)...)))
+	}, promptReadFiles(runner, payload)...))
 	out, err := runner.Run(ctx, prompt)
+	p.emitCoverage(PassDescribe, describeWith, describeElided)
 	if err != nil {
 		return p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
 	}
-	p.emitCoverage(PassDescribe, describeWith, describeElided)
-	var described DescribeOutput
-	wal := readWAL(st)
-	if walCapable(runner) {
-		// The WAL is the only source of truth for WAL-capable runners.
-		if !walHasPassRows(wal, PassDescribe) {
-			return p.failPass(PassDescribe, walMissingRowsError(runner, PassDescribe))
-		}
-		diag := func(msg string) { p.opts.progress(msg) }
-		var err error
-		if described, err = FoldDescribe(wal, p.manifest, diag); err != nil {
-			return p.failPass(PassDescribe, fmt.Errorf("describe pass produced invalid output: %w", err))
-		}
-	} else {
-		// Non-WAL transports (read-only codex, test fakes) answer with one
-		// JSON document on stdout — their primary transport.
-		raw, err := extractJSON(out)
-		if err != nil {
-			return p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
-		}
-		if described, err = DecodeDescribe(raw); err != nil {
-			return p.failPass(PassDescribe, fmt.Errorf("describe pass produced invalid output: %w", err))
-		}
+	raw, err := extractJSON(out)
+	if err != nil {
+		return p.failPass(PassDescribe, fmt.Errorf("%s pass: %w", PassDescribe, err))
+	}
+	described, err := DecodeDescribe(raw)
+	if err != nil {
+		return p.failPass(PassDescribe, fmt.Errorf("describe pass produced invalid output: %w", err))
 	}
 	// Supplementary summaries are sanitized, not strictly validated:
 	// unusable entries drop with a note while unknown ids fail the pass.

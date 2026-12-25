@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,52 +42,25 @@ const cannedDiagrams = "```json\n" + `{
  "diagrams":[{"layerId":1,"diagrams":[{"title":"Write flow","participants":["Client","Storage"],"messages":[{"from":0,"to":1,"label":"Write the file"}]}]}]
 }` + "\n```\n"
 
-// fakeAgent writes a shell script that appends canned WAL rows per pass —
-// the layering prompt contains "coherent product capabilities", the
-// describe prompt contains "writes prose only", the security prompt
-// contains "attacker-controlled inputs", anything else gets the review
-// shape — and captures every invocation's argv (prompts included) so the
-// test can verify the pipeline rendered the right repo's diff. The
-// script's name carries "agy" so the capability check accepts it. Bulky
-// payloads ride staged @-references on agy (see bootstrap.go), so the
-// script also expands @path tokens against its working directory — the
-// staged run dir, exactly like agy does — into refs.txt for content
-// assertions. The WAL is the only source of truth, so rows are appended
-// through letsreview-append semantics via the layergen AppendRows entry
-// point on the sandbox the run stages (located from the prompt's --sandbox
-// style run dir: the script runs inside it).
+// fakeAgent writes a shell script that prints canned JSON per pass — the
+// layering prompt contains "coherent product capabilities", the describe
+// prompt contains "writes prose only", the security prompt contains
+// "attacker-controlled inputs", anything else gets the review shape — and
+// captures every invocation's argv (prompts included) so the test can
+// verify the pipeline rendered the right repo's diff. The script's name
+// carries "agy" so the capability check accepts it. Bulky payloads ride
+// staged @-references on agy (see bootstrap.go), so the script also
+// expands @path tokens against its working directory — the staged run
+// dir, exactly like agy does — into refs.txt for content assertions.
 func fakeAgent(t *testing.T, captureDir string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake agent script is unix-only")
-	}
-	path := filepath.Join(t.TempDir(), "fake-agy")
-	script := "#!/bin/sh\n" +
-		"printf '%s\\n---CALL---\\n' \"$*\" >> " + captureDir + "/calls.txt\n" +
-		"printf '%s' \"$*\" | grep -o '@[A-Za-z0-9_./-]*' | while read -r ref; do\n" +
-		"  f=\"${ref#@}\"\n" +
-		"  if [ -f \"$f\" ]; then cat \"$f\" >> " + captureDir + "/refs.txt; fi\n" +
-		"done\n" +
-		// Resolve the sandbox the pass staged: the prompt names the run dir
-		// in its file-read exceptions; recover it from the staged inputs we
-		// sit beside (the pass runs with cwd = the run directory).
-		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
-		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Add new file content\",\"layerDescription\":\"Adds new.txt with two lines.\",\"summary\":\"Adds the file.\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"Adds the new file.\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"Adds two lines.\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Adds new.txt with two lines. Nothing risky in this change.\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"sec-1\",\"kind\":\"security\",\"severity\":\"major\",\"confidence\":\"high\",\"title\":\"Unvalidated path join\",\"detail\":\"e.g. when the caller supplies a relative path, the join escapes the base directory, so a traversal writes outside the intended folder. Fix: reject paths containing .. before joining.\",\"primaryEvidence\":\"e-1\",\"preconditions\":[\"attacker controls the path argument\"],\"remediation\":\"Validate the joined path stays within the base directory.\",\"verification\":\"Request a traversal path; the write must be rejected.\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"layer-1\",\"row\":\"diagram\",\"layerId\":1,\"diagrams\":[{\"title\":\"Write flow\",\"participants\":[\"Client\",\"Storage\"],\"messages\":[{\"from\":0,\"to\":1,\"label\":\"Write the file\"}]}]}' | append\n" +
-		"else\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"rev-1\",\"kind\":\"correctness\",\"severity\":\"major\",\"confidence\":\"high\",\"title\":\"Dropped write loses the update\",\"detail\":\"e.g. when the caller writes line 2 twice, the second write is dropped because the buffer is not flushed, so the reader sees the old value. Fix: flush before returning.\",\"primaryEvidence\":\"e-1\",\"primaryLine\":1,\"verification\":\"Write twice and read back; the second value must win.\"}' | append\n" +
-		"fi\n" +
-		"printf 'appended rows for this pass; see output/result.jsonl\\n'\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeFakeACP(t, "fake-agy", captureDir, []fakeACPCase{
+		{"coherent product capabilities", cannedLayers},
+		{"writes prose only", cannedDescribe},
+		{"attacker-controlled inputs", cannedSecurity},
+		{"Draw sequence diagrams", cannedDiagrams},
+		{"Find correctness and performance defects", cannedReview},
+	}, "", false)
 }
 
 // gitRepoWithChanges makes a tiny repo with a committed file and an
@@ -357,18 +329,9 @@ func TestPickBinModelPrecedence(t *testing.T) {
 // TestHarnessErrorCarriesStdoutTail: opencode reports provider errors
 // (quota, no-route) as JSON on stdout with a silent stderr. The harness
 // error must surface that tail, not a bare "exit status 1".
-func TestHarnessErrorCarriesStdoutTail(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake harness")
-	}
+func TestHarnessErrorCarriesACPServerMessage(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "opencode-fake")
-	script := "#!/bin/sh\nprintf '%s' '{\"type\":\"error\",\"error\":{\"type\":\"provider.quota\",\"message\":\"limit: 20\"}}'\nexit 1\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// run() stages the attach prompt file into the inputs directory, as a
-	// real pipeline run always has it staged.
+	bin := writeFakeACP(t, "opencode-fake", "", nil, "provider.quota: limit: 20", false)
 	if err := os.MkdirAll(filepath.Join(dir, "inputs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +348,7 @@ func TestHarnessErrorCarriesStdoutTail(t *testing.T) {
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, "provider.quota") {
-		t.Fatalf("error should carry stdout tail, got %q", msg)
+		t.Fatalf("error should carry the ACP server message, got %q", msg)
 	}
 	if strings.Contains(msg, "exit status 1") {
 		t.Fatalf("bare exit status should not be the only cause, got %q", msg)
@@ -446,21 +409,9 @@ func TestFormatDuration(t *testing.T) {
 // failAfterLayers returns canned layers, then an error for every later pass.
 func failAfterLayers(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake agent script is unix-only")
-	}
-	path := filepath.Join(t.TempDir(), "flaky-agy.sh")
-	script := "#!/bin/sh\n" +
-		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Add new file content\",\"layerDescription\":\"Adds new.txt with two lines.\",\"summary\":\"Adds the file.\"}' >> \"$PWD/output/result.jsonl\"\n" +
-		"else\n" +
-		"  echo 'boom: agent exploded' >&2\n" +
-		"  exit 1\n" +
-		"fi\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeFakeACP(t, "flaky-agy.sh", "", []fakeACPCase{
+		{"coherent product capabilities", cannedLayers},
+	}, "", true)
 }
 
 func TestPipelineStopsOnFailureAndRetryResumes(t *testing.T) {

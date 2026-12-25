@@ -244,58 +244,6 @@ func (o Options) runners(diffPath, outputDir string) map[PassName]RunnerConfig {
 	}
 }
 
-// runnersFor resolves the per-pass adapters for one staged run: the
-// Options.adapters above plus the sandbox pinning (run directory root and
-// resolved append binary) the codex argv builder needs to declare the
-// append MCP server inline (QALAMIO-77 rev 2).
-func (o Options) runnersFor(st stagedRun) map[PassName]RunnerConfig {
-	runners := o.runners(st.DiffPath, st.OutputDir)
-	for name, r := range runners {
-		r.sandboxDir = st.Dir
-		r.appendBin = st.AppendBin
-		runners[name] = r
-	}
-	return runners
-}
-
-// mcpHarnesses returns the canonical names of every harness this run may
-// launch: the five per-pass adapters plus the second-opinion
-// corroborators (when configured). The sandbox stages MCP configs only
-// for these, so unused harnesses never leave wiring in the run tree.
-// Known-harness validation happens here in passing; validateRunners
-// already fails the run earlier on unknown or unsupported harnesses, so
-// an error here is belt and braces for staging paths that skip it.
-func (o Options) mcpHarnesses() ([]string, error) {
-	seen := map[string]bool{}
-	var names []string
-	add := func(bin string) error {
-		caps, err := harnessCaps(bin)
-		if err != nil {
-			return err
-		}
-		if !seen[caps.Name] {
-			seen[caps.Name] = true
-			names = append(names, caps.Name)
-		}
-		return nil
-	}
-	for _, r := range o.runners("", "") {
-		if err := add(r.Bin); err != nil {
-			return nil, err
-		}
-	}
-	for _, cfg := range []SecondOpinionConfig{o.SecuritySecond, o.ReviewSecond} {
-		if cfg == (SecondOpinionConfig{}) {
-			continue // unset: main.go resolves the documented defaults
-		}
-		if err := add(cfg.Bin); err != nil {
-			return nil, err
-		}
-	}
-	sort.Strings(names)
-	return names, nil
-}
-
 // validateRunners enforces the review-only policy before any launch: every
 // configured harness (primary and second-opinion) must be one whose
 // installed CLI can actually enforce read-only execution, the
@@ -436,7 +384,7 @@ func (p *Pipeline) Run(ctx context.Context) (Outcome, error) {
 		return p.outcome(), err
 	}
 
-	runners := p.opts.runnersFor(st)
+	runners := p.opts.runners(st.DiffPath, st.OutputDir)
 	env := passEnv{p: p, st: st, runners: runners}
 
 	// Layering runs first, alone: describe, security and review findings
@@ -593,7 +541,7 @@ func (p *Pipeline) Retry(ctx context.Context, from PassName) (Outcome, error) {
 	p.mu.Unlock()
 	p.persist()
 
-	runners := p.opts.runnersFor(st)
+	runners := p.opts.runners(st.DiffPath, st.OutputDir)
 	env := passEnv{p: p, st: st, runners: runners}
 	// Layering first, alone (same order as a fresh run): the parallel
 	// tier waits for grouping. When the retry keeps upstream layers,
@@ -757,7 +705,7 @@ func (p *Pipeline) RetryPass(ctx context.Context, name PassName) (Outcome, error
 		}
 	}
 
-	runners := p.opts.runnersFor(st)
+	runners := p.opts.runners(st.DiffPath, st.OutputDir)
 	pass := p.pass(name)
 	if pass == nil {
 		return p.outcome(), fmt.Errorf("unknown pass %q", name)
@@ -910,9 +858,8 @@ func reviewArtifact(findings []changestack.Finding) map[string]any {
 // asks for it. It shares the snapshot identity and prompt policy, never
 // sees the primary candidates, and can never break the primary result: a
 // timeout, failure, or invalid output only means "no corroboration".
-// Corroboration reuses the stdout transport unchanged (useWAL=false): the
-// shared WAL stays primary-only, so corroboration rows can never fold
-// against primary rows and self-mark them corroborated.
+// Corroboration reuses the same ACP runner and stdout JSON contract as the
+// primary passes.
 func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg SecondOpinionConfig, st stagedRun, primary []Candidate, trigger bool) []Candidate {
 	mode := p.opts.SecondOpinion
 	if mode == "" {
@@ -937,16 +884,13 @@ func (p *Pipeline) runCorroboration(ctx context.Context, pass PassName, cfg Seco
 		DiffPath: st.DiffPath, WorkspaceDir: st.InputsDir,
 		OutputDir: st.OutputDir, RepoPath: p.opts.RepoPath,
 		Timeout: p.opts.Timeout,
-		// Pin the run like runnersFor does, so a codex corroborator's argv
-		// declares the same staged append server as the primary passes.
-		sandboxDir: st.Dir, appendBin: st.AppendBin,
 	}
 	runner := p.execFor(pass, runnerCfg)
 	tmpl := reviewPrompt
 	if pass == PassSecuritySecond {
 		tmpl = securityPrompt
 	}
-	keep, _, err := p.collectLayerCandidates(ctx, runner, st, pass, tmpl, false)
+	keep, _, err := p.collectLayerCandidates(ctx, runner, st, pass, tmpl)
 	if err != nil {
 		p.opts.progress(fmt.Sprintf("%s second opinion partial failure (primary findings stand): %v", pass, err))
 	}
@@ -1136,17 +1080,6 @@ type stagedRun struct {
 	Dir       string
 	InputsDir string
 	OutputDir string
-	// ResultPath is the pre-created empty WAL file (output/result.jsonl),
-	// owned by the sandbox lifecycle. Nothing reads it yet — the stdout
-	// extraction path is unchanged — but every staged run now carries it
-	// so the WAL fold seam has a stable path to target.
-	ResultPath string
-	// AppendBin is the absolute letsreview-append binary resolved at
-	// staging time (sandbox.StageMCPConfigs), the same path the staged
-	// per-harness MCP configs declare; runnersFor pins it onto every
-	// adapter so codex's argv overrides cannot disagree with the staged
-	// configs.
-	AppendBin string
 	DiffPath  string
 	// DiffText is bounded for Describe; RawDiffText remains exact for
 	// per-layer JSONL Security, Review, and Diagrams inputs.
@@ -1170,11 +1103,8 @@ func (s stagedRun) remove() {
 // 0700 run directory: the diff, the derived trusted manifest, and nothing
 // else. Deterministic — the same bytes always produce the same manifest.
 // The workspace lifecycle is owned by sandbox.Bootstrap: it creates the
-// run/inputs/output directories and pre-creates the empty
-// output/result.jsonl WAL file, StageMCPConfigs stages the per-harness
-// MCP configs declaring the append server, and every staged input goes
-// through the sandbox handle, so this funnel never assembles the tree by
-// hand.
+// run/inputs/output directories and every staged input goes through the
+// sandbox handle, so this funnel never assembles the tree by hand.
 func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (stagedRun, *ReviewContext, DiffManifest, error) {
 	sb, err := sandbox.Bootstrap(nil)
 	if err != nil {
@@ -1183,21 +1113,6 @@ func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (sta
 	fail := func(err error) (stagedRun, *ReviewContext, DiffManifest, error) {
 		sb.Close()
 		return stagedRun{}, nil, DiffManifest{}, err
-	}
-	// Per-harness MCP wiring (QALAMIO-77 rev 2): stage the configs each
-	// harness this run may launch auto-discovers, declaring the
-	// letsreview-append stdio server rooted at this run. Fails closed when
-	// the append binary cannot be located — the run has no report
-	// transport without it — and the resolved binary pins every adapter
-	// built from this run so codex's argv overrides match the staged
-	// configs.
-	harnesses, err := p.opts.mcpHarnesses()
-	if err != nil {
-		return fail(err)
-	}
-	appendBin, err := sb.StageMCPConfigs(harnesses)
-	if err != nil {
-		return fail(err)
 	}
 	// The model-facing diff is bounded (see boundDiff): a branch-wide scope
 	// can reach megabytes, which the fast reviewer cannot ingest. The
@@ -1246,7 +1161,7 @@ func (p *Pipeline) stageInputsFromRaw(raw string, snapshots ...RunSnapshot) (sta
 		sb.Close()
 		return stagedRun{}, nil, DiffManifest{}, fmt.Errorf("stage documentation: %w", err)
 	}
-	st := stagedRun{Dir: sb.Dir, InputsDir: sb.InputsDir, OutputDir: sb.OutputDir, ResultPath: sb.ResultPath, AppendBin: appendBin, DiffPath: diffPath, DiffText: string(bounded), RawDiffText: raw, DocumentPaths: documents}
+	st := stagedRun{Dir: sb.Dir, InputsDir: sb.InputsDir, OutputDir: sb.OutputDir, DiffPath: diffPath, DiffText: string(bounded), RawDiffText: raw, DocumentPaths: documents}
 	st.DocumentsJSON, err = encodeDocumentation(st)
 	if err == nil {
 		_, err = sb.StageInput("project-documents.json", st.DocumentsJSON)

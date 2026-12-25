@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestBootstrapCreatesDirsAndEmptyResult(t *testing.T) {
+func TestBootstrapCreatesDirs(t *testing.T) {
 	sb, err := Bootstrap(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,25 +25,8 @@ func TestBootstrapCreatesDirsAndEmptyResult(t *testing.T) {
 			t.Fatalf("%s perms = %o, want 0700", dir, st.Mode().Perm())
 		}
 	}
-	if sb.ResultPath != filepath.Join(sb.OutputDir, ResultFilename) {
-		t.Fatalf("ResultPath = %q, want output/%s", sb.ResultPath, ResultFilename)
-	}
-	raw, err := os.ReadFile(sb.ResultPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(raw) != 0 {
-		t.Fatalf("result file must start empty, got %d bytes", len(raw))
-	}
-	st, err := os.Stat(sb.ResultPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("result file perms = %o, want 0600", st.Mode().Perm())
-	}
-	if !WithinPath(sb.Dir, sb.InputsDir) || !WithinPath(sb.Dir, sb.OutputDir) || !WithinPath(sb.Dir, sb.ResultPath) {
-		t.Fatal("inputs/output/result must live under the run dir")
+	if !WithinPath(sb.Dir, sb.InputsDir) || !WithinPath(sb.Dir, sb.OutputDir) {
+		t.Fatal("inputs/output must live under the run dir")
 	}
 }
 
@@ -74,10 +57,6 @@ func TestBootstrapStagesInputs(t *testing.T) {
 		if st.Mode().Perm() != 0o600 {
 			t.Fatalf("%s perms = %o, want 0600", name, st.Mode().Perm())
 		}
-	}
-	// The result file is still pre-created empty alongside staged inputs.
-	if raw, err := os.ReadFile(sb.ResultPath); err != nil || len(raw) != 0 {
-		t.Fatalf("result file must exist empty, got %d bytes, err %v", len(raw), err)
 	}
 }
 

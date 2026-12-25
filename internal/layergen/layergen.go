@@ -90,16 +90,6 @@ type RunnerConfig struct {
 	// Timeout bounds the agent run. Default 30m.
 	Timeout time.Duration
 
-	// sandboxDir and appendBin are pinned by the staging funnel
-	// (Options.runnersFor) once the run workspace exists: sandboxDir is
-	// the run directory root, appendBin the resolved absolute
-	// letsreview-append binary the sandbox staged configs declare. When
-	// both are set, the codex argv builder declares the append MCP server
-	// with inline -c overrides (QALAMIO-77 rev 2); unset keeps today's
-	// argv (display-only configs, tests).
-	sandboxDir string
-	appendBin  string
-
 	// pass names the pipeline pass this runner serves. It scopes the
 	// staged prompt filename for attach delivery (opencode): the parallel
 	// tier shares one inputs directory, so two passes must never stage
@@ -148,9 +138,10 @@ func (c RunnerConfig) withDefaults() RunnerConfig {
 //
 //	agy       -p <prompt> --model <m> --sandbox --disable-slash-commands --add-dir <staged> [--effort <e>] --print-timeout <Nm>
 //	codex     exec -s read-only --ephemeral --ignore-rules --skip-git-repo-check -C <staged> -m <m>   (prompt rides stdin)
-//	          [+ -c mcp_servers.letsreview-append.command=<bin>
-//	             -c mcp_servers.letsreview-append.args=["serve","--sandbox","<run>"] when the funnel pinned the run]
 //	opencode  run -m <m[#variant]> --format json -f <staged prompt> <pointer>   (prompt rides the staged file)
+//
+// Legacy CLI-shape builders are kept for compatibility tests; production
+// RunnerConfig.run executes every harness through its ACP adapter (see acp.go).
 func (c RunnerConfig) argsFor(prompt string) ([]string, error) {
 	caps, err := harnessCaps(c.Bin)
 	if err != nil {
@@ -271,37 +262,7 @@ func PickModel(passModel, genericModel, passEnv, genericEnv, fallback string) st
 // directory. stdout/stderr are bounded, and error tails are
 // secret-redacted.
 func (c RunnerConfig) run(ctx context.Context, prompt string) (string, error) {
-	c = c.withDefaults()
-	caps, err := harnessCaps(c.Bin)
-	if err != nil {
-		return "", err
-	}
-	if err := rejectRepoRelativeBin(c.Bin, c.RepoPath); err != nil {
-		return "", err
-	}
-	args, stdin, attachPath, err := c.deliveryPlan(caps, prompt)
-	if err != nil {
-		return "", err
-	}
-	if attachPath != "" {
-		// Attach delivery: the full rendered prompt rides one staged 0600
-		// file under the inputs directory; the argv pointer stays tiny.
-		if _, err := stageFile(c.WorkspaceDir, filepath.Base(attachPath), []byte(prompt)); err != nil {
-			return "", fmt.Errorf("stage prompt file: %w", err)
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout+10*time.Second)
-	defer cancel()
-
-	out, err := execBounded(ctx, c.Bin, args, filepath.Dir(c.WorkspaceDir), c.sink, stdin)
-	if err != nil {
-		return "", err
-	}
-	if caps.Name == "opencode" {
-		out = unwrapOpencodeJSONL(out)
-	}
-	return out, nil
+	return c.runACP(ctx, prompt)
 }
 
 // execBounded runs bin with args in dir: the child starts in its own

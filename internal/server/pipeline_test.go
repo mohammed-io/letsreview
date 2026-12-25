@@ -86,35 +86,11 @@ func TestPipelineRetryRejectsUnknownPass(t *testing.T) {
 	}
 }
 
-// cannedAgent writes a script appending canned WAL rows per pass by prompt
-// marker (the output/result.jsonl is the only source of truth for
-// WAL-capable harnesses). The name carries "agy" so the capability gate
-// accepts it; the OS sandbox wrapper is disabled because these tests
-// exercise server plumbing, not isolation (the boundary tests exercise
-// isolation).
+// cannedAgent writes a minimal ACP fake agent returning canned pass JSON.
+// The name carries "agy" so the capability gate accepts it.
 func cannedAgent(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake agent script is unix-only")
-	}
-	path := filepath.Join(t.TempDir(), "canned-agy.sh")
-	script := "#!/bin/sh\n" +
-		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
-		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"s\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"t\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Pipe changes. Nothing risky.\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"sec-none\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'Draw sequence diagrams'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"layer-1\",\"row\":\"diagram\",\"layerId\":1,\"diagrams\":[{\"title\":\"Pipe flow\",\"participants\":[\"Client\",\"Storage\"],\"messages\":[{\"from\":0,\"to\":1,\"label\":\"Write the file\"}]}]}' | append\n" +
-		"else\n" +
-		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"rev-none\"}' | append\n" +
-		"fi\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeServerACP(t, "canned-agy.sh", serverCannedCases(), nil, "", "")
 }
 
 func TestPipelineRunsToDoneAndFeedsStack(t *testing.T) {
@@ -332,10 +308,7 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	projectID := onlyProjectID(t, app)
 
 	out := filepath.Join(t.TempDir(), "pipe")
-	failingAgent := filepath.Join(t.TempDir(), "failing-agy.sh")
-	if err := os.WriteFile(failingAgent, []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	failingAgent := writeServerACPFailing(t, "failing-agy.sh", "boom: agent exploded")
 	pipe, err := app.StartPipeline(context.Background(), projectID, layergen.Options{
 		OutDir:  out,
 		Bin:     failingAgent,
@@ -390,21 +363,11 @@ func TestPipelineFailureAndRetry(t *testing.T) {
 	// A named retry while a *different* pass runs is accepted and re-runs
 	// only that pass: security sleeps, review returns immediately, so
 	// retrying review must reach attempt 2 while security never restarts.
-	hangSecurity := filepath.Join(t.TempDir(), "hang-security-agy.sh")
-	hangScript := "#!/bin/sh\n" +
-		"append() { cat >> \"$PWD/output/result.jsonl\"; }\n" +
-		"if printf '%s' \"$*\" | grep -q 'coherent product capabilities'; then\n" +
-		"  printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'writes prose only'; then\n" +
-		"  printf '%s\\n%s\\n' '{\"__op\":\"add\",\"id\":\"describe:file-1\",\"row\":\"describe\",\"fileId\":\"file-1\",\"summary\":\"s\",\"summaries\":[{\"lines\":[1,2],\"severity\":\"low\",\"text\":\"t\"}]}' '{\"__op\":\"add\",\"id\":\"describe:summary\",\"row\":\"describe-summary\",\"summary\":\"Pipe changes. Nothing risky.\"}' | append\n" +
-		"elif printf '%s' \"$*\" | grep -q 'attacker-controlled inputs'; then\n" +
-		"  sleep 12\n" +
-		"else\n" +
-		"  printf '%s\\n' '{\"__op\":\"del\",\"id\":\"rev-none\"}' | append\n" +
-		"fi\n"
-	if err := os.WriteFile(hangSecurity, []byte(hangScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	hangSecurity := writeServerACP(t, "hang-security-agy.sh", []serverACPCase{
+		{"coherent product capabilities", serverCannedLayers},
+		{"writes prose only", serverCannedDescribe},
+		{"Find correctness and performance defects", serverCannedEmpty},
+	}, []string{"attacker-controlled inputs"}, "", "")
 	out3 := filepath.Join(t.TempDir(), "pipe3")
 	app.StartPipeline(context.Background(), projectID, layergen.Options{
 		OutDir:  out3,

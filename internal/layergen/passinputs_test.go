@@ -219,7 +219,7 @@ func TestCaptureInvocationResolvesCommandLine(t *testing.T) {
 		Bin:          "agy",
 		DiffPath:     filepath.Join(runDir, "inputs", "diff.patch"),
 		WorkspaceDir: filepath.Join(runDir, "inputs"),
-		OutputDir:    filepath.Join(runDir, "output"),
+		OutputDir:    filepath.Join(runDir, "scratch"),
 	}
 	inv := p.captureInvocation(PassLayers, cfg, "RENDERED PROMPT")
 	if inv.Bin != "agy" {
@@ -252,7 +252,7 @@ func TestCaptureInvocationRecordsAttachedPromptFile(t *testing.T) {
 	base := RunnerConfig{
 		DiffPath:     filepath.Join(runDir, "inputs", "review.diff"),
 		WorkspaceDir: filepath.Join(runDir, "inputs"),
-		OutputDir:    filepath.Join(runDir, "output"),
+		OutputDir:    filepath.Join(runDir, "scratch"),
 		Model:        "m",
 	}
 	opencode := base

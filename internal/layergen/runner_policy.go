@@ -28,13 +28,12 @@ package layergen
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/mohammed-io/letsreview/internal/sandbox"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"github.com/mohammed-io/letsreview/internal/sandbox"
 )
 
 // ---------------------------------------------------------------------------
@@ -244,7 +243,6 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 				if c.Reasoning != "" {
 					args = append(args, "-c", "model_reasoning_effort="+c.Reasoning)
 				}
-				args = append(args, codexMCPOverrides(c)...)
 				return args
 			},
 		}, nil
@@ -285,40 +283,6 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 		return HarnessCaps{}, fmt.Errorf(
 			"harness %q cannot enforce review-only execution and fails closed; supported harnesses: agy (1.2.8+: --sandbox), codex (exec -s read-only), opencode (run --format json, no sandbox facility). "+
 				"Install a supported harness or point --*-bin at one", bin)
-	}
-}
-
-// codexMCPOverrides declares the letsreview-append MCP server on the codex
-// command line (QALAMIO-77 rev 2). Codex stages no config file —
-// relocating CODEX_HOME would move auth — so the argv carries the server
-// as inline -c TOML overrides, pinned to the same resolved binary the
-// staged configs declare:
-//
-//	-c mcp_servers.letsreview-append.command=/abs/bin
-//	-c mcp_servers.letsreview-append.args=["serve","--sandbox","/runDir"]
-//
-// The -c value is parsed as TOML with a literal-string fallback
-// (codex-cli --help): an absolute path never parses as TOML, so the
-// unquoted command rides the documented string fallback, while the args
-// value is an inline TOML array. Two -c flags sharing the
-// mcp_servers.<name> table merge — verified live against codex-cli
-// 0.157.1 via `codex mcp get letsreview-append -c ...`, which shows
-// command and args together; the single-inline-table form
-// `-c mcp_servers.<name>={ command = "...", args = [...] }` works too,
-// but the split form matches the docs' own dotted-leaf examples.
-// Overrides ride only when the staging funnel pinned the run (display-only
-// configs and tests leave the fields empty, keeping today's argv).
-func codexMCPOverrides(c RunnerConfig) []string {
-	if c.sandboxDir == "" || c.appendBin == "" {
-		return nil
-	}
-	argsJSON, err := json.Marshal(sandbox.AppendServeArgs(c.sandboxDir))
-	if err != nil {
-		return nil // []string marshaling cannot fail; guarded for symmetry
-	}
-	return []string{
-		"-c", "mcp_servers." + sandbox.AppendServerName + ".command=" + c.appendBin,
-		"-c", "mcp_servers." + sandbox.AppendServerName + ".args=" + string(argsJSON),
 	}
 }
 

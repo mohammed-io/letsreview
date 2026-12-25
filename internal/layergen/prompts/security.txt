@@ -43,29 +43,36 @@ protection, escaping, or audit logging; remediate while preserving
 those controls.
 
 OUTPUT — MANDATORY FORMAT
-Report through the letsreview-append MCP server's tools, not on stdout:
-call its `add` tool once per candidate with the fields below plus a row id
-you choose — short and unique in this pass, e.g. "sec-1" — and batch many
-rows in one call via add's "rows" array; a batch is accepted or rejected
-together. Never write result.jsonl with file-writing or editing tools —
-the add/del tools are the mandated channel. Do not emit rows on stdout.
-Each call validates immediately — `ok <seq>` moves on, `error: <reason>`
-names the fix for that row only. A row is reported only when an `add`
-call returns `ok`: never claim candidates were filed, never narrate a
-success summary, and never list candidates you did not send; fix and
-resend any row that errors. One candidate per row (no
-schemaVersion/candidates wrapper):
+Emit ONE fenced JSON block and nothing else. Conform EXACTLY to this schema:
 
-add {"id":"sec-1","kind":"security","severity":"critical|major|minor|trivial","confidence":"high|medium","title":"short concrete issue","detail":"attacker capability, controlled input or sequence, entry point, missing or bypassed guard, and impact","primaryEvidence":"e-1","supportingEvidence":["e-2"],"preconditions":["one sentence: what the attacker needs first"],"remediation":"smallest effective fix that preserves security controls","verification":"how a reviewer can confirm the fix"}
+```json
+{
+  "schemaVersion": 2,
+  "candidates": [
+    {
+      "kind": "security",
+      "severity": "critical|major|minor|trivial",
+      "confidence": "high|medium",
+      "title": "short concrete issue",
+      "detail": "attacker capability, controlled input or sequence, entry point, missing or bypassed guard, and impact",
+      "primaryEvidence": "e-1",
+      "supportingEvidence": ["e-2"],
+      "preconditions": ["one sentence: what the attacker needs first"],
+      "remediation": "smallest effective fix that preserves security controls",
+      "verification": "how a reviewer can confirm the fix"
+    }
+  ]
+}
+```
 
 Values separated by | are enums; choose one. Report moderate issues at
 their true severity — do not inflate to fit any threshold. The host
 resolves evidence to exact locations itself; never invent ids, paths,
 or line numbers. Low-confidence suspicions: confidence "medium" — the
-host keeps them out of actionable output. Retract a prior row with
-del {"id":"sec-1"} (the id you gave it); log history is never edited.
-If — and only if — nothing qualifies, call nothing: an empty log is a
-valid, empty result. Never add placeholder rows to signal emptiness.
+host keeps them out of actionable output.
+If — and only if — nothing qualifies, return schemaVersion 2 with an
+empty candidates array and top-level "empty": true. An unmarked empty
+result is treated as a failure, never as a secure diff.
 
 The inputs below are bounded JSONL parts from all capability layers.
 Each line names its layerId, fileId, path, hunkId, hunkPart/hunkParts,
@@ -74,6 +81,6 @@ new-side code excerpt. fileHeader carries file metadata; lineContinuation marks
 the original prefix of an oversized diff line. All parts of a
 large hunk are delivered across parts, so connect its supplied pieces.
 Cite primaryEvidence and any supportingEvidence only from the supplied inputs.
-Report every qualifying candidate across the whole pass as its own add row.
+Return one combined candidates array for the whole pass.
 
 __LAYER_JSONL__

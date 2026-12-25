@@ -292,47 +292,15 @@ one response for the whole pass. The host validates cited evidence against
 the complete supplied input set. A failed invocation fails that pass;
 completed sibling passes remain available.
 
-Model output travels through an append-only result file, not stdout:
-each run bootstraps an isolated sandbox holding the staged review inputs
-plus one writable file, `output/result.jsonl`. The same bootstrap stages,
-per harness the run may launch, the MCP config that harness auto-discovers
-(`agy` at `.agents/mcp_config.json`, `opencode` at `opencode.json`, codex
-via inline `-c` argv overrides), declaring the `letsreview-append` MCP
-stdio server rooted at the run directory — files are `0600` inside the
-`0700` tree, created fresh per run, and removed with it. One
-operator-side prerequisite exists for `agy` (verified live): headless
-`-p` runs auto-deny MCP tool calls they cannot prompt for, so the agy
-settings need a single scoped allow-rule — `mcp(letsreview-append/*)`
-under `permissions.allow` (the agy error names the `mcp(<server>/<tool>)`
-syntax when a denial happens). This one honest grant replaces the old
-`command(letsreview-append)` + `unsandboxed(letsreview-append)` pair;
-`opencode` and `codex` need no grants. The agent reports through
-the `letsreview-append` MCP server's two tools — `add` (one compact JSON row
-per call: the model's own fields plus a required `id` it chooses, unique per
-pass; a later `add` reusing an id upserts the row, and the server stamps the
-`__op` discriminator itself) and `del` (a tombstone by id, never an edit of
-earlier lines) — validated immediately (`ok <seq>`
-moves on, `error: <reason>` names the fix for that row only). The same dual-mode
-binary keeps its stdin CLI for scripts, tests, and debugging. When the run finishes, Go folds the log
-into the pass artifacts with the same validators stdout output faces;
-per-row drops surface as progress diagnostics, and dels naming an unknown
-id drop with a diagnostic instead of failing the pass. Rows are folded by
-their model-provided id per pass namespace (grouping rows use the manifest
-file id, describe rows the `describe:` prefix, diagram rows `layer-N`,
-candidates a free id); the row kind that routes a row to its pass's fold
-is the explicit `row` field when the agent sends one and is inferred from
-the row's shape otherwise, since live agents follow the add tool's schema
-and skip the prompt-taught discriminator. The strict-empty marker is
-gone: a pass
-namespace whose rows are all retracted by `del` folds to a legitimate
-empty result, with the pass log (every append reply) and harness stderr
-as the observability — while a log carrying no rows for a pass fails it
-naming the gap, so an agent that silently appends nothing is never a
-clean review. Harnesses that
-cannot write (`codex`, read-only) answer with one JSON document on stdout —
-their primary transport, never a fallback for harnesses that can write. If
-the agent reports neither WAL rows nor a stdout document, the pass fails
-naming the gap; MCP connection failures surface in the harness transcript.
+Agents run through their ACP adapters (`opencode acp`, `agy acp`, and the
+`codex-acp` adapter for codex), one session per pass in the run workspace.
+The Go ACP client initializes the connection, creates a session, configures
+the pass model/effort, sends the rendered prompt, streams agent message
+chunks into the pass log, and collects the final answer text. Each pass
+answers with one JSON document on stdout in its mandatory schema; Go
+validates it, hydrates deterministic fields, and reports per-row drops as
+progress diagnostics. An empty answer or invalid document fails the pass
+naming the gap. There is no append MCP server or result WAL in the pipeline.
 The Layers artifact is published when Layers finishes and updated again as
 soon as Describe finishes, so hunk summaries appear while the parallel
 Security, Review, and Diagrams passes are still running.
@@ -352,7 +320,7 @@ may apply their review guidance when consistent with the shared policy.
 File-reading tools are permitted
 only for those exact paths; commands, repository searches, edits, linting,
 testing, and building are prohibited with no exceptions — reporting needs
-no command: the run wires the `letsreview-append` MCP server into the
+no command: the run wires the `ACP adapter` MCP server into the
 harness, and its `add`/`del` tools named by the pass's OUTPUT section are
 tool calls, writing only the run's `output/result.jsonl` (the only
 writable path; `inputs/` stays
@@ -554,16 +522,14 @@ three layers:
    config (AGENTS.md, MCP config, hooks) cannot be discovered in the
    reviewed repo. Agent binaries resolved from inside the reviewed
    repository are rejected outright. The only MCP config the child sees
-   is the one the host stages into the run tree: the `letsreview-append`
+   is the one the host stages into the run tree: the `ACP adapter`
    server entry, pinned to the run's own paths (`agy`/`opencode` config
    files `0600` in the run dir; codex rides inline `-c` overrides on the
    argv, keeping CODEX_HOME — and auth — untouched).
-2. **Harness facilities.** Supported harnesses launch with their own
-   enforcement flags (`agy --sandbox --disable-slash-commands`, `codex exec
-   -s read-only --ephemeral --ignore-rules`) and never with bypass flags.
-   `opencode run --format json` is supported with no sandbox facility —
-   containment there is the prompt-level policy only; prefer agy/codex
-   for untrusted diffs.
+2. **Harness facilities.** Supported harnesses run through ACP adapters: `agy acp --sandbox`,
+   `opencode acp`, and `codex-acp` (defaults to read-only mode). The host
+   rejects mutating tool-permission requests; prefer agy/codex for
+   untrusted diffs.
 3. **Bounded execution.** The subprocess and everything it spawns run in
    their own process group inside the staged workspace directory with
    bounded stdout/stderr and a per-pass timeout. Review-only restriction
@@ -572,17 +538,10 @@ three layers:
    --ignore-rules`), which the adapter validates; the prompt-level policy
    is defense in depth — never a claim of a sandbox.
 
-The review-only ban on execution has no carve-outs. Reporting rides the
-`letsreview-append` MCP server — staged per harness (`agy`/`opencode`
-config files, codex inline `-c` overrides) — whose `serve`-mode stdio
-server pins its one writable path to the run directory passed at launch
-and appends validated rows to the run's `output/result.jsonl`, the only
-writable path in the workspace, with `inputs/` otherwise
-read-only. `agy` (`fileRef`) and
-`opencode` (`attach`) prompts instruct the agent to report through its
-`add`/`del` tools;
-`codex` keeps `-s read-only` with no workspace-write exception (one would
-let the agent rewrite the staged manifest), so
+The review-only ban on execution has no carve-outs. Passes report one JSON
+document on stdout; the Go ACP client rejects mutating tool permissions and
+restricts file reads to the staged run directory. `codex-acp` keeps its
+read-only mode with no workspace-write exception, so
 its passes answer on stdout and the run logs the fallback reason.
 
 Cancellation kills the agent's whole process group, captured output is
@@ -2329,7 +2288,7 @@ Both deletion CLIs are dry-run by default (`--live` writes), and
   configuration (`agy`, `codex`, `opencode`), which the pipeline merely
   invokes.
 - **No execution exceptions for review agents.** The prompt-level policy
-  bans commands outright: reporting runs through the `letsreview-append`
+  bans commands outright: reporting runs through the `ACP adapter`
   MCP server the run stages into the harness, whose `add`/`del` tools
   write only the run's `output/result.jsonl`. Semantic validation of rows
   happens at fold time (forged evidence ids and invented paths surface as

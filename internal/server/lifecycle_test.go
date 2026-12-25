@@ -242,15 +242,7 @@ func TestPipelineCallbacksSurviveClose(t *testing.T) {
 // process-list marker.
 func hangAgent(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake agent script is unix-only")
-	}
-	path := filepath.Join(t.TempDir(), "hang-agy.sh")
-	script := "#!/bin/sh\nsleep 30\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeServerACP(t, "hang-agy.sh", nil, []string{"coherent product capabilities", "writes prose only", "attacker-controlled inputs", "Draw sequence diagrams", "Find correctness and performance defects"}, "", "")
 }
 
 // flipFlopLayersAgent returns a fake layers harness that succeeds instantly
@@ -260,17 +252,8 @@ func hangAgent(t *testing.T) string {
 // test creates the sentinel.
 func flipFlopLayersAgent(t *testing.T) (string, string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake agent script is unix-only")
-	}
 	sentinel := filepath.Join(t.TempDir(), "go-hang")
-	path := filepath.Join(t.TempDir(), "flip-agy.sh")
-	script := "#!/bin/sh\n" +
-		"if [ -f " + sentinel + " ]; then\n  sleep 30\nfi\n" +
-		"printf '%s\\n' '{\"__op\":\"add\",\"id\":\"file-1\",\"row\":\"grouping\",\"fileId\":\"file-1\",\"layerTitle\":\"Pipe layer\",\"layerDescription\":\"d\",\"summary\":\"s\"}' >> \"$PWD/output/result.jsonl\"\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	path := writeServerACP(t, "flip-agy.sh", []serverACPCase{{Match: "coherent product capabilities", Answer: serverCannedLayers}}, nil, sentinel, "coherent product capabilities")
 	t.Cleanup(func() { _ = os.Remove(sentinel) })
 	return path, sentinel
 }

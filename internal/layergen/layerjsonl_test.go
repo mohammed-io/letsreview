@@ -154,7 +154,7 @@ func TestCollectLayerCandidatesReviewsEachBatchSeparately(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &layerReplyRunner{}
-	cands, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt, false)
+	cands, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,13 +191,8 @@ func TestCollectLayerCandidatesAgyReviewsAllLayersInOneInvocation(t *testing.T) 
 	if err := p.stageLayerContext(st, encoded); err != nil {
 		t.Fatal(err)
 	}
-	// A del-only WAL is a valid empty review: walHasPassRows sees the
-	// candidate-namespace del, and the fold lands zero candidates.
-	if _, err := AppendRow(st.ResultPath, []byte(`{"__op":"del","id":"rev-ghost"}`)); err != nil {
-		t.Fatal(err)
-	}
 	r := &agyReplyRunner{}
-	_, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt, true)
+	_, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +233,7 @@ func TestSingleInvocationAcceptsEvidenceAcrossParts(t *testing.T) {
 		t.Fatalf("bad fixture batches: count=%d firstEvidence=%v", len(batches), batches[0].Evidence)
 	}
 	r := cannedRunner{out: `{"schemaVersion":2,"candidates":[{"kind":"correctness","severity":"major","confidence":"high","title":"Broken first operation","detail":"The changed code returns the wrong value for this input.","primaryEvidence":"e-1","primaryLine":3,"supportingEvidence":["e-3"]}]}`}
-	cands, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt, false)
+	cands, covered, err := p.collectLayerCandidates(context.Background(), r, st, PassReview, reviewPrompt)
 	if err != nil || covered != 2 || len(cands) != 1 {
 		t.Fatalf("cross-part evidence: candidates=%d covered=%d err=%v", len(cands), covered, err)
 	}
@@ -275,7 +270,7 @@ func TestFailedBatchDoesNotClaimItsCoverage(t *testing.T) {
 	if err := p.stageLayerContext(st, encoded); err != nil {
 		t.Fatal(err)
 	}
-	cands, covered, err := p.collectLayerCandidates(context.Background(), partialLayerRunner{}, st, PassReview, reviewPrompt, false)
+	cands, covered, err := p.collectLayerCandidates(context.Background(), partialLayerRunner{}, st, PassReview, reviewPrompt)
 	// Layer 2's batch failed (empty output) and must not claim its
 	// coverage; layer 1's successful batch stands on its own with its
 	// candidate — partial successes are the point of per-batch delivery.

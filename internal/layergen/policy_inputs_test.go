@@ -15,7 +15,6 @@ import (
 // Capture the actual invocation boundary while exercising agy's staged
 // payload path. Only the external model response is replaced.
 type policyInputRunner struct {
-	pass           PassName
 	prompt, output string
 	prompts        []string
 }
@@ -23,7 +22,6 @@ type policyInputRunner struct {
 func (r *policyInputRunner) Run(_ context.Context, prompt string) (string, error) {
 	r.prompt = prompt
 	r.prompts = append(r.prompts, prompt)
-	appendCannedWALRows(r.pass, prompt)
 	if strings.Contains(prompt, "@inputs/") && strings.Contains(prompt, "-02-") && strings.Contains(prompt, ".jsonl") {
 		if strings.Contains(r.output, `"diagrams"`) {
 			return `{"diagrams":[],"empty":true}`, nil
@@ -81,9 +79,9 @@ func TestEveryInvocationAllowsOnlyItsStagedPayloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	runners := map[PassName]*policyInputRunner{
-		PassLayers: {output: cannedLayers, pass: PassLayers}, PassDescribe: {output: cannedDescribe, pass: PassDescribe},
-		PassSecurity: {output: cannedSecurity, pass: PassSecurity}, PassReview: {output: cannedReview, pass: PassReview},
-		PassDiagrams: {output: cannedDiagrams, pass: PassDiagrams}, PassSecuritySecond: {output: cannedSecurity, pass: PassSecuritySecond}, PassReviewSecond: {output: cannedReview, pass: PassReviewSecond},
+		PassLayers: {output: cannedLayers}, PassDescribe: {output: cannedDescribe},
+		PassSecurity: {output: cannedSecurity}, PassReview: {output: cannedReview},
+		PassDiagrams: {output: cannedDiagrams}, PassSecuritySecond: {output: cannedSecurity}, PassReviewSecond: {output: cannedReview},
 	}
 	exec := map[PassName]AgentRunner{}
 	for pass, r := range runners {
@@ -205,15 +203,10 @@ func TestSharedPolicyIsSingleSource(t *testing.T) {
 		}
 	}
 	// Each analysis pass keeps its mandatory empty-result contract in the
-	// template; the shared policy cannot state schema mechanics. The
-	// strict-empty marker is gone (QALAMIO-79 rev 2): an empty log is a
-	// valid empty result, stated in the OUTPUT section.
+	// template; the shared policy cannot state schema mechanics.
 	for _, tmpl := range []string{reviewPrompt, securityPrompt} {
-		if !strings.Contains(tmpl, "Never add placeholder rows") {
+		if !strings.Contains(tmpl, `"empty": true`) {
 			t.Fatal("analysis pass template lost the explicit empty-result contract")
-		}
-		if strings.Contains(tmpl, `"empty":true`) || strings.Contains(tmpl, "__op") {
-			t.Fatal("analysis pass template still carries the removed marker contract")
 		}
 	}
 }

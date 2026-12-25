@@ -7,8 +7,8 @@ your file-reading tools; do not run commands or search the repository.
 The inputs are bounded JSONL parts for all capability layers.
 Each record names layerId, fileId, path, hunkId, and exact diff and
 code content. A large hunk may span numbered parts. Draw
-only flows supported by the supplied inputs — at most three distinct
-flows per layer.
+only flows supported by the supplied inputs. Return one combined diagram
+array with at most three distinct flows per layer.
 
 Draw a diagram only for a layer that implements an observable flow
 between 2-4 components (user action through UI, client logic,
@@ -24,23 +24,32 @@ ordered as they happen. from/to are zero-based indexes into the layer's
 own participants list. Use only layerIds in the supplied inputs.
 
 OUTPUT — MANDATORY FORMAT
-Report through the letsreview-append MCP server's tools, not on stdout:
-call its `add` tool once per layer with the fields below. Never write
-result.jsonl with file-writing or editing tools — the add/del tools are
-the mandated channel. Do not emit rows on stdout. Each call validates
-immediately — `ok <seq>` moves on, `error: <reason>` names the fix for
-that row only. A row is reported only when an `add` call returns `ok`:
-never claim rows were appended, never narrate a success summary, and
-never list diagrams you did not send; fix and resend any row that errors.
-One layer per row:
+Emit ONE fenced JSON block and nothing else — no preamble, no explanation, no
+text after the fence. Conform EXACTLY to this schema:
 
-add {"id":"layer-3","row":"diagram","layerId":3,"diagrams":[{"title":"3-6 words naming the flow","participants":["Client","Server"],"messages":[{"from":0,"to":1,"label":"one imperative statement"}]}]}
+```json
+{
+  "diagrams": [
+    {
+      "layerId": 3,
+      "diagrams": [
+        {
+          "title": "string, 3-6 words naming the flow",
+          "participants": ["Client", "Server"],
+          "messages": [
+            { "from": 0, "to": 1, "label": "string, one imperative statement" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
 
-Layers with no drawable flow get no row — never add an empty diagrams
-array for a layerId. Retract a prior row with del {"id":"layer-3"}; log
-history is never edited. If — and only if — NO layer has a drawable
-flow, call nothing: an empty log is a valid, empty result. Never add
-placeholder rows to signal emptiness.
+Layers with no drawable flow are simply absent from the output — never emit
+an empty diagrams array for a layerId. If — and only if — NO layer has a
+drawable flow, return an empty diagrams array with top-level "empty": true;
+an unmarked empty result is treated as a failure.
 
 The layer JSONL inputs follow. Read every referenced file before answering:
 
