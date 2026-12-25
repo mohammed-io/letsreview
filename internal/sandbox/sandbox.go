@@ -39,6 +39,7 @@ const (
 	HarnessAgy      = "agy"
 	HarnessCodex    = "codex"
 	HarnessOpencode = "opencode"
+	HarnessClaude   = "claude"
 )
 
 // Bootstrap creates a private per-run workspace: 0700 run/inputs/output

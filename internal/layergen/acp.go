@@ -73,6 +73,20 @@ func acpCommand(c RunnerConfig) (string, []string, error) {
 		return bin, []string{"acp"}, nil
 	case strings.Contains(base, "agy"):
 		return bin, []string{"acp", "--sandbox"}, nil
+	case strings.Contains(base, "claude"):
+		if strings.Contains(base, "claude-code-acp") {
+			return bin, nil, nil
+		}
+		if path, err := exec.LookPath("claude-code-acp"); err == nil {
+			return path, nil, nil
+		}
+		if dir := filepath.Dir(bin); dir != "." && dir != "" {
+			candidate := filepath.Join(dir, "claude-code-acp")
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				return candidate, nil, nil
+			}
+		}
+		return "", nil, fmt.Errorf("harness claude requires the claude-code-acp ACP adapter on PATH — install it with `npm install -g @agentclientprotocol/claude-code-acp` and authenticate Claude Code, then retry")
 	case strings.Contains(base, "codex"):
 		if strings.Contains(base, "codex-acp") {
 			return bin, nil, nil

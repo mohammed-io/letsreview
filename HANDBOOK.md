@@ -292,8 +292,11 @@ one response for the whole pass. The host validates cited evidence against
 the complete supplied input set. A failed invocation fails that pass;
 completed sibling passes remain available.
 
-Agents run through their ACP adapters (`opencode acp`, `agy acp`, and the
-`codex-acp` adapter for codex), one session per pass in the run workspace.
+Agents run through their ACP adapters (`opencode acp`, `agy acp`,
+`codex-acp`, and `claude-code-acp`), one session per pass in the run workspace.
+The Claude adapter requires `npm install -g @agentclientprotocol/claude-code-acp`
+and an authenticated Claude Code installation; the runner returns that setup
+instruction when the adapter is missing.
 The Go ACP client initializes the connection, creates a session, configures
 the pass model/effort, sends the rendered prompt, streams agent message
 chunks into the pass log, and collects the final answer text. Each pass
@@ -527,7 +530,9 @@ three layers:
    files `0600` in the run dir; codex rides inline `-c` overrides on the
    argv, keeping CODEX_HOME — and auth — untouched).
 2. **Harness facilities.** Supported harnesses run through ACP adapters: `agy acp --sandbox`,
-   `opencode acp`, and `codex-acp` (defaults to read-only mode). The host
+   `opencode acp`, `codex-acp` (defaults to read-only mode), and
+   `claude-code-acp` (install `@agentclientprotocol/claude-code-acp` and
+   authenticate Claude Code). The host
    rejects mutating tool-permission requests; prefer agy/codex for
    untrusted diffs.
 3. **Bounded execution.** The subprocess and everything it spawns run in

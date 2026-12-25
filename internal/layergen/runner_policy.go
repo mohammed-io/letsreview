@@ -246,6 +246,19 @@ func harnessCaps(bin string) (HarnessCaps, error) {
 				return args
 			},
 		}, nil
+	case strings.Contains(base, "claude"):
+		// Claude Code has no native ACP subcommand; the claude-code-acp
+		// adapter wraps Claude Code and uses its existing authentication.
+		return HarnessCaps{
+			Name:             sandbox.HarnessClaude,
+			StructuredOutput: true,
+			ReadOnlySandbox:  false,
+			PromptDelivery:   PromptStdin,
+			ReasoningValues:  []string{"low", "medium", "high", "xhigh"},
+			argv: func(c RunnerConfig, prompt string, attachPath string) []string {
+				return []string{"acp"}
+			},
+		}, nil
 	case strings.Contains(base, "opencode"):
 		return HarnessCaps{
 			Name:             sandbox.HarnessOpencode,
